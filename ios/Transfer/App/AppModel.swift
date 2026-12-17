@@ -20,6 +20,8 @@ final class AppModel: PeerServerDelegate {
     private(set) var incoming: IncomingRequest?
     /// Set when the identity or the server could not be set up; nothing works then
     private(set) var startupFailed = false
+    /// The conversation a tapped notification asks for
+    var requestedPeer: String?
     /// The conversation on screen, whose messages count as read
     var openPeer: String? {
         didSet { if let openPeer { markRead(openPeer) } }
@@ -55,6 +57,14 @@ final class AppModel: PeerServerDelegate {
     @ObservationIgnored private var sendsInProgress = 0
     @ObservationIgnored private var background: UIBackgroundTaskIdentifier = .invalid
     @ObservationIgnored private var inForeground = false
+    @ObservationIgnored private lazy var activity = TransferActivity { [weak self] in
+        guard let self else { return TransferBatch(messages: [], progress: [:]) }
+        return TransferBatch(messages: messages.filter { self.batch.contains($0.id) }, progress: progress)
+    }
+    /// The files moved since a transfer was last begun with none under way
+    @ObservationIgnored private var batch: Set<UUID> = []
+    @ObservationIgnored private var lingering: Task<Void, Never>?
+    @ObservationIgnored private let notifier = Notifier()
     @ObservationIgnored private var saveTask: Task<Void, Never>?
 
     init(usesMulticast: Bool = true) {
@@ -81,6 +91,12 @@ final class AppModel: PeerServerDelegate {
             try? FileManager.default.removeItem(at: url)
         }
         peerServer.delegate = self
+        activity.onExpired = { [weak self] in
+            guard let self, !inForeground else { return }
+            stopNetwork()
+        }
+        notifier.onOpen = { [weak self] in self?.requestedPeer = $0 }
+        notifier.start()
     }
 
     var selfInfo: DeviceInfo {
@@ -118,9 +134,12 @@ final class AppModel: PeerServerDelegate {
     // MARK: Life cycle
 
     /// iOS suspends an app in the background and takes its sockets, so the app is on the network only while it is in
-    /// front, or until the transfers it left running are over.
+    /// front, or until the transfers it left running are over (ADR-0027).
     func enterForeground() {
         inForeground = true
+        // Ends what was kept for a peer with more to send
+        transfersChanged()
+        notifier.clear()
         guard httpServer == nil, starting == nil else { return }
         starting = Task {
             await startNetwork()
@@ -138,28 +157,51 @@ final class AppModel: PeerServerDelegate {
 
     private var isTransferring: Bool { sendsInProgress > 0 || !receiving.isEmpty || incoming != nil }
 
-    /// Called whenever transfers begin or end, and when the app leaves the foreground
+    /// Called with the files of every transfer that begins
+    private func filesBegan(_ ids: [UUID]) {
+        batch.formUnion(ids)
+        guard inForeground else { return }
+        activity.begin()
+        notifier.askPermission()
+    }
+
+    /// Called whenever transfers begin or end
     private func transfersChanged() {
         UIApplication.shared.isIdleTimerDisabled = isTransferring
-        if isTransferring, background == .invalid {
+        lingering?.cancel()
+        // Asked for again in the background, once the time is used up, it makes iOS kill the app
+        if isTransferring, inForeground, background == .invalid {
             background = UIApplication.shared.beginBackgroundTask { [weak self] in
                 MainActor.assumeIsolated {
-                    self?.stopNetwork()
-                    self?.endBackgroundTask()
+                    guard let self else { return }
+                    if !self.activity.isRunning { self.stopNetwork() }
+                    self.flush()
+                    self.endBackgroundTask()
                 }
             }
         }
-        if !isTransferring {
-            if !inForeground { stopIfIdle() }
-            endBackgroundTask()
+        guard !isTransferring else { return }
+        if inForeground { return transfersOver() }
+        // A peer with more to send begins again at once, and needs to find the phone still there
+        lingering = Task {
+            try? await Task.sleep(for: .seconds(5))
+            if Task.isCancelled { return }
+            stopIfIdle()
+            transfersOver()
         }
+    }
+
+    private func transfersOver() {
+        flush()
+        activity.end()
+        batch = []
+        endBackgroundTask()
     }
 
     private func endBackgroundTask() {
         guard background != .invalid else { return }
         let task = background
         background = .invalid
-        flush()
         UIApplication.shared.endBackgroundTask(task)
     }
 
@@ -345,6 +387,7 @@ final class AppModel: PeerServerDelegate {
             return (Message(direction: .sent, peer: peer, content: content, status: .transferring), url)
         }
         items.forEach { append($0.0) }
+        filesBegan(items.map(\.0.id))
         let files = items.map { OutgoingFile(id: $0.0.id.uuidString.lowercased(), url: $0.1) }
         enqueue(peer, items.map(\.0.id)) { [client, selfInfo, weak self] address in
             try await client.sendFiles(files, to: address, fingerprint: peer, as: selfInfo) { fileId, fraction in
@@ -405,6 +448,7 @@ final class AppModel: PeerServerDelegate {
 
     func textReceived(_ text: String, from info: DeviceInfo) {
         append(Message(direction: .received, peer: info.fingerprint, content: .text(text), status: .done))
+        if !inForeground { notifier.post(text, from: info.alias, peer: info.fingerprint) }
     }
 
     func shouldAccept(_ files: [String: FileMeta], from info: DeviceInfo, session: String) async -> Bool {
@@ -416,11 +460,18 @@ final class AppModel: PeerServerDelegate {
             return (fileId, Message(direction: .received, peer: info.fingerprint, content: content, status: status))
         }
         items.forEach { append($0.1) }
+        let totalSize = files.values.reduce(0) { $0 + $1.size }
+        if !inForeground {
+            let text = autoAccept
+                ? String(localized: "notification.receiving \(files.count) \(totalSize.fileSize)")
+                : String(localized: "notification.offer \(files.count) \(totalSize.fileSize)")
+            notifier.post(text, from: info.alias, peer: info.fingerprint)
+        }
 
         if !autoAccept {
             incoming = IncomingRequest(
                 id: session, sender: info.alias, fileNames: items.map { files[$0.0]!.fileName },
-                totalSize: files.values.reduce(0) { $0 + $1.size }
+                totalSize: totalSize
             )
             transfersChanged()
             let accepted = await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
@@ -441,6 +492,7 @@ final class AppModel: PeerServerDelegate {
                 return false
             }
         }
+        filesBegan(items.map(\.1.id))
         for (fileId, message) in items { receiving["\(session)/\(fileId)"] = message.id }
         transfersChanged()
         return true

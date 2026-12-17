@@ -1,6 +1,6 @@
 # iPhone app
 
-> Related: ADR-0002 (a device is identified by the fingerprint of its certificate) · ADR-0004 (HTTPS with pinned self-signed certificates) · ADR-0005 (no subnet scanning) · ADR-0020 (idle timeouts) · ADR-0026 (how the iPhone app finds devices)
+> Related: ADR-0002 (a device is identified by the fingerprint of its certificate) · ADR-0004 (HTTPS with pinned self-signed certificates) · ADR-0005 (no subnet scanning) · ADR-0020 (idle timeouts) · ADR-0026 (how the iPhone app finds devices) · ADR-0027 (background transfers and notifications)
 
 ## Problem Statement
 An iPhone cannot exchange messages or files with a Windows computer directly; they go through another app's servers.
@@ -38,10 +38,12 @@ A Transfer app for the iPhone that talks to Transfer on Windows and macOS over t
 - ios-client::REQ-003/AC-03: Received files are in the app's folder in the Files app. A taken name gets ` (1)`, ` (2)` and so on. A file whose SHA-256 differs from the sender's is not kept.
 - ios-client::REQ-003/AC-04: Tapping a received file opens its preview; a long press offers the system's share sheet.
 
-### ios-client::REQ-004 Only while open
+### ios-client::REQ-004 In the background
 
-- ios-client::REQ-004/AC-01: The app is on the network only while it is in front. A transfer in progress when the user leaves continues for as long as iOS allows, and then fails.
+- ios-client::REQ-004/AC-01: The app is on the network while it is in front, and in the background until 5 seconds after the last transfer is over. A transfer that begins within that time is taken like any other.
 - ios-client::REQ-004/AC-02: The screen does not lock by itself during a transfer.
+- ios-client::REQ-004/AC-03: On iOS 26 and later, file transfers that began in front go on in the background until they are over. iOS shows 正在传输文件 / Transferring files with the progress and the number of files left, and reports a failure when a file failed; a declined file is no failure.
+- ios-client::REQ-004/AC-04: When iOS or the user ends the background transfer, and on earlier versions when the time iOS allows is over, what is under way fails.
 
 ### ios-client::REQ-005 Language and appearance
 
@@ -54,6 +56,14 @@ A Transfer app for the iPhone that talks to Transfer on Windows and macOS over t
 - ios-client::REQ-006/AC-02: Conversations are kept across restarts, until the device is removed (ios-client::REQ-001/AC-06).
 - ios-client::REQ-006/AC-03: A device in the list shows the number of messages received from it since its conversation was last open; opening the conversation clears it.
 
+### ios-client::REQ-007 Notifications
+
+- ios-client::REQ-007/AC-01: The permission for notifications is asked for when the first file transfer begins. Without it everything else works.
+- ios-client::REQ-007/AC-02: While the app is on the network in the background, a text that arrives is shown as a notification with the sender and the text, and offered files with the sender, the number of files and their size, saying whether they wait for an answer.
+- ios-client::REQ-007/AC-03: Tapping a notification opens the sender's conversation when the sender is in the device list. Bringing the app to the front clears its notifications.
+
+> Pending: the app is signed with the `app-push-provider` value of the `com.apple.developer.networking.networkextension` entitlement, which Apple grants on request. Until then nothing is shown for what a computer sends while the app is closed or has left the network.
+
 ## Failure Modes and Boundaries
 
 - The Local Network permission is denied: adding a device and sending say so and name the setting that allows it.
@@ -64,7 +74,7 @@ A Transfer app for the iPhone that talks to Transfer on Windows and macOS over t
 
 ## Out of Scope
 
-- Receiving in the background: iOS suspends the app and its sockets.
+- Receiving with the app closed, or in the background with no transfer under way: iOS suspends the app and its sockets.
 - Scanning the subnet for devices: ADR-0005.
 - Screenshots, device aliases, and choosing the receive folder.
 - The App Store: the app is installed from Xcode onto the owner's iPhone.
