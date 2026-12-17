@@ -45,7 +45,7 @@ A Transfer app for the iPhone that talks to Transfer on Windows and macOS over t
 
 ### ios-client::REQ-005 Language and appearance
 
-- ios-client::REQ-005/AC-01: The interface is in Chinese or English, following iOS's language setting, and in English when that is neither.
+- ios-client::REQ-005/AC-01: The interface is in Simplified Chinese or English, following iOS's language setting, and in English for every other language, Traditional Chinese included.
 - ios-client::REQ-005/AC-02: Light and dark follow iOS.
 
 ### ios-client::REQ-006 What the phone keeps

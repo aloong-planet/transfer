@@ -4,7 +4,7 @@ working-language = "en"
 [i18n]
 enabled = true
 source = ["src/shared/i18n", "ios/Transfer/Resources"]
-enforced-by = ["pnpm typecheck", "pnpm test"]
+enforced-by = ["pnpm typecheck", "pnpm test", "pnpm test:ios"]
 
 [enumeration-wording-gate]
 enabled = false

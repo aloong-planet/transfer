@@ -12,6 +12,7 @@
 	</dict>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Transfer needs access to the local network to discover devices on the same network and transfer files to them directly.</string>
+	<!-- No code here saves to the photo library: Save Image and Save Video in the share sheet do, and crash without this -->
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>Used to save the pictures and videos you receive to your photo library.</string>
 	<!-- Both together show the receive folder in the Files app -->

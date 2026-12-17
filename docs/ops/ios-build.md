@@ -2,7 +2,7 @@
 
 The app is the Xcode project `ios/Transfer.xcodeproj`, with no third-party dependencies. Behaviour: [ios-client](../specs/ios-client.md).
 
-`xcode-select` may point at the command line tools; then set `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer` for every command below.
+`xcode-select` may point at the command line tools; then set `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer` for the `xcrun` and `xcodebuild` commands below; the `pnpm` scripts use that path unless `DEVELOPER_DIR` is set.
 
 ## Install on an iPhone
 
@@ -22,11 +22,11 @@ xcrun devicectl device install app --device <UDID> /tmp/transfer-ios/Build/Produ
 ## Tests
 
 ```bash
-xcodebuild test -project ios/Transfer.xcodeproj -scheme Transfer -destination 'platform=iOS Simulator,name=iPhone 17e'
-pnpm test:ios-interop    # the app in a simulator against the desktop's own code; IOS_DESTINATION picks another simulator
+pnpm test:ios            # the app's own tests in a simulator
+pnpm test:ios-interop    # the app in a simulator against the desktop's own code
 ```
 
-CI runs neither. Run the second after any change to the protocol on either side.
+CI runs neither. Both use the iPhone 17e simulator; `IOS_DESTINATION` picks another. Run the second after any change to the protocol on either side.
 
 - Setting `TRANSFER_QUIET` keeps a debug build from announcing on the LAN. Without it, an app in the simulator appears on everyone's device list.
 - The simulator has no Local Network permission and no limit on multicast, so discovery that works there proves nothing about an iPhone.
