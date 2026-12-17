@@ -5,6 +5,7 @@
 // renderer a device-list update naming that peer — the channel discovery uses in the product — and
 // opens the chat. The device only opens the chat; nothing talks to it.
 import { expect, type ElectronApplication, type Page } from '@playwright/test'
+import type { TransferApi } from '../../src/preload'
 import { EVT } from '../../src/shared/ipc'
 
 export async function openChatWith(
@@ -26,19 +27,23 @@ export async function openChatWith(
     lastSeen: Date.now(),
     status: 'online'
   }
-  // Sent until the row shows, because a single update sent during start-up was seen to be lost
-  // (2026-10-22) — likely sent before the renderer subscribed, or replaced by the renderer's own
-  // first, empty device fetch.
   const row = page.getByText(peer.alias, { exact: true }).first()
-  await expect(async () => {
-    await app.evaluate(
+  const announce = (): Promise<void> =>
+    app.evaluate(
       ({ BrowserWindow }, [channel, d]) => {
         const main = BrowserWindow.getAllWindows().find((w) => !w.webContents.getURL().includes('overlay'))!
         main.webContents.send(channel, [d])
       },
       [EVT.devicesUpdated, device] as const
     )
+  // Sent until the row shows: an update sent before the renderer subscribed is lost
+  await expect(async () => {
+    await announce()
     await expect(row).toBeVisible({ timeout: 500 })
   }).toPass({ timeout: 15_000 })
+  // The renderer asks for the devices once as it starts, and the answer, an empty list, takes the row away again. That
+  // request went out before the row could show, so once a later one is answered it is over, and this update stays.
+  await page.evaluate(() => (window as unknown as { transfer: TransferApi }).transfer.listDevices())
+  await announce()
   await row.dispatchEvent('click')
 }
