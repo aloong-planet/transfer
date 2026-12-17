@@ -2,8 +2,8 @@
 
 [简体中文](README.md) | **English**
 
-> Cross-platform (macOS / Windows) LAN tool: **file/text transfer + chat + screenshot annotation**, all in one.
-> Direct LAN connection, **no server, no account, no cloud**. Built on Electron + TypeScript; discovery and transfer are compatible with the [LocalSend protocol v2](https://github.com/localsend/protocol).
+> Cross-platform (macOS / Windows, plus an iPhone app) LAN tool: **file/text transfer + chat + screenshot annotation**, all in one.
+> Direct LAN connection, **no server, no account, no cloud**. The desktop app is built on Electron + TypeScript and the iPhone app on Swift; discovery and transfer are compatible with the [LocalSend protocol v2](https://github.com/localsend/protocol).
 
 ![Transfer main window: chat-style file and text transfer](docs/img/introduction.png)
 
@@ -60,6 +60,7 @@ See [`docs/specs/`](docs/specs/) for each feature's behaviour and boundaries, [`
 ## Tech stack
 
 - **Electron 35** + **TypeScript** + **React 18**
+- iPhone app: native **Swift** + **SwiftUI**, no third-party dependencies (`ios/`)
 - **electron-vite** build (main window + screenshot overlay multi-entry)
 - Discovery: Node's built-in **`dgram`** (native UDP multicast, not mDNS)
 - Transfer: **Fastify (HTTPS)** + **`node:https` client** (self-signed cert + fingerprint pinning; `upload` uses `addContentTypeParser` to pipe `request.raw` straight to disk, never into memory)
@@ -78,6 +79,7 @@ pnpm dev          # dev mode (HMR)
 pnpm typecheck    # type check
 pnpm test         # run tests (vitest, plus the node:test tests of the packaging script and of the site-assets command)
 pnpm e2e          # end-to-end tests (Playwright drives a real Electron; does not disturb a running instance)
+pnpm test:ios     # iPhone app tests in a simulator (needs Xcode; with test:ios-interop, see docs/ops/ios-build.md)
 pnpm build        # build
 ```
 
@@ -102,6 +104,7 @@ macOS packaging needs the Developer ID certificate and fails without it; there i
 - ✅ Screenshot + full annotation + three outputs, custom shortcut, paste-to-send
 - ✅ HTTPS encrypted transfer (self-signed cert + fingerprint TOFU pinning)
 - ✅ Multi-language UI (Chinese / English), follows system or switch manually
+- ✅ iPhone app: texts, photos and files to and from the desktop (built and installed from source, see [docs/ops/ios-build.md](docs/ops/ios-build.md))
 - 🚧 Planned: PIN protection / out-of-band fingerprint verification, full interop with third-party LocalSend apps, transfer history cleanup, resumable transfer, notes (Markdown)
 
 ## Directory structure
@@ -116,6 +119,7 @@ src/
   preload/       # contextBridge restricted API
   renderer/      # React UI (main chat window + screenshot overlay)
   shared/        # shared across all three: protocol constants / types / IPC definitions / pure logic
+ios/             # the iPhone app (Xcode project, Swift)
 docs/            # design docs and per-topic records
 ```
 

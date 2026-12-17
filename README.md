@@ -2,8 +2,8 @@
 
 **简体中文** | [English](README.en.md)
 
-> 跨平台(macOS / Windows)局域网工具:**文件/文本互传 + 聊天 + 截图标注**,三者打通。
-> 局域网直连,**无服务器、无账号、无云**。基于 Electron + TypeScript,发现与传输兼容 [LocalSend 协议 v2](https://github.com/localsend/protocol)。
+> 跨平台(macOS / Windows,另有 iPhone App)局域网工具:**文件/文本互传 + 聊天 + 截图标注**,三者打通。
+> 局域网直连,**无服务器、无账号、无云**。桌面端基于 Electron + TypeScript,iPhone App 基于 Swift,发现与传输兼容 [LocalSend 协议 v2](https://github.com/localsend/protocol)。
 
 ![Transfer 主界面:聊天式收发文件与文本](docs/img/introduction.png)
 
@@ -58,6 +58,7 @@
 ## 技术栈
 
 - **Electron 35** + **TypeScript** + **React 18**
+- iPhone App:原生 **Swift** + **SwiftUI**,无第三方依赖(`ios/`)
 - **electron-vite** 构建(主窗 + 截图 overlay 多入口)
 - 发现层:Node 内置 **`dgram`**(原生 UDP 多播,非 mDNS)
 - 传输层:**Fastify(HTTPS)** + **`node:https` client**(自签名证书 + 指纹 pinning;`upload` 用 `addContentTypeParser` 直接 pipe `request.raw` 流式落盘,不入内存)
@@ -76,6 +77,7 @@ pnpm dev          # 开发模式(HMR)
 pnpm typecheck    # 类型检查
 pnpm test         # 运行测试(vitest,以及打包脚本与站点素材命令自带的 node:test 测试)
 pnpm e2e          # 端到端测试(Playwright 驱动真实 Electron;跑测试不打扰正在使用的实例)
+pnpm test:ios     # iPhone App 的测试,在模拟器里跑(需要 Xcode;另有 test:ios-interop,见 docs/ops/ios-build.md)
 pnpm build        # 构建
 ```
 
@@ -100,6 +102,7 @@ macOS 打包必须有 Developer ID 证书,没有就直接报错,不产出未签�
 - ✅ 截图 + 全套标注 + 三出口、自定义快捷键、粘贴发图
 - ✅ HTTPS 加密传输(自签名证书 + 指纹 TOFU pinning)
 - ✅ 界面多语言(中 / 英),跟随系统或手动切换
+- ✅ iPhone App:与桌面端互传文本、照片和文件(源码自行构建安装,见 [docs/ops/ios-build.md](docs/ops/ios-build.md))
 - 🚧 规划中:PIN 保护 / 带外指纹验证、与第三方 LocalSend App 完整互通、传输历史清理、断点续传、笔记(Markdown)
 
 ## 目录结构
@@ -114,6 +117,7 @@ src/
   preload/       # contextBridge 受限 API
   renderer/      # React UI(主聊天窗 + 截图 overlay)
   shared/        # 三端共用:协议常量 / 类型 / IPC 定义 / 纯逻辑
+ios/             # iPhone App(Xcode 工程,Swift)
 docs/            # 设计文档与各专题记录
 ```
 

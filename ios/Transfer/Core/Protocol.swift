@@ -1,0 +1,96 @@
+import Foundation
+
+// LocalSend v2 as the desktop speaks it: the wire names and limits here mirror src/shared/types.ts and
+// src/shared/protocol.ts. A change on either side has to keep both working together (ios/interop).
+
+enum LocalSend {
+    static let multicastAddress = "224.0.0.167"
+    static let defaultPort = 53317
+    /// Value of the `version` field in every message
+    static let version = "2.0"
+    static let register = "/api/localsend/v2/register"
+    static let info = "/api/localsend/v2/info"
+    static let prepareUpload = "/api/localsend/v2/prepare-upload"
+    static let upload = "/api/localsend/v2/upload"
+    static let cancel = "/api/localsend/v2/cancel"
+
+    /// How long the sender waits for the answer to prepare-upload: longer than the receiver's `acceptWindow`
+    static let prepareTimeout: TimeInterval = 6 * 60
+    /// How long the user may take to accept or decline
+    static let acceptWindow: TimeInterval = 5 * 60
+    static let connectTimeout: TimeInterval = 10
+    /// Sender's idle timeout for one upload; longer than the receiver's `sessionIdle` plus its sweep (ADR-0020)
+    static let uploadIdle: TimeInterval = 45
+    /// Receiver's idle timeout for a session: the time since bytes last arrived, never a total duration
+    static let sessionIdle: TimeInterval = 30
+    static let registerTimeout: TimeInterval = 3
+    /// Interval between announcements. The desktop shows a device as offline after 15 s of silence.
+    static let heartbeat: TimeInterval = 5
+
+    static let maxFingerprintLength = 128
+    /// A longer text is sent as a .txt file
+    static let maxSendTextBytes = 32 * 1024
+    static let maxReceiveTextBytes = 64 * 1024
+
+    static func isPeerFingerprint(_ value: String) -> Bool {
+        !value.isEmpty && value.utf16.count <= maxFingerprintLength
+    }
+}
+
+/// A device's description of itself. `port` and `protocol` are absent from a register response.
+struct DeviceInfo: Codable, Equatable, Sendable {
+    var alias: String
+    var version: String?
+    var deviceModel: String?
+    var deviceType: String?
+    var fingerprint: String
+    var port: Int?
+    var `protocol`: String?
+    var download: Bool?
+    /// Only in a UDP announcement: true asks the others to answer
+    var announce: Bool?
+}
+
+struct FileMeta: Codable, Sendable {
+    var id: String
+    var fileName: String
+    var size: Int64
+    var fileType: String
+    var sha256: String?
+    /// The text itself when the "file" is a text message
+    var preview: String?
+}
+
+struct PrepareUploadRequest: Codable, Sendable {
+    var info: DeviceInfo
+    var files: [String: FileMeta]
+
+    /// The text of a text message: one file of type text with its content in `preview`. Nil for real files.
+    var textMessage: String? {
+        guard isTextMessage, let preview = files.first?.value.preview else { return nil }
+        guard preview.utf8.count > LocalSend.maxReceiveTextBytes else { return preview }
+        return String(decoding: preview.utf8.prefix(LocalSend.maxReceiveTextBytes), as: UTF8.self)
+    }
+
+    var isTextMessage: Bool {
+        guard files.count == 1, let type = files.first?.value.fileType else { return false }
+        return type == "text" || type == "text/plain"
+    }
+}
+
+struct PrepareUploadResponse: Codable, Sendable {
+    var sessionId: String
+    /// File id -> upload token, for the accepted files only
+    var files: [String: String]
+}
+
+enum Fingerprint {
+    /// Two spellings of one fingerprint are equal: Transfer writes colon-separated upper-case hex, LocalSend plain hex.
+    static func matches(_ a: String, _ b: String) -> Bool {
+        normalized(a) == normalized(b)
+    }
+
+    static func normalized(_ value: String) -> String {
+        value.replacingOccurrences(of: ":", with: "").lowercased()
+    }
+}

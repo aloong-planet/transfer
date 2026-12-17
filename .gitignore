@@ -25,3 +25,5 @@ docs/.workings/
 docs/prototypes/vendor/
 # JetBrains IDE 本地配置
 .idea/
+# Xcode 个人界面状态
+xcuserdata/

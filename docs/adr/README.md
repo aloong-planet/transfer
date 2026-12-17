@@ -44,3 +44,4 @@ The files named without a link in the Sources of older entries (such as `https-m
 | [0023](0023-notarize-every-published-mac-build.md) | Notarize every published macOS build; local packages are signed only; no certificate, no package | Accepted |
 | [0024](0024-packaged-build-refuses-launch-inputs.md) | A packaged build refuses every launch input outside an allow-list, and the fuses close Node's entries | Accepted |
 | [0025](0025-only-transfers-pages-and-quarantined-files.md) | Windows hold only Transfer's own pages, IPC answers only them, and received files are quarantined | Accepted |
+| [0026](0026-ios-native-client-saved-addresses.md) | The iPhone app is a native client of the same protocol and reaches computers at saved addresses | Accepted |

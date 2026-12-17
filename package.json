@@ -14,6 +14,8 @@
     "test": "node --test build/mac-packaging.test.cjs && node --test scripts/site-assets.test.mjs && NODE_OPTIONS=\"--experimental-sqlite --no-warnings\" vitest run",
     "test:watch": "NODE_OPTIONS=\"--experimental-sqlite --no-warnings\" vitest",
     "e2e": "electron-vite build && playwright test",
+    "test:ios": "DEVELOPER_DIR=${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer} xcodebuild test -project ios/Transfer.xcodeproj -scheme Transfer -destination \"${IOS_DESTINATION:-platform=iOS Simulator,name=iPhone 17e}\"",
+    "test:ios-interop": "DEVELOPER_DIR=${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer} NODE_OPTIONS=\"--experimental-sqlite --no-warnings\" vitest run --config ios/interop/vitest.config.ts",
     "gen:info-plist": "node scripts/gen-info-plist-strings.mjs",
     "dist:mac:local": "node build/mac-packaging.cjs local",
     "dist:mac:release": "node build/mac-packaging.cjs release && node build/mac-packaging.cjs notarize-dmg",
