@@ -100,6 +100,7 @@ macOS 打包必须有 Developer ID 证书,没有就直接报错,不产出未签�
 - ✅ 截图 + 全套标注 + 三出口、自定义快捷键、粘贴发图
 - ✅ HTTPS 加密传输(自签名证书 + 指纹 TOFU pinning)
 - ✅ 界面多语言(中 / 英),跟随系统或手动切换
+- ✅ iPhone App:与桌面端互传文本、照片和文件(源码自行构建安装,见 [docs/ops/ios-build.md](docs/ops/ios-build.md))
 - 🚧 规划中:PIN 保护 / 带外指纹验证、与第三方 LocalSend App 完整互通、传输历史清理、断点续传、笔记(Markdown)
 
 ## 目录结构

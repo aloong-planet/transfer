@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- Peers present self-signed certificates, which App Transport Security refuses whatever the app decides. Every
+	     request checks the certificate against the peer's fingerprint instead (PeerClient), and the app talks to
+	     nothing but peers. -->
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsArbitraryLoads</key>
+		<true/>
+	</dict>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Transfer needs access to the local network to discover devices on the same network and transfer files to them directly.</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>Used to save the pictures and videos you receive to your photo library.</string>
+	<!-- Both together show the receive folder in the Files app -->
+	<key>UIFileSharingEnabled</key>
+	<true/>
+	<key>LSSupportsOpeningDocumentsInPlace</key>
+	<true/>
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
+</dict>
+</plist>

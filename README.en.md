@@ -102,6 +102,7 @@ macOS packaging needs the Developer ID certificate and fails without it; there i
 - ✅ Screenshot + full annotation + three outputs, custom shortcut, paste-to-send
 - ✅ HTTPS encrypted transfer (self-signed cert + fingerprint TOFU pinning)
 - ✅ Multi-language UI (Chinese / English), follows system or switch manually
+- ✅ iPhone app: texts, photos and files to and from the desktop (built and installed from source, see [docs/ops/ios-build.md](docs/ops/ios-build.md))
 - 🚧 Planned: PIN protection / out-of-band fingerprint verification, full interop with third-party LocalSend apps, transfer history cleanup, resumable transfer, notes (Markdown)
 
 ## Directory structure

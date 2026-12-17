@@ -3,7 +3,7 @@ working-language = "en"
 
 [i18n]
 enabled = true
-source = ["src/shared/i18n"]
+source = ["src/shared/i18n", "ios/Transfer/Resources"]
 enforced-by = ["pnpm typecheck", "pnpm test"]
 
 [enumeration-wording-gate]
@@ -25,7 +25,7 @@ enabled = false
 
 [theming]
 enabled = true
-source = ["src/renderer/src/theme.css"]
+source = ["src/renderer/src/theme.css", "ios/Transfer/Resources/Assets.xcassets/Colors"]
 enforced-by = []
 
 [macos-distribution]

@@ -1,0 +1,144 @@
+import Foundation
+
+struct Message: Identifiable, Codable, Equatable, Sendable {
+    enum Direction: String, Codable, Sendable { case sent, received }
+    enum Content: Codable, Equatable, Sendable {
+        case text(String)
+        /// `path` is relative to the folder it lives in, as the app's container moves with every update
+        case file(name: String, size: Int64, path: String?)
+    }
+    enum Status: Codable, Equatable, Sendable {
+        case transferring
+        /// A received file that waits for the user's answer
+        case awaitingAnswer
+        case done
+        case declined
+        case expired
+        case failed(SendFailure)
+        case receiveFailed(ReceiveProblem)
+    }
+    enum ReceiveProblem: String, Codable, Sendable { case storage, checksum, interrupted }
+
+    var id = UUID()
+    var direction: Direction
+    var peer: String
+    var content: Content
+    var status: Status
+    var date = Date()
+
+    var fileURL: URL? {
+        guard case .file(_, _, let path?) = content else { return nil }
+        let folder = direction == .sent ? AppFolders.outgoing : AppFolders.received
+        let url = folder.appendingPathComponent(path)
+        return FileManager.default.fileExists(atPath: url.path) ? url : nil
+    }
+
+    var isUnfinished: Bool { status == .transferring || status == .awaitingAnswer }
+}
+
+enum AppFolders {
+    /// Received files: the app's own folder in the Files app
+    static let received = URL.documentsDirectory
+    static let outgoing = make("Outgoing")
+    static let incoming = make("Incoming")
+    static let support = make(nil)
+
+    private static func make(_ name: String?) -> URL {
+        let base = URL.applicationSupportDirectory
+        let url = name.map { base.appendingPathComponent($0, isDirectory: true) } ?? base
+        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        return url
+    }
+}
+
+struct Device: Identifiable, Codable, Equatable, Sendable {
+    var fingerprint: String
+    var name: String
+    var model: String?
+    var type: String?
+    /// Where it last answered or called from
+    var address: String
+    var port: Int
+    /// What the user typed, when the device was added by hand
+    var typedHost: String?
+    var lastSeen: Date?
+    var readUntil: Date?
+    var isOnline = false
+
+    var id: String { fingerprint }
+
+    private enum CodingKeys: String, CodingKey {
+        case fingerprint, name, model, type, address, port, typedHost, lastSeen, readUntil
+    }
+
+    /// Every place worth trying, best first. The certificate check keeps a stranger at a recycled address out.
+    var hosts: [String] {
+        var result = [address]
+        if let typedHost { result.append(contentsOf: HostInput.candidates(typedHost)) }
+        if let named = HostInput.hostName(inDeviceName: name) { result.append(contentsOf: HostInput.candidates(named)) }
+        var seen = Set<String>()
+        return result.filter { seen.insert($0.lowercased()).inserted }
+    }
+}
+
+/// The address a user types to add a device: an IP address or a computer name, with an optional port.
+struct HostInput: Equatable {
+    let host: String
+    let port: Int
+
+    init?(_ text: String) {
+        var rest = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Chinese keyboards produce these in place of the dot and colon
+        rest = rest.replacingOccurrences(of: "。", with: ".").replacingOccurrences(of: "：", with: ":")
+        if let scheme = rest.range(of: "://") { rest = String(rest[scheme.upperBound...]) }
+        rest = String(rest.prefix { $0 != "/" })
+        let parts = rest.split(separator: ":", omittingEmptySubsequences: false).map(String.init)
+        guard parts.count <= 2, Self.isHost(parts[0]) else { return nil }
+        if parts.count == 2 {
+            guard let port = Int(parts[1]), (1...65_535).contains(port) else { return nil }
+            self.port = port
+        } else {
+            port = LocalSend.defaultPort
+        }
+        host = parts[0]
+    }
+
+    static func isHost(_ text: String) -> Bool {
+        !text.isEmpty && text.count <= 253
+            && text.unicodeScalars.allSatisfy { CharacterSet.alphanumerics.contains($0) && $0.isASCII || "-._".unicodeScalars.contains($0) }
+    }
+
+    /// A bare computer name is looked up over mDNS first, then as it is.
+    static func candidates(_ host: String) -> [String] {
+        host.contains(".") ? [host] : ["\(host).local", host]
+    }
+
+    /// The host name inside the desktop's default device name, "<user>'s <host>".
+    static func hostName(inDeviceName name: String) -> String? {
+        guard let mark = name.range(of: "'s ", options: .backwards) else { return nil }
+        let host = String(name[mark.upperBound...])
+        return isHost(host) ? host : nil
+    }
+}
+
+/// Devices and messages as JSON files. What cannot be read is skipped, so one bad entry does not lose the rest.
+struct Storage {
+    private let devicesURL = AppFolders.support.appendingPathComponent("devices.json")
+    private let messagesURL = AppFolders.support.appendingPathComponent("messages.json")
+
+    private struct Lenient<T: Decodable>: Decodable {
+        let value: T?
+        init(from decoder: Decoder) throws { value = try? T(from: decoder) }
+    }
+
+    private func load<T: Decodable>(_ url: URL) -> [T] {
+        guard let data = try? Data(contentsOf: url) else { return [] }
+        return (try? JSONDecoder().decode([Lenient<T>].self, from: data))?.compactMap(\.value) ?? []
+    }
+
+    func loadDevices() -> [Device] { load(devicesURL) }
+    func loadMessages() -> [Message] { load(messagesURL) }
+
+    func save(devices: [Device]) { try? JSONEncoder().encode(devices).write(to: devicesURL, options: .atomic) }
+    func save(messages: [Message]) { try? JSONEncoder().encode(messages).write(to: messagesURL, options: .atomic) }
+}
