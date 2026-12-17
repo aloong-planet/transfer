@@ -1,6 +1,6 @@
 # ADR-0026: The iPhone app is a native client of the same protocol and reaches computers at saved addresses
 
-- Status: Proposed
+- Status: Accepted (2026-12-17)
 
 ## Context
 
