@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useState, useRef, useCallback } from 'react'
 import { shouldStickToBottom, shouldAutoScrollOnNewMessage } from './scroll-stick'
 import { placeMenu } from './menu-placement'
+import { useLongPress } from './long-press'
 import { isUnchangedCommit } from './alias-edit'
 import type { RemoteDevice } from '@shared/types'
 import { isImageFile } from '@shared/ipc'
@@ -681,17 +682,24 @@ function Chat(props: {
     (e: React.DragEvent) => {
       e.preventDefault()
       setDragging(false)
-      // §12.4:必须传原始 File 给 preload 的 getDroppedPaths(不能克隆/过 IPC)
+      // §12.4:必须传原始 File 给 preload 的 getFilePaths(不能克隆/过 IPC)
       const files = Array.from(e.dataTransfer.files)
-      if (files.length) sendPaths(window.transfer.getDroppedPaths(files))
+      if (files.length) sendPaths(window.transfer.getFilePaths(files))
     },
     [sendPaths]
   )
 
-  // 粘贴剪贴板图片直接发送:仅当粘贴内容含图片时接管(preventDefault),否则放行正常文本粘贴。
-  // 剪贴板可能含多张图 → 全部发送。图片经 File→ArrayBuffer→Uint8Array 过 IPC(同 overlay 导出范例)。
+  // 粘贴文件或剪贴板图片直接发送,其余放行正常文本粘贴。
+  // 在文件管理器里复制的文件有磁盘路径,发原文件;它优先于图片,因为复制的图片文件两者都算。
+  // 没有路径的图片(截图、网页里复制的图)→ 全部发送,经 File→ArrayBuffer→Uint8Array 过 IPC(同 overlay 导出范例)。
   const onPaste = useCallback(
     (e: React.ClipboardEvent) => {
+      const paths = window.transfer.getFilePaths(Array.from(e.clipboardData.files))
+      if (paths.length > 0) {
+        e.preventDefault() // 否则文件名会作为文字贴进输入框
+        void sendPaths(paths)
+        return
+      }
       const items = Array.from(e.clipboardData.items)
       const imgs = pickImageItemIndices(items)
         .map((i) => items[i].getAsFile())
@@ -705,7 +713,7 @@ function Chat(props: {
           .catch((err) => console.error('[paste] 发送粘贴图片失败', err))
       }
     },
-    [peer]
+    [peer, sendPaths]
   )
 
   return (
@@ -1000,7 +1008,7 @@ function FileBubble({
 function ImageThumb({ msg }: { msg: UiMessage }): JSX.Element {
   const { t } = useI18n()
   const [thumb, setThumb] = useState<string | null | undefined>(undefined) // undefined=加载中
-  const [menu, setMenu] = useState<{ x: number; y: number } | null>(null) // 右键菜单位置
+  const [menu, setMenu] = useState<{ x: number; y: number } | null>(null) // 菜单位置(右键或长按处)
   // Where the open menu is drawn; null until it has been measured (see the layout effect below)
   const [menuPos, setMenuPos] = useState<{ left: number; top: number } | null>(null)
   const menuRef = useRef<HTMLDivElement>(null)
@@ -1013,11 +1021,30 @@ function ImageThumb({ msg }: { msg: UiMessage }): JSX.Element {
     })
   }
 
-  // 弹层打开时 Esc 关闭
+  const openMenu = (at: { x: number; y: number }): void => {
+    setMenuPos(null)
+    setMenu(at)
+  }
+  // 缩略图与大图共用:右键或长按都开同一个菜单
+  const menuTriggers = {
+    ...useLongPress(openMenu),
+    onContextMenu: (e: React.MouseEvent): void => {
+      e.preventDefault()
+      openMenu({ x: e.clientX, y: e.clientY })
+    },
+    // 长按开出菜单后鼠标还按着,再一动就会拖起图片
+    onDragStart: (e: React.DragEvent): void => {
+      if (menu) e.preventDefault()
+    }
+  }
+
+  // 弹层打开时 Esc 关闭,开着的菜单一并关
   useEffect(() => {
     if (!viewer) return
     const onKey = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') setViewer(null)
+      if (e.key !== 'Escape') return
+      setMenu(null)
+      setViewer(null)
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
@@ -1044,7 +1071,7 @@ function ImageThumb({ msg }: { msg: UiMessage }): JSX.Element {
     setMenuPos(placeMenu(menu, { width, height }, { width: window.innerWidth, height: window.innerHeight }))
   }, [menu])
 
-  // 右键菜单打开时,点别处/滚动关闭
+  // 菜单打开时,点别处/滚动关闭
   // A right-click anywhere closes it too, so right-clicking another image leaves one menu, not two
   // (spec transfer-chat group I). It runs in the capture phase, before this image's own handler, which
   // re-opens the menu when the right-click is on this image again.
@@ -1083,17 +1110,14 @@ function ImageThumb({ msg }: { msg: UiMessage }): JSX.Element {
         src={thumb}
         style={S.thumb}
         onClick={openViewer}
-        onContextMenu={(e) => {
-          e.preventDefault()
-          setMenuPos(null)
-          setMenu({ x: e.clientX, y: e.clientY })
-        }}
+        {...menuTriggers}
         title={t('image.thumbTitle')}
         alt={msg.fileName ?? ''}
       />
       {viewer && (
-        <div style={S.lightbox} onClick={() => setViewer(null)}>
-          <img src={viewer} style={S.lightboxImg} alt={msg.fileName ?? ''} />
+        // 菜单开着时,点一下只关菜单(由上面的 window 监听关)
+        <div style={S.lightbox} onClick={() => !menu && setViewer(null)} data-testid="image-viewer">
+          <img src={viewer} style={S.lightboxImg} {...menuTriggers} alt={msg.fileName ?? ''} />
         </div>
       )}
       {menu && (
@@ -1557,7 +1581,7 @@ const S: Record<string, React.CSSProperties> = {
   },
   imgMenu: {
     position: 'fixed',
-    zIndex: 1000,
+    zIndex: 2001, // 盖过 lightbox:大图上也开这个菜单
     background: 'var(--card)',
     border: '1px solid var(--line)',
     borderRadius: 8,

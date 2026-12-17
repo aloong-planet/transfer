@@ -20,7 +20,7 @@ extension ShapeStyle where Self == Color {
 /// The app's icons: Lucide's, like the desktop's (src/renderer/src/icons.tsx). The SVG files are Lucide's own, with
 /// the stroke colour made fixed so that the asset catalog can tint them.
 enum Icon: String {
-    case send, paperclip, settings, plus, monitor, smartphone, radar, image
+    case send, paperclip, settings, plus, monitor, smartphone, radar, image, copy
     case file
     case fileText = "file-text"
     case fileImage = "file-image"

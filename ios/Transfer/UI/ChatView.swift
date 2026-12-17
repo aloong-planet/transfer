@@ -84,9 +84,16 @@ struct ChatView: View {
                     IconView(.paperclip, size: 22).frame(width: 40, height: 40).contentShape(.rect)
                 }
                 .accessibilityLabel("chat.attach")
-                TextField("chat.placeholder", text: $draft, axis: .vertical)
-                    .lineLimit(1...6)
-                    .padding(.horizontal, 12).padding(.vertical, 9)
+                MessageField(text: $draft, onPasteFiles: sendPasted)
+                    .accessibilityLabel("chat.placeholder")
+                    .overlay(alignment: .topLeading) {
+                        if draft.isEmpty {
+                            Text("chat.placeholder")
+                                .foregroundStyle(Color(.placeholderText))
+                                .padding(.horizontal, MessageField.insets.left).padding(.vertical, MessageField.insets.top)
+                                .allowsHitTesting(false).accessibilityHidden(true)
+                        }
+                    }
                     .background(.card, in: .rect(cornerRadius: 20))
                     .overlay { RoundedRectangle(cornerRadius: 20).strokeBorder(.line) }
                 Button(action: sendDraft) {
@@ -127,20 +134,15 @@ struct ChatView: View {
 
     private func sendDocuments(_ sources: [URL]) {
         prepare {
-            try await Task.detached {
-                try sources.map { source in
-                    let scoped = source.startAccessingSecurityScopedResource()
-                    defer { if scoped { source.stopAccessingSecurityScopedResource() } }
-                    // Coordinated, so a file still in iCloud is downloaded first
-                    var copied: Result<URL, Error> = .failure(CocoaError(.fileReadUnknown))
-                    var failure: NSError?
-                    NSFileCoordinator().coordinate(readingItemAt: source, error: &failure) { url in
-                        copied = Result { try OutgoingFiles.copy(of: url) }
-                    }
-                    if let failure { throw failure }
-                    return try copied.get()
-                }
-            }.value
+            try await Task.detached { try sources.map(OutgoingFiles.copyDocument) }.value
+        }
+    }
+
+    private func sendPasted(_ items: [NSItemProvider]) {
+        prepare {
+            var urls: [URL] = []
+            for item in items { urls.append(try await OutgoingFiles.copy(of: item)) }
+            return urls
         }
     }
 
@@ -168,6 +170,7 @@ private struct MessageRow: View {
     let progress: Double?
     @Binding var preview: URL?
     @Environment(AppModel.self) private var model
+    @State private var copyFailed = false
 
     private var isMine: Bool { message.direction == .sent }
 
@@ -203,8 +206,21 @@ private struct MessageRow: View {
             .buttonStyle(.plain)
             .disabled(url == nil || message.isUnfinished)
             .contextMenu {
-                if let url, !message.isUnfinished { ShareLink("chat.share", item: url) }
+                if let url, !message.isUnfinished {
+                    if FileKind(name).isImage {
+                        Button { copyImage(url) } label: { Label { Text("chat.copyImage") } icon: { Image(Icon.copy.rawValue) } }
+                    }
+                    ShareLink("chat.share", item: url)
+                }
             }
+            .alert("chat.copyFailed", isPresented: $copyFailed) { Button("common.done") {} }
+        }
+    }
+
+    private func copyImage(_ url: URL) {
+        Task {
+            let item = await Task.detached { Clipboard.pasteboardItem(forImageAt: url) }.value
+            if let item { UIPasteboard.general.setItems([item]) } else { copyFailed = true }
         }
     }
 

@@ -581,8 +581,8 @@ final class AppModel: PeerServerDelegate {
 /// Copies of the files being sent. A picked photo or document is only readable for a moment, and a send can wait its turn.
 /// Each copy has a folder of its own, so it keeps its name.
 enum OutgoingFiles {
-    static func copy(of source: URL) throws -> URL {
-        let target = try newFolder().appendingPathComponent(source.lastPathComponent)
+    static func copy(of source: URL, named name: String? = nil) throws -> URL {
+        let target = try newFolder().appendingPathComponent(name ?? source.lastPathComponent)
         try FileManager.default.copyItem(at: source, to: target)
         return target
     }

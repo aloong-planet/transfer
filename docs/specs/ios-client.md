@@ -64,6 +64,14 @@ A Transfer app for the iPhone that talks to Transfer on Windows and macOS over t
 
 > Pending: the app is signed with the `app-push-provider` value of the `com.apple.developer.networking.networkextension` entitlement, which Apple grants on request. Until then nothing is shown for what a computer sends while the app is closed or has left the network.
 
+### ios-client::REQ-008 Pasting and copying
+
+- ios-client::REQ-008/AC-01: Pasting into the message field while the clipboard holds files copied in the Files app, photos copied in Photos, or a picture sends them at once, with no confirmation, as the clipboard gives them. Text on the same clipboard is not pasted. A copied `.txt` file is a file; copied text, styled text and links are pasted as text.
+- ios-client::REQ-008/AC-02: A pasted file keeps its name, with the extension iOS uses for its type (`photo.jpg` arrives as `photo.jpeg`). A picture without a name is called 图片_ / image_ and a time stamp.
+- ios-client::REQ-008/AC-03: A pasted folder, or a file that cannot be read, is reported as 无法读取所选的文件 / Couldn't read the selected files, and nothing of that paste is sent.
+- ios-client::REQ-008/AC-04: A long press on a picture, received or sent, offers 复制图片 / Copy Image. A JPEG or PNG is copied as it is; any other format as a JPEG, or as a PNG when it has transparency, turned upright by its EXIF orientation.
+- ios-client::REQ-008/AC-05: A picture that cannot be read leaves the clipboard as it was and is reported as 无法复制这张图片 / Couldn't copy the image.
+
 ## Failure Modes and Boundaries
 
 - The Local Network permission is denied: adding a device and sending say so and name the setting that allows it.
