@@ -2,8 +2,8 @@
 
 **简体中文** | [English](README.en.md)
 
-> 跨平台(macOS / Windows)局域网工具:**文件/文本互传 + 聊天 + 截图标注**,三者打通。
-> 局域网直连,**无服务器、无账号、无云**。基于 Electron + TypeScript,发现与传输兼容 [LocalSend 协议 v2](https://github.com/localsend/protocol)。
+> 跨平台(macOS / Windows,另有 iPhone App)局域网工具:**文件/文本互传 + 聊天 + 截图标注**,三者打通。
+> 局域网直连,**无服务器、无账号、无云**。桌面端基于 Electron + TypeScript,iPhone App 基于 Swift,发现与传输兼容 [LocalSend 协议 v2](https://github.com/localsend/protocol)。
 
 ![Transfer 主界面:聊天式收发文件与文本](docs/img/introduction.png)
 
@@ -58,6 +58,7 @@
 ## 技术栈
 
 - **Electron 35** + **TypeScript** + **React 18**
+- iPhone App:原生 **Swift** + **SwiftUI**,无第三方依赖(`ios/`)
 - **electron-vite** 构建(主窗 + 截图 overlay 多入口)
 - 发现层:Node 内置 **`dgram`**(原生 UDP 多播,非 mDNS)
 - 传输层:**Fastify(HTTPS)** + **`node:https` client**(自签名证书 + 指纹 pinning;`upload` 用 `addContentTypeParser` 直接 pipe `request.raw` 流式落盘,不入内存)
@@ -115,6 +116,7 @@ src/
   preload/       # contextBridge 受限 API
   renderer/      # React UI(主聊天窗 + 截图 overlay)
   shared/        # 三端共用:协议常量 / 类型 / IPC 定义 / 纯逻辑
+ios/             # iPhone App(Xcode 工程,Swift)
 docs/            # 设计文档与各专题记录
 ```
 

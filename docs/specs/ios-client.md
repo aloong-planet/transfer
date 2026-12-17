@@ -48,6 +48,12 @@ A Transfer app for the iPhone that talks to Transfer on Windows and macOS over t
 - ios-client::REQ-005/AC-01: The interface is in Chinese or English, following iOS's language setting, and in English when that is neither.
 - ios-client::REQ-005/AC-02: Light and dark follow iOS.
 
+### ios-client::REQ-006 What the phone keeps
+
+- ios-client::REQ-006/AC-01: The phone keeps the identity computers know it by, the fingerprint of its certificate ([ADR-0002](../adr/0002-fingerprint-as-device-identity.md)), across restarts and updates of the app.
+- ios-client::REQ-006/AC-02: Conversations are kept across restarts, until the device is removed (ios-client::REQ-001/AC-06).
+- ios-client::REQ-006/AC-03: A device in the list shows the number of messages received from it since its conversation was last open; opening the conversation clears it.
+
 ## Failure Modes and Boundaries
 
 - The Local Network permission is denied: adding a device and sending say so and name the setting that allows it.

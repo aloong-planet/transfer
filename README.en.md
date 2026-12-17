@@ -2,8 +2,8 @@
 
 [简体中文](README.md) | **English**
 
-> Cross-platform (macOS / Windows) LAN tool: **file/text transfer + chat + screenshot annotation**, all in one.
-> Direct LAN connection, **no server, no account, no cloud**. Built on Electron + TypeScript; discovery and transfer are compatible with the [LocalSend protocol v2](https://github.com/localsend/protocol).
+> Cross-platform (macOS / Windows, plus an iPhone app) LAN tool: **file/text transfer + chat + screenshot annotation**, all in one.
+> Direct LAN connection, **no server, no account, no cloud**. The desktop app is built on Electron + TypeScript and the iPhone app on Swift; discovery and transfer are compatible with the [LocalSend protocol v2](https://github.com/localsend/protocol).
 
 ![Transfer main window: chat-style file and text transfer](docs/img/introduction.png)
 
@@ -60,6 +60,7 @@ See [`docs/specs/`](docs/specs/) for each feature's behaviour and boundaries, [`
 ## Tech stack
 
 - **Electron 35** + **TypeScript** + **React 18**
+- iPhone app: native **Swift** + **SwiftUI**, no third-party dependencies (`ios/`)
 - **electron-vite** build (main window + screenshot overlay multi-entry)
 - Discovery: Node's built-in **`dgram`** (native UDP multicast, not mDNS)
 - Transfer: **Fastify (HTTPS)** + **`node:https` client** (self-signed cert + fingerprint pinning; `upload` uses `addContentTypeParser` to pipe `request.raw` straight to disk, never into memory)
@@ -117,6 +118,7 @@ src/
   preload/       # contextBridge restricted API
   renderer/      # React UI (main chat window + screenshot overlay)
   shared/        # shared across all three: protocol constants / types / IPC definitions / pure logic
+ios/             # the iPhone app (Xcode project, Swift)
 docs/            # design docs and per-topic records
 ```
 
