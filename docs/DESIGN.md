@@ -604,10 +604,10 @@ settings.ts            # 自动接收开关+阈值(持久化,复用 identity.jso
 
 ### 12.4 需求2:拖拽
 
-- preload:`getDroppedPaths(files: File[]): string[]` = `files.map(webUtils.getPathForFile).filter(非空串)`。
+- preload:`getFilePaths(files: File[]): string[]` = `files.map(webUtils.getPathForFile).filter(非空串)`。
 - **关键坑(实测坐实)**:`File.path` 在 Electron 32 已移除;`webUtils.getPathForFile` **必须在 preload 对原始 `e.dataTransfer.files` 的 File 调用**——重建/克隆/过 IPC 传 File 会丢磁盘背书 → 返回空串。故 preload 当场把 File[]→string[],只过 string[]。`dragover` **必须 `preventDefault()`** 否则 drop 不触发。
-- renderer:Chat 聊天流区 `onDragOver`(preventDefault + 高亮)+ `onDragLeave`(`currentTarget===target` 才取消高亮,避免子元素间移动误清)+ `onDrop`(`Array.from(dataTransfer.files)` → `getDroppedPaths` → `sendFiles`)。
-- renderer:输入框 textarea `onPaste` 粘贴图片直接发送:`pickImageItemIndices`(纯函数,`@shared/clipboard-image`,判 `kind==='file' && type` 以 `image/` 开头)挑出图片项 → `getAsFile` → `arrayBuffer` → `Uint8Array` → `sendImage`。含图片才 `preventDefault`(否则放行正常文本粘贴);多图全发。
+- renderer:Chat 聊天流区 `onDragOver`(preventDefault + 高亮)+ `onDragLeave`(`currentTarget===target` 才取消高亮,避免子元素间移动误清)+ `onDrop`(`Array.from(dataTransfer.files)` → `getFilePaths` → `sendFiles`)。
+- renderer:输入框 textarea `onPaste`:剪贴板里有带磁盘路径的文件(`clipboardData.files` → `getFilePaths`)时发原文件,不再看图片与文字;否则粘贴图片直接发送:`pickImageItemIndices`(纯函数,`@shared/clipboard-image`,判 `kind==='file' && type` 以 `image/` 开头)挑出图片项 → `getAsFile` → `arrayBuffer` → `Uint8Array` → `sendImage`。含图片才 `preventDefault`(否则放行正常文本粘贴);多图全发。
 
 ### 12.5 需求3:下载列表
 

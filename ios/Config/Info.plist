@@ -15,6 +15,11 @@
 	<!-- No code here saves to the photo library: Save Image and Save Video in the share sheet do, and crash without this -->
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>Used to save the pictures and videos you receive to your photo library.</string>
+	<!-- Transfers that go on in the background (TransferActivity) -->
+	<key>BGTaskSchedulerPermittedIdentifiers</key>
+	<array>
+		<string>$(PRODUCT_BUNDLE_IDENTIFIER).transfer.*</string>
+	</array>
 	<!-- Both together show the receive folder in the Files app -->
 	<key>UIFileSharingEnabled</key>
 	<true/>

@@ -35,6 +35,12 @@ struct DeviceListView: View {
         .sheet(isPresented: $showingSettings) { SettingsView() }
         .sheet(isPresented: .init(get: { model.asksForName }, set: { if !$0 { model.nameAsked() } })) { NamePhoneView() }
         .modifier(IncomingAlert())
+        .onChange(of: model.requestedPeer, initial: true) {
+            guard let peer = model.requestedPeer else { return }
+            model.requestedPeer = nil
+            (adding, showingSettings) = (false, false)
+            if model.device(peer) != nil { path = [peer] }
+        }
     }
 
     @ViewBuilder

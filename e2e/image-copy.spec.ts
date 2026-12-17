@@ -1,4 +1,4 @@
-// e2e: copying a chat image from its right-click menu (spec transfer-chat, US-001, REQ-001 to REQ-003).
+// e2e: copying a chat image from its menu (spec transfer-chat, US-001, REQ-001 to REQ-003).
 //
 // How a chat gets opened without a peer: quiet instances run no discovery (they would announce on the
 // LAN), so the test seeds the message store with image messages from one made-up peer, then sends the
@@ -23,7 +23,7 @@
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync, unlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { test, expect, type ElectronApplication, type Page } from '@playwright/test'
+import { test, expect, type ElectronApplication, type Locator, type Page } from '@playwright/test'
 import { MessageStore } from '../src/main/db/messages'
 import { openChatWith } from './helpers/open-chat'
 import { launchQuiet } from './helpers/quiet-launch'
@@ -32,7 +32,10 @@ import { injectMetadata, phoneMetadata } from '../src/main/image-orientation.fix
 
 const PEER = 'e2e-image-peer-fingerprint'
 const ALIAS = 'E2E Image Peer'
-const TIP = { zh: '点击查看原图 · 右键复制或保存', en: 'Click to view · Right-click to copy or save' }
+const TIP = {
+  zh: '点击查看原图 · 右键或长按可复制、保存',
+  en: 'Click to view · Right-click or press and hold to copy or save'
+}
 
 let app: ElectronApplication
 let page: Page
@@ -125,6 +128,26 @@ async function rightClick(alt: string, at?: { x: number; y: number }): Promise<v
     { x, y }
   )
 }
+
+/** Presses the main mouse button on an image for `ms`, moving `drift` px on the way, then lets go: the browser's click follows */
+async function press(image: Locator, ms: number, drift = 0): Promise<void> {
+  await expect(image).toBeVisible()
+  await image.evaluate(
+    async (el, [hold, move]) => {
+      const box = el.getBoundingClientRect()
+      const at = { clientX: Math.round(box.x + 20), clientY: Math.round(box.y + 20) }
+      const base = { bubbles: true, cancelable: true, button: 0, pointerType: 'mouse' }
+      el.dispatchEvent(new PointerEvent('pointerdown', { ...base, ...at }))
+      if (move) el.dispatchEvent(new PointerEvent('pointermove', { ...base, ...at, clientX: at.clientX + move }))
+      await new Promise((done) => setTimeout(done, hold))
+      el.dispatchEvent(new PointerEvent('pointerup', { ...base, ...at }))
+      el.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, ...at }))
+    },
+    [ms, drift] as const
+  )
+}
+
+const viewer = (): Locator => page.getByTestId('image-viewer')
 
 const menu = (): ReturnType<Page['getByTestId']> => page.getByTestId('img-menu')
 
@@ -258,6 +281,56 @@ test.describe.serial('image copy', () => {
     // after the renderer has had the chance to show something; text-free feedback would not be seen here
     await twoFrames()
     expect(await page.evaluate(() => document.body.innerText), 'no message or toast appeared').toBe(before)
+  })
+
+  test('pressing and holding a thumbnail opens the same menu, and letting go leaves it open', async () => {
+    await scrollTo('wide.png', 'center')
+    await press(page.locator('img[alt="wide.png"]'), 700)
+    await twoFrames()
+    await expect(menu().locator(':scope > div')).toHaveText(['复制图片', '保存图片', '用系统程序打开'])
+    await expect(viewer(), 'the end of the press is not a click').toHaveCount(0)
+    await setSentinel('sentinel-before-hold')
+    await menu().getByText('复制图片', { exact: true }).dispatchEvent('click')
+    await expect(menu()).toHaveCount(0)
+    await expect.poll(async () => (await readClipboard()).width).toBe(120)
+  })
+
+  test('a short press, or one that moves, opens no menu; the click still opens the full-size view', async () => {
+    const thumb = page.locator('img[alt="wide.png"]')
+    for (const [ms, drift] of [[100, 0], [700, 20]]) {
+      await press(thumb, ms, drift)
+      await expect(viewer()).toBeVisible()
+      await expect(menu()).toHaveCount(0)
+      await viewer().dispatchEvent('click')
+      await expect(viewer()).toHaveCount(0)
+    }
+  })
+
+  test('the full-size view has the same menu; closing it leaves the view open', async () => {
+    await page.locator('img[alt="phone.jpg"]').dispatchEvent('click')
+    const image = viewer().locator('img')
+    await press(image, 700)
+    await expect(menu()).toHaveCount(1)
+    await viewer().dispatchEvent('click')
+    await expect(menu()).toHaveCount(0)
+    await expect(viewer()).toBeVisible()
+
+    await setSentinel('sentinel-before-viewer')
+    await image.evaluate((el) =>
+      el.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2, clientX: 200, clientY: 200 }))
+    )
+    // Drawn above the view: what a pointer would hit at the menu's first item is the item
+    const first = (await menu().locator(':scope > div').first().boundingBox())!
+    const hit = await page.evaluate(
+      ([x, y]) => document.elementFromPoint(x, y)?.textContent,
+      [first.x + first.width / 2, first.y + first.height / 2]
+    )
+    expect(hit).toBe('复制图片')
+    await menu().getByText('复制图片', { exact: true }).dispatchEvent('click')
+    await expect.poll(async () => (await readClipboard()).width).toBe(100)
+    await expect(viewer()).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(viewer()).toHaveCount(0)
   })
 
   test('Copy Image works on a sent image too', async () => {

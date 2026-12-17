@@ -5,6 +5,7 @@
 //
 // Runs without disturbing the user: each case has its own userData, and TRANSFER_E2E_QUIET is set
 // (see ui-icons.spec.ts).
+import { execFileSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
@@ -135,6 +136,69 @@ test('a text sent as a file that did not arrive can be shown in its folder while
       )
       expect(answer, name).toBe(false)
     }
+  } finally {
+    await app.close()
+    rmSync(userData, { recursive: true, force: true })
+  }
+})
+
+// transfer-chat::REQ-007: what pasting into the message input does. The clipboard is the system's own, holding what
+// Finder puts there for copied files: for each file its address and, as text, its name. The peer is nobody, so the
+// sends fail as offline; which messages they make is what is looked at.
+//
+// macOS only: Electron has no call that puts files on the clipboard, and here osascript does it. Windows and Linux
+// are not covered. Run on a developer's machine, this overwrites the real clipboard.
+test('pasting copied files sends the files; pasted text stays text', async () => {
+  test.skip(process.platform !== 'darwin', 'files are put on the clipboard with osascript')
+  const PEER = 'e2e-paste-peer-fingerprint'
+  const ALIAS = 'E2E Paste Peer'
+  const userData = mkdtempSync(join(tmpdir(), 'transfer-paste-e2e-'))
+  writeFileSync(join(userData, 'settings.json'), JSON.stringify({ language: 'zh' }))
+  const files = ['报告 1.pdf', 'notes.txt', 'photo.jpg'].map((name) => join(userData, name))
+  files.forEach((path) => writeFileSync(path, 'content'))
+  const copyFiles = (paths: string[]): void => {
+    execFileSync('osascript', ['-l', 'JavaScript', '-e', `
+      ObjC.import('AppKit')
+      function run(paths) {
+        const items = paths.map((path) => {
+          const url = $.NSURL.fileURLWithPath(path), item = $.NSPasteboardItem.alloc.init
+          item.setStringForType(url.absoluteString, 'public.file-url')
+          item.setStringForType(url.lastPathComponent, 'public.utf8-plain-text')
+          return item
+        })
+        const pasteboard = $.NSPasteboard.generalPasteboard
+        pasteboard.clearContents
+        pasteboard.writeObjects($(items))
+        // The items are handed over while the script still runs, as Finder does; one that ends at once leaves only some
+        $.NSThread.sleepForTimeInterval(0.5)
+      }`, ...paths])
+  }
+
+  const { app, page } = await launchQuiet(userData)
+  try {
+    await openChatWith(app, page, { fingerprint: PEER, alias: ALIAS })
+    const input = page.locator('textarea')
+    const paste = async (): Promise<void> => {
+      await input.focus()
+      await app.evaluate(({ BrowserWindow }) => {
+        BrowserWindow.getAllWindows().find((w) => !w.webContents.getURL().includes('overlay'))!.webContents.paste()
+      })
+    }
+    const sent = async (): Promise<SentMessage[]> =>
+      (await page.evaluate(() => (window as unknown as { transfer: TransferApi }).transfer.listMessages()))
+        .filter((m) => m.direction === 'sent')
+
+    // The control: ordinary text goes into the input
+    await app.evaluate(({ clipboard }) => clipboard.writeText('你好'))
+    await paste()
+    await expect(input).toHaveValue('你好')
+
+    copyFiles(files)
+    await paste()
+    await expect.poll(async () => (await sent()).length).toBe(files.length)
+    // The files themselves, the picture included, under their own names
+    expect((await sent()).map((m) => m.filePath).sort()).toEqual([...files].sort())
+    await expect(input, 'no file name among the text').toHaveValue('你好')
   } finally {
     await app.close()
     rmSync(userData, { recursive: true, force: true })

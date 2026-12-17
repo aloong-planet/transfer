@@ -19,4 +19,4 @@
 | [download-statistics.md](download-statistics.md) | 下载统计口径定义、状态文件 schema、Cloudflare Analytics Token 与 R2 CORS 配置 |
 | [electron-security.md](electron-security.md) | The Electron security checklist, item by item: Transfer's status, what holds it, and when to update it |
 | [site-assets.md](site-assets.md) | The website's screenshot and icon: the command that sends them to the website repository as a pull request, and what it checks |
-| [ios-build.md](ios-build.md) | The iPhone app: building, installing on a phone, its tests, and the multicast entitlement |
+| [ios-build.md](ios-build.md) | The iPhone app: building, installing on a phone, its tests, and the entitlements Apple grants on request |

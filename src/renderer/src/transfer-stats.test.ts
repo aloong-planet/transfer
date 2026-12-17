@@ -1,3 +1,5 @@
+// No end-to-end test covers the elapsed time counting up during a transfer or the look of the speed: it would need one
+// that drives the window over many frames. That is a decision, not a gap to fill.
 import { test, expect, describe } from 'vitest'
 import { fmtDuration, fmtSpeed, nextSpeed } from './transfer-stats'
 

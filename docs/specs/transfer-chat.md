@@ -35,13 +35,14 @@
 
 ### transfer-chat::US-001 Copy a chat image to paste it elsewhere
 
-As either party, I right-click an image in the conversation — one I received or one I sent — and copy it, so I can paste it into another app without saving it to a file first.
+As either party, I right-click an image in the conversation — one I received or one I sent — or press and hold it, and copy it, so I can paste it into another app without saving it to a file first.
 
-- transfer-chat::US-001/AC-01: Right-clicking the thumbnail of an image message, received or sent, opens a menu whose items are, in this order: 复制图片 / 保存图片 / 用系统程序打开 (Copy Image / Save Image / Open with System App).
+- transfer-chat::US-001/AC-01: Right-clicking an image message's thumbnail, received or sent, or the image in the full-size view, opens a menu whose items are, in this order: 复制图片 / 保存图片 / 用系统程序打开 (Copy Image / Save Image / Open with System App).
 - transfer-chat::US-001/AC-02: Choosing 复制图片 closes the menu and puts the image on the system clipboard as image pixels only, with no file reference; pasting into an app that accepts images inserts the image.
 - transfer-chat::US-001/AC-03: Copying shows no feedback, on success or on failure: the menu closes and nothing else appears.
 - transfer-chat::US-001/AC-04: When the original file can no longer be read or decoded at the moment of copying (deleted, moved, or replaced by something undecodable after its thumbnail appeared), the clipboard keeps its previous content untouched.
 - transfer-chat::US-001/AC-05: A JPEG whose EXIF orientation is one of the seven non-default values is copied rotated and/or mirrored as that value specifies, so it matches the full-size view; a JPEG with no orientation, the default one, an unrecognised value or unreadable EXIF, and every PNG, is copied as its pixels are stored.
+- transfer-chat::US-001/AC-06: Holding the main mouse button or a pen still for 0.5 seconds on either image opens the same menu, at the pointer. Moving more than 5 px before that opens none. Letting go leaves the menu open and does not open or close the full-size view.
 
 ## Functional Requirements
 
@@ -57,7 +58,7 @@ As either party, I right-click an image in the conversation — one I received o
 
 ### transfer-chat::REQ-003 Thumbnail tooltip (direct acceptance)
 
-The thumbnail's tooltip reads 点击查看原图 · 右键复制或保存 / Click to view · Right-click to copy or save.
+The thumbnail's tooltip reads 点击查看原图 · 右键或长按可复制、保存 / Click to view · Right-click or press and hold to copy or save.
 
 ### transfer-chat::REQ-004 The stream follows the newest message
 
@@ -78,10 +79,11 @@ The thumbnail's tooltip reads 点击查看原图 · 右键复制或保存 / Clic
 - transfer-chat::REQ-006/AC-02: Every received file listed on the 已接收文件 / Received Files page has the same button.
 - transfer-chat::REQ-006/AC-03: A message whose file the app wrote from a text sent as a file (section E) has the button of transfer-chat::REQ-006/AC-01 also when it failed, was rejected or expired, as long as that file is still in the app's own data folder.
 
-### transfer-chat::REQ-007 The message input takes screenshots and pasted images
+### transfer-chat::REQ-007 The message input takes screenshots, and pasted files and images
 
 - transfer-chat::REQ-007/AC-01: The message input bar has a screenshot button, an icon to the left of the attach button with the tooltip 截图 / Screenshot. It hides the main window and starts a capture ([screenshot::REQ-002/AC-01](screenshot.md)).
-- transfer-chat::REQ-007/AC-02: Pasting into the message input while the clipboard holds one or more images sends each of them at once to the chat that is open, with no preview and no confirmation, as a file named 图片_ (Chinese interface) or image_ (English interface), followed by a time stamp and a random suffix, ending in .png. Text on the same clipboard is not pasted. A clipboard with no image pastes as in any text field.
+- transfer-chat::REQ-007/AC-02: Pasting into the message input while the clipboard holds one or more images, and no file copied in the file manager, sends each of them at once to the chat that is open, with no preview and no confirmation, as a file named 图片_ (Chinese interface) or image_ (English interface), followed by a time stamp and a random suffix, ending in .png. Text on the same clipboard is not pasted. A clipboard with neither pastes as in any text field.
+- transfer-chat::REQ-007/AC-03: Pasting into the message input while the clipboard holds files copied in the file manager sends those files at once to the chat that is open, with no confirmation, under their own names, as if they had been dropped into it. Neither their names nor anything else on the clipboard is pasted. An image file copied this way is sent as the file it is.
 
 ### transfer-chat::REQ-008 Asking and auto-accept
 
@@ -237,31 +239,30 @@ The thumbnail's tooltip reads 点击查看原图 · 右键复制或保存 / Clic
 
 ### I. Image context menu and copy
 
-| Boundary | Expected behaviour | Coverage |
-|---|---|---|
-| Original deleted or moved after its thumbnail appeared, then 复制图片 | The clipboard keeps its previous content; the menu closes; no message (transfer-chat::US-001/AC-04) | 〔测〕 clipboard kept, menu closes / 〔缺〕 no message (see 已知缺口) |
-| Original replaced by something undecodable (another format, not an image) | Same as deleted: clipboard untouched (transfer-chat::US-001/AC-04) | 〔测〕 |
-| Original replaced by a different image at the same path | That image is copied: copying reads the file at the moment of copying, not the thumbnail on screen | 〔测〕 |
-| Sent image whose original the user later moved or deleted | Sent files point at the user's own path, so this is the deleted case above. Sent screenshots and pasted images point at the app's internal copy, which is kept, so they still copy — a sent image copies through the menu like a received one | 〔测〕 |
-| Which images have the menu at all | Only those the platform image decoder reads, measured 2026-10-22 on macOS: PNG and JPEG. BMP, GIF, TIFF, HEIC and SVG are not decoded (WebP not sampled); such messages show the file row, which has no image menu, so copy is unreachable for them — unchanged | 〔测〕 file row without menu / 〔人工〕 the format list |
-| EXIF orientation 2–8 (mirror, 180°, 90° either way, transpose, transverse) | Copied and thumbnailed as the value specifies (transfer-chat::US-001/AC-05, transfer-chat::REQ-001/AC-01) | 〔测〕 |
-| No EXIF, orientation 1, 0 or above 8, truncated or malformed EXIF | Treated as stored; never an error | 〔测〕 |
-| Orientation recorded outside JPEG EXIF (XMP only, a PNG `eXIf` chunk) | Not honoured: copied and thumbnailed as stored. Rare in practice; if the full-size view honours it, copy and thumbnail differ from that view (a product limit, see 已知缺口) | 〔测〕 our orientation reader ignores it / 〔缺〕 whether the platform decoder applies it — not measured |
-| Very large photo (tens of megapixels) | Copies completely; decoding and turning the full-resolution bitmap keeps the main process busy for up to a few hundred ms. Source: a cost stated in the orientation option the user chose, 2026-10-22; not confirmed separately | 〔人工〕 |
-| Upright portrait taller than 4:3 (e.g. 9:16) | The thumbnail is generated 180 wide and shown at most 240 high, scaled down narrower — the existing display limits | 〔人工〕 |
-| Image still waiting, transferring, rejected or failed | No thumbnail yet (the file row shows), so no image menu — unchanged | 〔人工〕 |
-| Right-click before the thumbnail has loaded | The loading placeholder has no menu — unchanged | 〔人工〕 |
-| Esc while the menu is open | Not handled: the menu stays until a click or a scroll — unchanged | 〔人工〕 |
-| The app quits after copying | The image stays on the clipboard: the platform clipboard holds the data, not the app | 〔人工〕 |
-| Image with transparency | Kept as far as the platform clipboard image allows; how the target app draws transparent areas is up to that app | 〔人工〕 |
-| Pointer near the window's right or bottom edge | The menu opens to the left of / above the pointer and stays whole inside the window (transfer-chat::REQ-002). The smallest window (640×600) is always larger than the menu | 〔测〕 |
-| Menu open, then the stream scrolls or the user clicks elsewhere | The menu closes — unchanged | 〔人工〕 |
-| Right-click another image while the menu is open, or the same image again | One menu stays open, at the new pointer: any right-click closes the open menu first. (Before 2026-10-22 a second image's right-click left two menus open; fixed with this feature at the user's decision) | 〔测〕 |
-| Language switched while the menu is open | Cannot happen: the language is changed in Settings, and the click that opens Settings closes the menu | — |
-| Window resized while the menu is open | The menu keeps its place; any click or scroll closes it — unchanged | 〔人工〕 |
-| Upgrading with earlier image messages | Their thumbnails are regenerated on display and show upright (transfer-chat::REQ-001/AC-02) | 〔测〕 |
-| 保存图片 / 用系统程序打开 on a photo with an EXIF orientation | Unchanged: saving copies the original bytes (EXIF included), opening hands the file to the system | 〔人工〕 |
-| Right-click in the full-size view | Nothing happens — no menu there (see 明确不做的) | 〔人工〕 |
+| Boundary | Expected behaviour |
+|---|---|
+| Original deleted or moved after its thumbnail appeared, then 复制图片 | transfer-chat::US-001/AC-04 |
+| Original replaced by something undecodable (another format, not an image) | transfer-chat::US-001/AC-04 |
+| Original replaced by a different image at the same path | That image is copied: copying reads the file at the moment of copying, not the thumbnail on screen |
+| Sent image whose original the user later moved or deleted | Sent files point at the user's own path, so this is the deleted case above. Sent screenshots and pasted images point at the app's internal copy, which is kept, so they still copy — a sent image copies through the menu like a received one |
+| Which images have the menu at all | Only those the platform image decoder reads: PNG and JPEG (measured on macOS; WebP not sampled). The other formats show the file row, which has no image menu |
+| EXIF orientation 2–8 (mirror, 180°, 90° either way, transpose, transverse) | transfer-chat::US-001/AC-05, transfer-chat::REQ-001/AC-01 |
+| No EXIF, orientation 1, 0 or above 8, truncated or malformed EXIF | Treated as stored; never an error |
+| Orientation recorded outside JPEG EXIF (XMP only, a PNG `eXIf` chunk) | Not honoured: copied and thumbnailed as stored, also where the full-size view honours it |
+| Very large photo (tens of megapixels) | Copies completely, at full resolution |
+| Upright portrait taller than 4:3 (e.g. 9:16) | The thumbnail is generated 180 wide and shown at most 240 high, scaled down narrower |
+| Image still waiting, transferring, rejected or failed | No thumbnail yet (the file row shows), so no image menu |
+| Right-click before the thumbnail has loaded | The loading placeholder has no menu |
+| Esc while the menu is open | Over the conversation the menu stays until a click or a scroll. In the full-size view Esc closes the menu and the view |
+| The app quits after copying | The image stays on the clipboard: the platform clipboard holds the data, not the app |
+| Image with transparency | Kept as far as the platform clipboard image allows; how the target app draws transparent areas is up to that app |
+| Pointer near the window's right or bottom edge | transfer-chat::REQ-002. The smallest window (640×600) is always larger than the menu |
+| Menu open, then the stream scrolls or the user clicks elsewhere | The menu closes. In the full-size view that click closes the menu only, and the next one the view |
+| Right-click another image while the menu is open, or the same image again | One menu stays open, at the new pointer: any right-click closes the open menu first. |
+| Language switched while the menu is open | Cannot happen: the language is changed in Settings, and the click that opens Settings closes the menu |
+| Window resized while the menu is open | The menu keeps its place; any click or scroll closes it |
+| Upgrading with earlier image messages | Their thumbnails are regenerated on display and show upright (transfer-chat::REQ-001/AC-02) |
+| 保存图片 / 用系统程序打开 on a photo with an EXIF orientation | Saving copies the original bytes (EXIF included), opening hands the file to the system |
 
 ## Implementation Decisions
 
@@ -297,10 +298,8 @@ Image copy and orientation (transfer-chat::US-001, transfer-chat::REQ-001 to REQ
 - **多播报文伪造 / 放大攻击**:属发现层,不在本模块处理。
 - **总时长上限**:选了空闲语义就意味着放弃它;涓流可以让传输无限期挂着(ADR-0020 的负面后果)。
 - **Marking a text the receiver cut**: a cut text shows no mark or note that it was cut. A sender that follows the limit in section E never sends a text message longer than the receiver keeps, so only a sender that ignores that limit causes a cut.
-- **不为"传输中用时在走"与"速度的渲染"补端到端测试**(2026-08-22 用户裁定)。两者的计算逻辑有纯函数单测、显示形态有真机渲染核对过;补齐它们需要能驱动渲染层连续多帧的 e2e 基建,投入与收益不成比例。**这是决定,不是遗漏** —— 后来者不必再把它当待办。
-- **A file reference on the clipboard** (so that pasting in Finder or Explorer yields the file): rejected 2026-10-22. Electron has no API for it, each platform would need its own low-level clipboard format, and chat apps that see a file reference may attach a file instead of inserting the image.
-- **Feedback after copying** (a "Copied" toast, or an error on failure): decided against, 2026-10-22. It matches the screenshot's copy exit and the image menu's other two items, which give none either.
-- **An image menu in the full-size view**: not in this round (2026-10-22); right-clicking there does nothing.
+- **A file reference on the clipboard** (so that pasting in Finder or Explorer yields the file): Electron has no API for it, each platform would need its own low-level clipboard format, and chat apps that see a file reference may attach a file instead of inserting the image.
+- **Feedback after copying** (a "Copied" toast, or an error on failure): it matches the screenshot's copy exit and the image menu's other two items, which give none either.
 
 ## 已知缺口
 

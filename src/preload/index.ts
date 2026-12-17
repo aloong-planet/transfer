@@ -33,10 +33,10 @@ const api = {
   listDevices: (): Promise<RemoteDevice[]> => ipcRenderer.invoke(CMD.listDevices),
   pickFiles: (): Promise<string[]> => ipcRenderer.invoke(CMD.pickFiles),
   /**
-   * 拖入文件 → 真实路径(§12.4)。必须在 preload 对**原始** File 调 webUtils.getPathForFile;
-   * 不能过 IPC/克隆(会丢磁盘背书→空串)。过滤掉空串(拖入非文件/文件夹异常)。
+   * 拖入或粘贴的文件 → 真实路径(§12.4)。必须在 preload 对**原始** File 调 webUtils.getPathForFile;
+   * 不能过 IPC/克隆(会丢磁盘背书→空串)。过滤掉空串(不来自磁盘,如截图、网页里复制的图)。
    */
-  getDroppedPaths: (files: File[]): string[] =>
+  getFilePaths: (files: File[]): string[] =>
     files.map((f) => webUtils.getPathForFile(f)).filter((p) => p.length > 0),
 
   // 聊天
