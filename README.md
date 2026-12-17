@@ -77,6 +77,7 @@ pnpm dev          # 开发模式(HMR)
 pnpm typecheck    # 类型检查
 pnpm test         # 运行测试(vitest,以及打包脚本与站点素材命令自带的 node:test 测试)
 pnpm e2e          # 端到端测试(Playwright 驱动真实 Electron;跑测试不打扰正在使用的实例)
+pnpm test:ios     # iPhone App 的测试,在模拟器里跑(需要 Xcode;另有 test:ios-interop,见 docs/ops/ios-build.md)
 pnpm build        # 构建
 ```
 
