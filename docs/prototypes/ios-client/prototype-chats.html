@@ -1,0 +1,121 @@
+<!doctype html>
+<!-- Review notes: prototype-chats.md -->
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<title>iPhone chats — one row per device, with what was said last</title>
+<script src="../manifest.js"></script>
+<script src="../app-identity.js"></script>
+<script src="../dimensions.js"></script>
+<script src="../demo-dimensions.js" data-follow="language mode"></script>
+<script src="../_shared/copy.js"></script>
+<script src="../_shared/phone-icons.js"></script>
+<link rel="stylesheet" href="../_shared/palette.css">
+<link rel="stylesheet" href="../_shared/phone.css">
+<style>
+  .chatText { flex: 1; min-width: 0; display: grid; grid-template-columns: 1fr auto; gap: 3px 10px; align-items: center }
+  .chatName { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+  .time { font-size: 13px; color: var(--muted) }
+  .last { display: flex; align-items: center; gap: 5px; min-width: 0; height: 20px; font-size: 14.5px; color: var(--ink-2); white-space: nowrap }
+  .last > span { overflow: hidden; text-overflow: ellipsis }
+  .last svg { flex: none }
+  .last.going { color: var(--accent) }
+  .last.failed { color: var(--danger) }
+  .none { height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 0 26px 60px; text-align: center; color: var(--ink-2); font-size: 15px }
+  .none .big { color: var(--muted) }
+  .none h3 { margin: 14px 0; font-size: 17px; color: var(--ink) }
+  .phone .cta { margin-top: 22px; height: 48px; padding: 0 26px; border-radius: 24px; background: var(--own); color: var(--own-ink); font-weight: 600 }
+  .sheetShade { position: absolute; inset: 0; z-index: 5; background: rgba(0, 0, 0, 0.3) }
+  .sheet { position: absolute; left: 0; right: 0; bottom: 0; z-index: 6; padding: 14px 20px 44px; border-radius: 30px 30px 0 0; background: var(--bg) }
+  .sheet .navBar { grid-template-columns: 60px 1fr 60px; padding: 0 }
+  .phone .sheetBtn { color: var(--accent); text-align: center }
+  .phone .sheetBtn.strong { font-weight: 600 }
+  .sheet input { width: 100%; height: 50px; margin-top: 8px; padding: 0 16px; border: 1px solid var(--line); border-radius: 16px; background: var(--card); color: var(--ink); font: inherit }
+  .sheet p { margin: 10px 4px 0; font-size: 13px; color: var(--ink-2) }
+</style>
+</head>
+<body>
+<div class="page">
+  <h1>iPhone · chats</h1>
+  <div class="phone" id="phone" data-shared-block="phone">
+    <div class="statusBar">9:41</div>
+    <div class="topBar"><h2 id="title"></h2><button class="round main" id="add"></button></div>
+    <div class="scroll" id="list"></div>
+    <div id="tabs"></div>
+  </div>
+</div>
+
+<div data-demo-harness>
+  <span class="dh-tag">Demo ·</span>
+  <div class="dh-group">
+    <span class="dh-title">Phone</span>
+    <div class="dh-opts">
+      <button type="button" class="dh-opt" data-state="used" aria-pressed="true">With devices</button>
+      <button type="button" class="dh-opt" data-state="new" aria-pressed="false">Just installed</button>
+    </div>
+  </div>
+  <p class="dh-note">App: set by the devices it has found; no such control.</p>
+</div>
+<script src="../demo-harness.js"></script>
+
+<script>
+  const SHARED = window.PROTOTYPE_COPY
+  const $ = (id) => document.getElementById(id)
+  const COPY = {
+    zh: { ...SHARED.zh, title: '聊天', yesterday: '昨天', date: '12月10日', photo: '图片', going: '正在接收 45% · 发布会素材.mov', failed: '未送达:预算.xlsx',
+          room: '三楼会议室的公用 Windows 工作站', newMac: "Anna's MacBook", emptyTitle: '还没有设备', add: '添加电脑', cancel: '取消', connect: '连接',
+          placeholder: 'IP 地址或电脑名', help: '填电脑的 IP 地址,例如 192.168.1.20。电脑上需要正在运行 Transfer。', newSub: 'macOS · 可以开始发送',
+          emptyMessage: '在电脑上打开 Transfer,让手机和电脑连到同一个网络,电脑就会自动出现。没有出现时,再添加它的地址。' },
+    en: { ...SHARED.en, title: 'Chats', yesterday: 'Yesterday', date: 'Dec 10', photo: 'Photo', going: 'Receiving 45% · launch-footage.mov', failed: 'Not delivered: budget.xlsx',
+          room: 'Third floor meeting room shared workstation', newMac: "Anna's MacBook", emptyTitle: 'No devices yet', add: 'Add a Computer', cancel: 'Cancel', connect: 'Connect',
+          placeholder: 'IP address or computer name', help: "The computer's IP address, for example 192.168.1.20. Transfer must be running on it.", newSub: 'macOS · Ready to send',
+          emptyMessage: "Open Transfer on the computer and connect this phone to the same network. The computer then appears here by itself. If it doesn't, add its address." }
+  }
+  let lang = 'zh', state = 'used'
+  $('add').innerHTML = PhoneIcon('plus', 24)
+
+  function render() {
+    const c = COPY[lang]
+    $('title').textContent = c.title
+    $('add').setAttribute('aria-label', c.add)
+    const row = (name, on, time, last, { unread = 0, look = '', icon = '', os = 'apple' } = {}) => `<button class="chat ${on ? '' : 'off'}" data-goto="ios-client/chat" data-goto-href="../ios-client/prototype-chat.html">
+      <span class="avatar">${PhoneIcon(os, 25)}<i class="dot ${on ? 'on' : ''}"></i></span>
+      <span class="chatText"><span class="chatName">${name}</span><span class="time">${time}</span>
+      <span class="last ${look}">${icon && PhoneIcon(icon, 15)}<span>${last}</span></span>${unread ? `<span class="badge">${unread}</span>` : '<span></span>'}</span></button>`
+    $('list').innerHTML = state === 'used'
+      ? row(c.deviceLiving, true, '15:20', c.going, { look: 'going' }) +
+        row(c.deviceWork, true, '11:09', c.fileContract, { unread: 2, icon: 'text', os: 'windows' }) +
+        row(c.newMac, true, '', c.newSub) +
+        row(c.deviceOld, false, c.yesterday, c.failed, { look: 'failed', os: 'linux' }) +
+        row(c.room, false, c.date, c.photo, { icon: 'photo', os: 'windows' })
+      : `<div class="none"><span class="big">${PhoneIcon('radar', 48)}</span><h3>${c.emptyTitle}</h3><div>${c.emptyMessage}</div><button class="cta">${c.add}</button></div>`
+    $('tabs').innerHTML = PhoneTabs('chats', lang, state === 'used' ? 2 : 0)
+    closeSheet()
+  }
+  function closeSheet() { document.querySelectorAll('.sheet, .sheetShade').forEach((e) => e.remove()) }
+  function openSheet() {
+    const c = COPY[lang]
+    $('phone').insertAdjacentHTML('beforeend', `<div class="sheetShade"></div><div class="sheet"><div class="navBar"><button class="sheetBtn">${c.cancel}</button><span class="title">${c.add}</span><button class="sheetBtn strong">${c.connect}</button></div>
+      <input type="text" placeholder="${c.placeholder}" autocomplete="off"><p>${c.help}</p></div>`)
+    document.querySelectorAll('.sheetBtn, .sheetShade').forEach((e) => e.addEventListener('click', closeSheet))
+  }
+  $('add').addEventListener('click', openSheet)
+  $('list').addEventListener('click', (e) => { if (e.target.closest('.cta')) openSheet() })
+  document.querySelectorAll('[data-state]').forEach((b) => b.addEventListener('click', () => {
+    state = b.dataset.state
+    document.querySelectorAll('[data-state]').forEach((o) => o.setAttribute('aria-pressed', o === b))
+    render()
+  }))
+  DemoDimensions.on('language', (v) => { lang = v; document.documentElement.lang = v === 'zh' ? 'zh-Hans' : 'en'; render() })
+</script>
+<script>
+  // Cross-prototype navigation: inside the gallery ask the parent page to switch; when opened alone, go to the file directly
+  document.addEventListener('click', (e) => {
+    const el = e.target.closest('[data-goto]');
+    if (!el) return;
+    if (window.parent !== window) parent.postMessage({ type: 'proto-nav', target: el.dataset.goto }, '*');
+    else if (el.dataset.gotoHref) location.href = el.dataset.gotoHref;
+  });
+</script>
+</body>
+</html>

@@ -52,5 +52,35 @@ window.PROTOTYPES = [
     module: 'landing-page', type: 'ui', id: 'footer-beian',
     name: '页脚备案号(国内镜像)',
     path: 'landing-page/prototype-footer-beian.html'
+  },
+  {
+    module: 'ios-client', type: 'ui', id: 'chats',
+    name: 'iPhone: chats',
+    path: 'ios-client/prototype-chats.html'
+  },
+  {
+    module: 'ios-client', type: 'ui', id: 'chat',
+    name: 'iPhone: conversation',
+    path: 'ios-client/prototype-chat.html'
+  },
+  {
+    module: 'ios-client', type: 'candidates', id: 'chat-motion',
+    name: 'iPhone: conversation, motion',
+    path: 'ios-client/candidates-chat.html'
+  },
+  {
+    module: 'ios-client', type: 'candidates', id: 'chats-icons',
+    name: 'iPhone: chats, device icons',
+    path: 'ios-client/candidates-chats.html'
+  },
+  {
+    module: 'ios-client', type: 'ui', id: 'files',
+    name: 'iPhone: files',
+    path: 'ios-client/prototype-files.html'
+  },
+  {
+    module: 'ios-client', type: 'ui', id: 'settings',
+    name: 'iPhone: settings',
+    path: 'ios-client/prototype-settings.html'
   }
 ]

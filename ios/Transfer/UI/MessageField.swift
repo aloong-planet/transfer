@@ -3,11 +3,12 @@ import SwiftUI
 /// The text field of a conversation. SwiftUI's own pastes a copied file as nothing or as its text, and offers no way
 /// to handle the paste before iOS 27.
 struct MessageField: UIViewRepresentable {
-    static let insets = UIEdgeInsets(top: 9, left: 12, bottom: 9, right: 12)
+    static let insets = UIEdgeInsets(top: 12, left: 16, bottom: 12, right: 16)
     private static let maxLines: CGFloat = 6
 
     @Binding var text: String
     let onPasteFiles: ([NSItemProvider]) -> Void
+    let onFocus: () -> Void
 
     func makeUIView(context: Context) -> PastingTextView {
         let view = PastingTextView()
@@ -23,6 +24,7 @@ struct MessageField: UIViewRepresentable {
 
     func updateUIView(_ view: PastingTextView, context: Context) {
         context.coordinator.text = $text
+        context.coordinator.onFocus = onFocus
         view.onPasteFiles = onPasteFiles
         if view.text != text { view.text = text }
     }
@@ -38,8 +40,10 @@ struct MessageField: UIViewRepresentable {
 
     final class Coordinator: NSObject, UITextViewDelegate {
         var text: Binding<String>
+        var onFocus: () -> Void = {}
         init(text: Binding<String>) { self.text = text }
         func textViewDidChange(_ view: UITextView) { text.wrappedValue = view.text }
+        func textViewDidBeginEditing(_ view: UITextView) { onFocus() }
     }
 }
 

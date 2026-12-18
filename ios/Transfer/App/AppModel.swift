@@ -75,6 +75,8 @@ final class AppModel: PeerServerDelegate {
         asksForName = chosenName == nil && !defaults.bool(forKey: "askedForName")
         autoAccept = defaults.bool(forKey: "autoAccept")
         devices = storage.loadDevices()
+        // Devices saved before each had a colour
+        for index in devices.indices where devices[index].hue == nil { devices[index].hue = Hue.spare(among: devices.compactMap(\.hue)) }
         // Whatever was under way ended with the previous run
         messages = storage.loadMessages().map { message in
             var message = message
@@ -127,9 +129,12 @@ final class AppModel: PeerServerDelegate {
 
     func conversation(_ peer: String) -> [Message] { messages.filter { $0.peer == peer } }
 
-    func unread(_ device: Device) -> Int {
-        messages.count { $0.peer == device.fingerprint && $0.direction == .received && $0.date > (device.readUntil ?? .distantPast) }
+    /// Changes whenever a file has arrived
+    var receivedFiles: Int {
+        messages.count { if case .file(_, _, _?) = $0.content { $0.direction == .received } else { false } }
     }
+
+    var chats: [Chat] { Chat.list(devices: devices, messages: messages) }
 
     // MARK: Life cycle
 
@@ -302,7 +307,9 @@ final class AppModel: PeerServerDelegate {
 
     private func saw(_ info: DeviceInfo, as fingerprint: String, at address: String, port: Int, typedHost: String? = nil) {
         guard let own = identity?.fingerprint, !Fingerprint.matches(fingerprint, own) else { return }
-        var device = device(fingerprint) ?? Device(fingerprint: fingerprint, name: info.alias, address: address, port: port)
+        var device = device(fingerprint) ?? Device(
+            fingerprint: fingerprint, name: info.alias, address: address, port: port, hue: Hue.spare(among: devices.compactMap(\.hue))
+        )
         let before = device
         (device.name, device.model, device.type) = (info.alias, info.deviceModel, info.deviceType)
         (device.address, device.port) = (address, port)

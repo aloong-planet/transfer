@@ -6,7 +6,7 @@
 An iPhone cannot exchange messages or files with a Windows computer directly; they go through another app's servers.
 
 ## Solution
-A Transfer app for the iPhone that talks to Transfer on Windows and macOS over the LAN, in both directions, with the same conversation for texts and files.
+A Transfer app for the iPhone that talks to Transfer on Windows and macOS over the LAN, in both directions, with the same conversation for texts and files. Three tabs, 聊天 / Chats, 文件 / Files and 设置 / Settings, hold the conversations, everything that was received, and the settings.
 
 ## Functional Requirements
 
@@ -25,18 +25,20 @@ A Transfer app for the iPhone that talks to Transfer on Windows and macOS over t
 
 ### ios-client::REQ-002 Sending
 
-- ios-client::REQ-002/AC-01: A conversation sends texts, photos and videos from the photo library, and files from the Files app, several at a time.
+- ios-client::REQ-002/AC-01: A conversation sends texts, photos and videos from the photo library, and files from the Files app, several at a time. "+" opens a panel in the keyboard's place with the latest photos and videos, 全部照片 / All Photos, and 文件 / Files.
+- ios-client::REQ-002/AC-06: Photos picked in the panel are numbered in the order picked and go out in that order with the send button, after the text in the message field when there is one. What is chosen in 全部照片 / All Photos or 文件 / Files goes out at once. Closing the panel, or going back to the message field, drops what was picked.
+- ios-client::REQ-002/AC-07: Send is available when there is a text or a picked photo.
 - ios-client::REQ-002/AC-02: Photos and videos go out in the compatible formats iOS converts to (JPEG, H.264), not HEIC or HEVC.
 - ios-client::REQ-002/AC-03: A text longer than 32 KiB in UTF-8 is sent as a `.txt` file.
 - ios-client::REQ-002/AC-04: Sends to one device go out one after another, in the order they were made.
-- ios-client::REQ-002/AC-05: A message shows its progress and its result, with the reason when it failed. One that failed or was declined offers 重新发送 / Send again.
+- ios-client::REQ-002/AC-05: A file shows its progress. 已送达 / Delivered stands under the last message that arrived and under no other; a message that failed or was declined has the reason under it, and offers 重新发送 / Send again.
 
 ### ios-client::REQ-003 Receiving
 
 - ios-client::REQ-003/AC-01: Texts are accepted always. Files are asked about, wherever the user is in the app, with the sender, the number of files, their size and the first three names. Without an answer in 5 minutes the request expires.
 - ios-client::REQ-003/AC-02: With 自动接收文件 / Accept files automatically on (off by default), files are not asked about.
 - ios-client::REQ-003/AC-03: Received files are in the app's folder in the Files app. A taken name gets ` (1)`, ` (2)` and so on. A file whose SHA-256 differs from the sender's is not kept.
-- ios-client::REQ-003/AC-04: Tapping a received file opens its preview; a long press offers the system's share sheet.
+- ios-client::REQ-003/AC-04: Tapping a received file, in its conversation or in the Files tab, opens its preview; a long press offers the system's share sheet.
 
 ### ios-client::REQ-004 In the background
 
@@ -54,7 +56,7 @@ A Transfer app for the iPhone that talks to Transfer on Windows and macOS over t
 
 - ios-client::REQ-006/AC-01: The phone keeps the identity computers know it by, the fingerprint of its certificate ([ADR-0002](../adr/0002-fingerprint-as-device-identity.md)), across restarts and updates of the app.
 - ios-client::REQ-006/AC-02: Conversations are kept across restarts, until the device is removed (ios-client::REQ-001/AC-06).
-- ios-client::REQ-006/AC-03: A device in the list shows the number of messages received from it since its conversation was last open; opening the conversation clears it.
+- ios-client::REQ-006/AC-03: A device in the list shows the number of messages received from it since its conversation was last open; opening the conversation clears it. The Chats tab shows the sum over all devices.
 
 ### ios-client::REQ-007 Notifications
 
@@ -72,6 +74,21 @@ A Transfer app for the iPhone that talks to Transfer on Windows and macOS over t
 - ios-client::REQ-008/AC-04: A long press on a picture, received or sent, offers 复制图片 / Copy Image. A JPEG or PNG is copied as it is; any other format as a JPEG, or as a PNG when it has transparency, turned upright by its EXIF orientation.
 - ios-client::REQ-008/AC-05: A picture that cannot be read leaves the clipboard as it was and is reported as 无法复制这张图片 / Couldn't copy the image.
 
+### ios-client::REQ-009 The Chats tab and a conversation
+
+- ios-client::REQ-009/AC-01: The Chats tab lists the devices: the online ones first, and within each group the one with the latest message first, then by name.
+- ios-client::REQ-009/AC-02: A device's row shows whether it is online, the time of the last message (the day when it was not today), and one line: the file being transferred with its percentage, or else the last message. A line about a message that did not arrive, or that waits for the user's answer, says so.
+- ios-client::REQ-009/AC-03: In a conversation the time stands above the first message and above each one sent or received 5 minutes or more after the one before it, or on another day.
+- ios-client::REQ-009/AC-04: A conversation's title shows whether the device is online. A button beside it opens the files that device sent, as the Files tab shows them.
+
+### ios-client::REQ-010 The Files tab
+
+- ios-client::REQ-010/AC-01: The tab lists every file in the app's folder in the Files app, the folders the user made in it included, from all devices, newest first and grouped by day. A file still being received is not listed. Sent files are not listed.
+- ios-client::REQ-010/AC-02: A file shows its size, the device that sent it and the time it arrived. One the user put or moved there, or whose device was removed, shows no device; one without a message shows when it was put in its folder.
+- ios-client::REQ-010/AC-03: 全部 / All, 图片与视频 / Photos & Videos, 文件 / Documents and 其他 / Other narrow the list by the file name's extension: documents are PDF, text, word processing, spreadsheets, presentations, e-books, archives and installers; audio and whatever is not recognized is other. Photos and videos are shown as a grid of pictures.
+- ios-client::REQ-010/AC-04: Search narrows the chosen kind to the files whose name, or whose device's name, contains what was typed. Among the files of one device it goes by the file name only.
+- ios-client::REQ-010/AC-05: A file deleted or added in the Files app is gone from or in the list when the user comes back to Transfer.
+
 ## Failure Modes and Boundaries
 
 - The Local Network permission is denied: adding a device and sending say so and name the setting that allows it.
@@ -82,6 +99,7 @@ A Transfer app for the iPhone that talks to Transfer on Windows and macOS over t
 
 ## Out of Scope
 
+- Deleting files in the Files tab: the Files app does that.
 - Receiving with the app closed, or in the background with no transfer under way: iOS suspends the app and its sockets.
 - Scanning the subnet for devices: ADR-0005.
 - Screenshots, device aliases, and choosing the receive folder.

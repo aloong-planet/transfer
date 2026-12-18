@@ -63,12 +63,14 @@ struct Device: Identifiable, Codable, Equatable, Sendable {
     var typedHost: String?
     var lastSeen: Date?
     var readUntil: Date?
+    /// The number of the colour it is shown in, given once and kept
+    var hue: Int?
     var isOnline = false
 
     var id: String { fingerprint }
 
     private enum CodingKeys: String, CodingKey {
-        case fingerprint, name, model, type, address, port, typedHost, lastSeen, readUntil
+        case fingerprint, name, model, type, address, port, typedHost, lastSeen, readUntil, hue
     }
 
     /// Every place worth trying, best first. The certificate check keeps a stranger at a recycled address out.

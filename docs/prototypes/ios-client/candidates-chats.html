@@ -1,0 +1,61 @@
+<!doctype html>
+<!-- Review notes: candidates-chats.md -->
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<title>iPhone chats — device icons, by system or by shape</title>
+<script src="../manifest.js"></script>
+<script src="../app-identity.js"></script>
+<script src="../dimensions.js"></script>
+<script src="../demo-dimensions.js" data-follow="language mode"></script>
+<script src="../_shared/copy.js"></script>
+<script src="../_shared/phone-icons.js"></script>
+<link rel="stylesheet" href="../_shared/palette.css">
+<link rel="stylesheet" href="../_shared/phone.css">
+<style>
+  .picks { display: grid; gap: 28px; width: 820px; max-width: 100%; margin: 0 auto }
+  .picks h2 { margin: 0; font-size: 15px; color: var(--desk-title) }
+  .picks h2 .yes { margin-left: 8px; font-size: 12px; color: var(--accent) }
+  .picks p { margin: 2px 0 10px }
+  .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 20px }
+  /* A cell is a strip of the chat list: the phone's width less its side padding */
+  .cell { width: 390px; padding: 6px 16px; border-radius: 24px; border: 1px solid var(--line-strong); background: var(--bg); color: var(--ink);
+    font: 16px/1.35 -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif }
+  .chatText { flex: 1; min-width: 0 }
+  .chatName { display: block; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+  .last { display: block; margin-top: 3px; font-size: 14.5px; color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+</style>
+</head>
+<body>
+<div class="page">
+  <h1 id="head"></h1>
+  <div class="picks" id="all"></div>
+</div>
+<script>
+  const SHARED = window.PROTOTYPE_COPY
+  const COPY = {
+    zh: { head: 'iPhone · 聊天列表 · 设备图标(待选)', recommended: '推荐',
+          a: 'A · 按系统', aNote: 'Mac、Windows、Linux 各用自己的标志;手机、平板按形状。电脑之间一眼能分开。',
+          b: 'B · 按形状', bNote: '电脑一律是显示器,手机、平板按形状。电脑之间看不出区别。',
+          phone: '小米手机', tablet: '卧室 iPad', ready: '可以开始发送' },
+    en: { head: 'iPhone · chats · device icons (to choose)', recommended: 'Recommended',
+          a: 'A · By system', aNote: 'Mac, Windows and Linux each have their own mark; a phone and a tablet go by shape. Computers tell apart at a glance.',
+          b: 'B · By shape', bNote: 'Every computer is a monitor; a phone and a tablet go by shape. Computers look alike.',
+          phone: 'Xiaomi phone', tablet: 'Bedroom iPad', ready: 'Ready to send' }
+  }
+  const SETS = { a: ['apple', 'windows', 'linux', 'phone', 'tablet'], b: ['monitor', 'monitor', 'monitor', 'phone', 'tablet'] }
+  function render(lang) {
+    const c = { ...SHARED[lang], ...COPY[lang] }
+    document.getElementById('head').textContent = c.head
+    const devices = [[c.deviceLiving, 'macOS', true], [c.deviceWork, 'Windows', true], [c.deviceOld, 'Linux', false], [c.phone, 'Android', true], [c.tablet, 'iPadOS', false]]
+    const cell = (set, mode) => `<div class="cell" data-palette-mode="${mode}">` + devices.map(([name, os, on], i) =>
+      `<div class="chat ${on ? '' : 'off'}"><span class="avatar">${PhoneIcon(SETS[set][i], 25)}<i class="dot ${on ? 'on' : ''}"></i></span>
+        <span class="chatText"><span class="chatName">${name}</span><span class="last">${os} · ${c.ready}</span></span></div>`).join('') + '</div>'
+    document.getElementById('all').innerHTML = ['a', 'b'].map((set) => `<section>
+      <h2>${c[set]}${set === 'a' ? `<span class="yes">${c.recommended}</span>` : ''}</h2><p>${c[set + 'Note']}</p>
+      <div class="pair">${cell(set, 'light')}${cell(set, 'dark')}</div></section>`).join('')
+  }
+  DemoDimensions.on('language', (v) => { document.documentElement.lang = v === 'zh' ? 'zh-Hans' : 'en'; render(v) })
+</script>
+</body>
+</html>
