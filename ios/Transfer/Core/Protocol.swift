@@ -53,6 +53,24 @@ struct DeviceInfo: Codable, Equatable, Sendable {
     var textsAlongsideFiles: Bool?
 }
 
+extension DeviceInfo {
+    /// A `textsAlongsideFiles` that is not a boolean reads as absent rather than failing the whole device info: any
+    /// value other than true does not state it (transfer-chat::REQ-016/AC-05).
+    init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        alias = try fields.decode(String.self, forKey: .alias)
+        version = try fields.decodeIfPresent(String.self, forKey: .version)
+        deviceModel = try fields.decodeIfPresent(String.self, forKey: .deviceModel)
+        deviceType = try fields.decodeIfPresent(String.self, forKey: .deviceType)
+        fingerprint = try fields.decode(String.self, forKey: .fingerprint)
+        port = try fields.decodeIfPresent(Int.self, forKey: .port)
+        `protocol` = try fields.decodeIfPresent(String.self, forKey: .protocol)
+        download = try fields.decodeIfPresent(Bool.self, forKey: .download)
+        announce = try fields.decodeIfPresent(Bool.self, forKey: .announce)
+        textsAlongsideFiles = try? fields.decodeIfPresent(Bool.self, forKey: .textsAlongsideFiles)
+    }
+}
+
 struct FileMeta: Codable, Sendable {
     var id: String
     var fileName: String

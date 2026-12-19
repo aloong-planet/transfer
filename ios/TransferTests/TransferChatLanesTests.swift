@@ -2,22 +2,6 @@ import Foundation
 import Testing
 @testable import Transfer
 
-/// Waits on the main actor until `done` holds, for at most ten seconds.
-@MainActor
-func until(_ what: String, _ done: () -> Bool) async throws {
-    let deadline = ContinuousClock.now + .seconds(10)
-    while ContinuousClock.now < deadline {
-        if done() { return }
-        try await Task.sleep(for: .milliseconds(2))
-    }
-    Issue.record("timed out waiting for \(what)")
-    throw CancellationError()
-}
-
-/// Lets every task that can run, run.
-@MainActor
-private func settle() async throws { try await Task.sleep(for: .milliseconds(50)) }
-
 /// The phone's two send lanes against fake senders (transfer-chat::REQ-016, ios-client::REQ-002/AC-04). Each attachment
 /// send is held at its answer and at its end; each text send answers from `textAnswers`, or waits when `holdsTexts`.
 @MainActor
@@ -132,6 +116,27 @@ final class SendLanesTests {
         try await text.value
     }
 
+    // transfer-chat::REQ-016/AC-04: no attachment send was under way when the text went out, but this phone's file
+    // request reached the receiver first and the text was refused as busy for it
+    @Test func aTextRefusedAsBusyForAnAttachmentStartedWhileItWasInFlightIsSentAgainOnceThatSendIsOver() async throws {
+        holdsTexts = true
+        let text = lanes.text("hi", to: "P")
+        try await until("the text") { heldTexts.count == 1 }
+        let attachment = lanes.files([file("v")], to: "P")
+        try await until("the attachment") { held.count == 1 }
+        held[0].answer()
+
+        heldTexts.removeFirst().resume(returning: SendFailure.busy)
+        try await settle()
+        #expect(log == ["text:hi", "files:v"])
+        held[0].finish(nil)
+        try await attachment.value
+        try await until("the text sent again") { heldTexts.count == 1 }
+        #expect(log == ["text:hi", "files:v", "files-over:v", "text:hi"])
+        heldTexts.removeFirst().resume(returning: nil)
+        try await text.value
+    }
+
     // transfer-chat::REQ-016/AC-04: with no attachment send of this phone to that receiver, busy fails the text
     @Test(arguments: [false, true])
     func busyFailsATextWhenNoAttachmentOfThisPhoneGoesToThatReceiver(_ oneToAnotherDevice: Bool) async throws {
@@ -181,6 +186,16 @@ struct DeviceInfoMarkerTests {
     @Test func thePhoneStatesItTakesTextsAlongsideFiles() throws {
         let json = try JSONSerialization.jsonObject(with: JSONEncoder().encode(AppModel(usesMulticast: false).selfInfo))
         #expect((json as? [String: Any])?["textsAlongsideFiles"] as? Bool == true)
+    }
+
+    // transfer-chat::REQ-016/AC-05: a device info without the field, or with any value other than true, does not state
+    // it, and is still read
+    @Test(arguments: [#""textsAlongsideFiles":true"#, #""textsAlongsideFiles":"yes""#, #""textsAlongsideFiles":1"#,
+                      #""textsAlongsideFiles":false"#, #""textsAlongsideFiles":null"#, #""port":53317"#])
+    func aPeersDeviceInfoStatesItOnlyWithTrue(_ field: String) throws {
+        let info = try JSONDecoder().decode(DeviceInfo.self, from: Data(#"{"alias":"Mac","fingerprint":"AB",\#(field)}"#.utf8))
+        #expect(info.alias == "Mac")
+        #expect((info.textsAlongsideFiles == true) == (field == #""textsAlongsideFiles":true"#))
     }
 }
 
