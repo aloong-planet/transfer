@@ -11,7 +11,7 @@ import { MessageStore } from './db/messages'
 import { isTerminal, type ErrorReason, type Message } from '@shared/message'
 import { SettingsStore } from './settings'
 import { isTextMessage, isTextTooLarge } from './transfer/text-message'
-import type { FileOutcome, HeldResult, SendTarget, SendResult, SendTextResult } from './transfer/http-client'
+import type { CancelResult, FileOutcome, HeldResult, SendTarget, SendResult, SendTextResult } from './transfer/http-client'
 
 export interface ChatSender {
   sendFiles: (
@@ -34,6 +34,8 @@ export interface ChatSender {
     offset: number,
     onProgress?: (sent: number, total: number) => void
   ) => Promise<FileOutcome>
+  /** Tells the receiver this device cancelled a waiting file (transfer-chat::REQ-012/AC-06) */
+  cancelUpload: (target: SendTarget, sessionId: string, fileId: string, token: string) => Promise<CancelResult>
 }
 
 export interface ChatServiceDeps {
@@ -63,6 +65,10 @@ export interface ChatServiceDeps {
    *  original the sender deleted or moved meanwhile").
    *  **Required**, for the same reason as `isDirectory`. */
   sourceError: (path: string) => Promise<string | null>
+  /** The receiver's transfer layer drops one of its waiting files and the bytes it holds for it
+   *  (transfer-chat::REQ-012/AC-06, REQ-013/AC-02); false when the file is not waiting there.
+   *  **Required**, for the same reason as `isDirectory`. */
+  cancelReceived: (fileId: string) => Promise<boolean>
   /** 单条消息新增/更新时通知 UI */
   onMessageUpserted: (msg: Message) => void
   /** 传输进度通知 UI(不落库,§12.3):messageId + 已传/总字节 + 方向 */
@@ -186,6 +192,9 @@ export function classifyError(message: string): ErrorReason {
   return 'network'
 }
 
+/** The answers to a DELETE upload after which the receiver no longer holds the file */
+const TOLD: Partial<Record<number, true>> = { 204: true, 404: true }
+
 export class ChatService {
   private readonly d: ChatServiceDeps
   private readonly acceptTimeoutMs: number
@@ -215,6 +224,10 @@ export class ChatService {
   private readonly resuming = new Set<string>()
   /** Waiting files whose receiver holds their transfer again: their 24 hours stop counting meanwhile */
   private readonly flowing = new Set<string>()
+  /** msgId → a sent file the user cancelled while it waited, whose receiver is yet to be told (transfer-chat::REQ-012/AC-06) */
+  private readonly untold = new Map<string, WaitingFile>()
+  /** Cancels being told now */
+  private readonly telling = new Set<string>()
   private resumeTimer: { clear: () => void } | null = null
   /** Set by shutdown: no retry round starts, and a resume that ends later writes nothing */
   private stopped = false
@@ -682,7 +695,7 @@ export class ChatService {
 
   /** Arms the next retry round while files wait */
   private scheduleResume(): void {
-    if (this.stopped || this.resumeTimer || this.waitingFiles.size === 0) return
+    if (this.stopped || this.resumeTimer || (this.waitingFiles.size === 0 && this.untold.size === 0)) return
     this.resumeTimer = this.setTimer(() => {
       this.resumeTimer = null
       this.resumeRound()
@@ -706,6 +719,17 @@ export class ChatService {
         continue
       }
       byPeer.set(w.peerFp, [...(byPeer.get(w.peerFp) ?? []), w])
+    }
+    // a cancel is told until the receiver has it, for as long as the file would have waited
+    for (const w of [...this.untold.values()]) {
+      if (now - w.stoppedAt >= this.waitMaxMs) {
+        this.untold.delete(w.msgId)
+        continue
+      }
+      const peer = this.telling.has(w.msgId) ? null : this.d.resolvePeer(w.peerFp)
+      if (!peer) continue
+      this.telling.add(w.msgId)
+      void this.tellCancel(peer.target, w).finally(() => this.telling.delete(w.msgId))
     }
     for (const [peerFp, files] of byPeer) {
       if (this.resuming.has(peerFp)) continue
@@ -773,6 +797,35 @@ export class ChatService {
     if (this.stopped) return
     // bytes flowed: a later stop counts its 24 hours from then
     this.applyOutcome(w.msgId, outcome, () => ({ ...w, stoppedAt: moved ? this.nowMs() : w.stoppedAt }))
+  }
+
+  /** Tells the receiver of a cancelled file; it has it once it answers 204, or 404 when it no longer knows the file */
+  private async tellCancel(target: SendTarget, w: WaitingFile): Promise<void> {
+    const r = await this.d.sender.cancelUpload(target, w.sessionId, w.fileId, w.token)
+    if (r.kind === 'status' && TOLD[r.status] === true) this.untold.delete(w.msgId)
+  }
+
+  /**
+   * The user cancels a waiting file (transfer-chat::REQ-012/AC-06): it ends as cancelled. A sent one's
+   * receiver is told in the retry rounds; a received one's bytes go first. A file that is not waiting
+   * (being transferred again, or over) has no cancel: null.
+   */
+  async cancelFile(msgId: string): Promise<Message | null> {
+    const m = this.d.store.get(msgId)
+    if (!m || m.type !== 'file' || m.status !== 'waiting') return null
+    if (m.direction === 'sent') {
+      const w = this.waitingFiles.get(msgId)
+      if (!w) return null
+      this.waitingFiles.delete(msgId)
+      this.untold.set(msgId, w)
+      this.scheduleResume()
+      return this.fail(msgId, 'cancelled')
+    }
+    const fileId = [...this.recvFileMsg].find(([, id]) => id === msgId)?.[0]
+    if (fileId === undefined || !(await this.d.cancelReceived(fileId)) || this.stopped) return null
+    this.recvFileMsg.delete(fileId)
+    this.lastProgressAt.delete(msgId)
+    return this.fail(msgId, 'cancelled')
   }
 
   /** Queues a send at the end of one lane of the peer: sends in a lane go out one after another */

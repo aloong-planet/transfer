@@ -89,6 +89,17 @@ export async function sweepReceiver(
   return r
 }
 
+/**
+ * The receiver's user cancels a waiting file (transfer-chat::REQ-012/AC-06): its bytes go at once
+ * (transfer-chat::REQ-013/AC-02). False when the file is not waiting.
+ */
+export async function cancelReceivedFile(sessions: SessionManager, fileId: string): Promise<boolean> {
+  const r = sessions.cancelWaiting(fileId)
+  if (r.kind !== 'cancelled') return false
+  if (r.partial) await discardPartial(r.partial)
+  return true
+}
+
 export function createHttpServer(deps: HttpServerDeps): FastifyInstance {
   // HTTPS:自签名证书(PEM 字符串直传,免写盘)。https 字段透传给 Node tls.createServer。
   const app = Fastify({

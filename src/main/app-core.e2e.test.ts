@@ -1,3 +1,7 @@
+// Gap: the sender's side of a waiting file through AppCore (its queryOffset, uploadFrom and cancelUpload
+// reaching ChatService, transfer-chat::REQ-012/AC-02, AC-06) has no case here; the cases drive the receiving
+// AppCore with raw requests. It can be covered once a case can stop a sending AppCore's transfer while its
+// receiver keeps its state.
 import { test, expect, describe, afterEach } from 'vitest'
 import { mkdtempSync, writeFileSync, readFileSync, readdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -445,6 +449,45 @@ describe('AppCore 端到端(聊天)', () => {
     const held = await queryOffset({ address: '127.0.0.1', port: 56333, protocol: 'https', fingerprint: b.fp }, sessionId, 'f', token)
     expect(held.kind).toBe('held')
     for (const id of ids) expect(b.statusSeq(id)).toEqual(['accepted', 'waiting', 'accepted'])
+  }, 30_000)
+
+  // transfer-chat::REQ-012/AC-06, REQ-013/AC-02 on the receiving side: the user's cancel reaches the transfer layer for that file only
+  test('B cancelling one waiting file deletes its bytes and answers the sender 410; the other file of the transfer still waits', async () => {
+    const b = await mkCore('B10', 56334, true, { idleMs: 300, sweepMs: 50 })
+    await b.core.start()
+    const content = randomBytes(1_000_000)
+    const prep = await httpsPostJson(`https://127.0.0.1:56334${EP.prepareUpload}`, {
+      info: selfInfo('Sender', 'FP-RAW-SENDER'),
+      files: {
+        f: { id: 'f', fileName: 'f.bin', size: content.length, fileType: 'application/octet-stream', sha256: sha256(content), resumeKey: 'kf' },
+        g: { id: 'g', fileName: 'g.bin', size: 10, fileType: 'application/octet-stream', sha256: sha256(Buffer.alloc(10)), resumeKey: 'kg' }
+      }
+    })
+    const body = await prep.json()
+    const sessionId = body.sessionId as string
+    const tokens = body.files as Record<string, string>
+    const https = await import('node:https')
+    const upload = https.request({
+      host: '127.0.0.1',
+      port: 56334,
+      path: `${EP.upload}?sessionId=${encodeURIComponent(sessionId)}&fileId=f&token=${encodeURIComponent(tokens.f)}`,
+      method: 'POST',
+      rejectUnauthorized: false,
+      headers: { 'content-type': 'application/octet-stream', 'content-length': String(content.length) }
+    })
+    upload.on('error', () => {})
+    upload.write(content.subarray(0, 200_000))
+    await waitUntil(() => b.progress('recv').length > 0, 3000)
+    upload.destroy()
+    const msgOf = (name: string) => b.messages().find((m) => m.direction === 'recv' && m.fileName === name)
+    await waitUntil(() => msgOf('f.bin')?.status === 'waiting' && msgOf('g.bin')?.status === 'waiting', 3000)
+    expect(readdirSync(b.recvDir).filter((n) => n.endsWith('.part'))).toHaveLength(1)
+
+    expect(await b.core.chat.cancelFile(msgOf('f.bin')!.id)).toMatchObject({ status: 'failed', errorReason: 'cancelled' })
+    expect(readdirSync(b.recvDir).filter((n) => n.endsWith('.part'))).toEqual([])
+    const to = { address: '127.0.0.1', port: 56334, protocol: 'https' as const, fingerprint: b.fp }
+    expect(await queryOffset(to, sessionId, 'f', tokens.f)).toEqual({ kind: 'status', status: 410 })
+    expect((await queryOffset(to, sessionId, 'g', tokens.g)).kind).toBe('held')
   }, 30_000)
 
   test('离线对端:发送失败标 failed(offline)', async () => {
