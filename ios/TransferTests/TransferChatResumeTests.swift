@@ -3,10 +3,8 @@ import Testing
 @testable import Transfer
 
 /// Resuming in the whole app (ADR-0028): what the phone does when iOS ends its time in the background in the middle of
-/// a transfer, and what it finds of the previous run at its start.
-///
-/// Not covered here: whether iOS ends the time because the user stopped the transfer or for its own reasons
-/// (ios-client::REQ-004/AC-04) is not told by the background task's expiry; that is checked on a device.
+/// a transfer, and what it finds of the previous run at its start. The background task's expiry does not say whether
+/// the user or iOS ended it, and every end waits alike (ios-client::REQ-004/AC-04).
 extension WholeApp {
     @MainActor
     @Suite struct AppResumeTests {

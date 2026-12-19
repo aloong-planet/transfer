@@ -45,7 +45,7 @@ A Transfer app for the iPhone that talks to Transfer on Windows and macOS over t
 - ios-client::REQ-004/AC-01: The app is on the network while it is in front, and in the background until 5 seconds after the last transfer is over. A transfer that begins within that time is taken like any other.
 - ios-client::REQ-004/AC-02: The screen does not lock by itself during a transfer.
 - ios-client::REQ-004/AC-03: On iOS 26 and later, file transfers that began in front go on in the background until they are over. iOS shows 正在传输文件 / Transferring files with the progress and the number of files left, and reports a failure when a file failed; a declined file is no failure.
-- ios-client::REQ-004/AC-04: When the user ends the background transfer, what is under way fails. When iOS ends it, and on earlier versions when the time iOS allows is over, what is under way waits for the connection (ios-client::REQ-011/AC-02).
+- ios-client::REQ-004/AC-04: When the background transfer ends, whether the user or iOS ends it, and on earlier versions when the time iOS allows is over, what is under way waits for the connection (ios-client::REQ-011/AC-02).
 
 ### ios-client::REQ-005 Language and appearance
 
