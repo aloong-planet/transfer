@@ -9,6 +9,8 @@ struct Message: Identifiable, Codable, Equatable, Sendable {
     }
     enum Status: Codable, Equatable, Sendable {
         case transferring
+        /// A file whose transfer stopped and waits for its connection (transfer-chat::REQ-012/AC-01)
+        case waiting
         /// A received file that waits for the user's answer
         case awaitingAnswer
         case done
@@ -17,7 +19,7 @@ struct Message: Identifiable, Codable, Equatable, Sendable {
         case failed(SendFailure)
         case receiveFailed(ReceiveProblem)
     }
-    enum ReceiveProblem: String, Codable, Sendable { case storage, checksum, interrupted }
+    enum ReceiveProblem: String, Codable, Sendable { case storage, checksum, interrupted, cancelled }
 
     var id = UUID()
     var direction: Direction
@@ -25,6 +27,14 @@ struct Message: Identifiable, Codable, Equatable, Sendable {
     var content: Content
     var status: Status
     var date = Date()
+    /// A file's key for resuming (ADR-0028): a sent file's own, or the one a received file came with
+    var resumeKey: String?
+    /// A received file: the SHA-256 its sender stated
+    var sha256: String?
+    /// A received file that stopped: its kept bytes, by name in the app's own data (transfer-chat::REQ-013/AC-01)
+    var partialPath: String?
+    /// When the file's transfer stopped; its 24 hours count from here (transfer-chat::REQ-012/AC-05)
+    var stoppedAt: Date?
 
     var fileURL: URL? {
         guard case .file(_, _, let path?) = content else { return nil }
@@ -33,7 +43,7 @@ struct Message: Identifiable, Codable, Equatable, Sendable {
         return FileManager.default.fileExists(atPath: url.path) ? url : nil
     }
 
-    var isUnfinished: Bool { status == .transferring || status == .awaitingAnswer }
+    var isUnfinished: Bool { status == .transferring || status == .waiting || status == .awaitingAnswer }
 }
 
 enum AppFolders {
@@ -128,8 +138,13 @@ struct HostInput: Equatable {
 
 /// Devices and messages as JSON files. What cannot be read is skipped, so one bad entry does not lose the rest.
 struct Storage {
-    private let devicesURL = AppFolders.support.appendingPathComponent("devices.json")
-    private let messagesURL = AppFolders.support.appendingPathComponent("messages.json")
+    private let devicesURL: URL
+    private let messagesURL: URL
+
+    init(folder: URL = AppFolders.support) {
+        devicesURL = folder.appendingPathComponent("devices.json")
+        messagesURL = folder.appendingPathComponent("messages.json")
+    }
 
     private struct Lenient<T: Decodable>: Decodable {
         let value: T?

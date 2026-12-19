@@ -124,17 +124,124 @@ struct SessionTests {
     @Test func idleIsTheTimeSinceTheLastBytes() {
         var manager = SessionManager()
         let id = manager.open(remoteIP: "1", fingerprint: "f", files: files, now: start) ?? ""
-        #expect(manager.idleSession(now: start + 120) == nil) // the user is still deciding
+        #expect(manager.sweep(now: start + 120).cleared.isEmpty) // the user is still deciding
         _ = manager.accept(id, now: start + 120)
-        manager.touch(id, now: start + 145)
-        #expect(manager.idleSession(now: start + 174) == nil)
-        #expect(manager.idleSession(now: start + 175) == id)
-        let received = manager.markReceived(id, fileId: "a", now: start + 175)
-        let missing = manager.end(id)
-        let late = manager.markReceived(id, fileId: "b", now: start + 176)
+        let received = manager.markReceived(id, fileId: "a", now: start + 150)
+        manager.touch(id, now: start + 160)
+        let early = manager.sweep(now: start + 189)
+        let idle = manager.sweep(now: start + 190)
+        let late = manager.markReceived(id, fileId: "b", now: start + 191)
         #expect(received)
-        #expect(missing == ["b"])
+        #expect(early.cleared.isEmpty)
+        #expect(idle.cleared.map(\.fileIds) == [["b"]])
         #expect(!late)
+    }
+
+    /// Files from a sender that resumes: each carries a resumeKey (transfer-chat::REQ-015)
+    var resumable: [String: FileMeta] {
+        files.mapValues { var meta = $0; meta.resumeKey = "key-\(meta.id)"; return meta }
+    }
+
+    /// An idle transfer from a sender that resumes waits instead of failing, and frees the receiver
+    /// (transfer-chat::REQ-012/AC-01, transfer-chat::REQ-012/AC-04); a plain one fails as before (transfer-chat::REQ-015).
+    @Test(arguments: [true, false]) func anIdleTransferWaitsOnlyWhenItsSenderResumes(resumes: Bool) {
+        var manager = SessionManager()
+        let id = manager.open(remoteIP: "1", fingerprint: "f", files: resumes ? resumable : files, now: start) ?? ""
+        _ = manager.accept(id, now: start)
+        _ = manager.markReceived(id, fileId: "a", now: start + 10)
+        let quiet = manager.sweep(now: start + 39)
+        let idle = manager.sweep(now: start + 40)
+        let other = manager.open(remoteIP: "2", fingerprint: "g", files: files, now: start + 41)
+        #expect(quiet.waiting.isEmpty && quiet.cleared.isEmpty)
+        #expect(idle.waiting.map(\.fileIds) == (resumes ? [["b"]] : []))
+        #expect(idle.waiting.map(\.stoppedAt) == (resumes ? [start + 40] : []))
+        #expect(idle.cleared.map(\.fileIds) == (resumes ? [] : [["b"]]))
+        #expect(other != nil)
+    }
+
+    /// A waiting file continues on its token from any address, once the receiver is free; a file in progress keeps
+    /// the address rule (transfer-chat::REQ-012/AC-03, transfer-chat::REQ-012/AC-04)
+    @Test func aWaitingFileContinuesOnItsTokenFromAnotherAddressWhenTheReceiverIsFree() {
+        var manager = SessionManager()
+        let id = manager.open(remoteIP: "1", fingerprint: "f", files: resumable, now: start) ?? ""
+        let tokens = manager.accept(id, now: start) ?? [:]
+        _ = manager.sweep(now: start + 30)
+        let busy = manager.open(remoteIP: "3", fingerprint: "g", files: files, now: start + 31) ?? ""
+        _ = manager.accept(busy, now: start + 31)
+        let whileBusy = manager.resumeQuery(sessionId: id, fileId: "a", token: tokens["a"]!, remoteIP: "2", now: start + 32)
+        _ = manager.end(busy)
+        let wrongToken = manager.resumeQuery(sessionId: id, fileId: "a", token: tokens["b"]!, remoteIP: "2", now: start + 33)
+        let unknown = manager.resumeQuery(sessionId: "nope", fileId: "a", token: tokens["a"]!, remoteIP: "2", now: start + 33)
+        let resumed = manager.resumeQuery(sessionId: id, fileId: "a", token: tokens["a"]!, remoteIP: "2", now: start + 34)
+        let fromOldAddress = manager.resumeQuery(sessionId: id, fileId: "b", token: tokens["b"]!, remoteIP: "1", now: start + 35)
+        func uploads(_ ip: String) -> Bool {
+            if case .accept = manager.upload(sessionId: id, fileId: "a", token: tokens["a"]!, remoteIP: ip, now: start + 36) { true } else { false }
+        }
+        #expect(whileBusy == .reject(409))
+        #expect(wrongToken == .reject(403))
+        #expect(unknown == .reject(404))
+        #expect(resumed == .held(resumed: ["a", "b"]))
+        #expect(fromOldAddress == .reject(403))
+        #expect(uploads("2"))
+        #expect(!uploads("1"))
+    }
+
+    /// One request per file at a time; asking how much is held while a request is in flight drops that request
+    @Test func aFileTakesOneRequestAtATime() {
+        var manager = SessionManager()
+        let id = manager.open(remoteIP: "1", fingerprint: "f", files: resumable, now: start) ?? ""
+        let tokens = manager.accept(id, now: start) ?? [:]
+        var aborted = 0
+        let first = manager.beginUpload(id, fileId: "a") { aborted += 1 }
+        let second = manager.beginUpload(id, fileId: "a") {}
+        let asked = manager.resumeQuery(sessionId: id, fileId: "a", token: tokens["a"]!, remoteIP: "1", now: start)
+        let afterwards = manager.beginUpload(id, fileId: "a") {}
+        #expect(first && !second)
+        #expect(asked == .reject(409))
+        #expect(aborted == 1)
+        #expect(afterwards)
+    }
+
+    /// A file waits at most the wait limit from when it stopped (transfer-chat::REQ-012/AC-05)
+    @Test func aWaitingFileExpiresAfterTheWaitLimit() {
+        var manager = SessionManager()
+        let id = manager.open(remoteIP: "1", fingerprint: "f", files: resumable, now: start) ?? ""
+        let tokens = manager.accept(id, now: start) ?? [:]
+        _ = manager.sweep(now: start + 30)
+        let early = manager.sweep(now: start + 30 + LocalSend.waitLimit - 1)
+        let late = manager.sweep(now: start + 30 + LocalSend.waitLimit)
+        let after = manager.resumeQuery(sessionId: id, fileId: "a", token: tokens["a"]!, remoteIP: "1", now: start + 30 + LocalSend.waitLimit)
+        #expect(early.expired.isEmpty)
+        #expect(late.expired.map { Set($0.fileIds) } == [["a", "b"]])
+        #expect(after == .reject(404))
+    }
+
+    /// The app leaving the network makes a transfer from a sender that resumes wait (ios-client::REQ-011/AC-02)
+    @Test func leavingTheNetworkMakesAResumableTransferWait() {
+        var manager = SessionManager()
+        let id = manager.open(remoteIP: "1", fingerprint: "f", files: resumable, now: start) ?? ""
+        _ = manager.accept(id, now: start)
+        let stopped = manager.stop(now: start + 5)
+        #expect(stopped.waiting.map { Set($0.fileIds) } == [["a", "b"]])
+        #expect(manager.session == nil)
+    }
+
+    /// The sender cancels a waiting file: it ends, and its kept bytes go to the caller (transfer-chat::REQ-012/AC-06)
+    @Test func theSenderCancelsAWaitingFile() {
+        var manager = SessionManager()
+        let id = manager.open(remoteIP: "1", fingerprint: "f", files: resumable, now: start) ?? ""
+        let tokens = manager.accept(id, now: start) ?? [:]
+        let kept = URL(fileURLWithPath: "/tmp/kept")
+        manager.holdPartial(id, fileId: "a", kept)
+        _ = manager.sweep(now: start + 30)
+        let wrong = manager.cancelFile(sessionId: id, fileId: "a", token: tokens["b"]!)
+        let cancelled = manager.cancelFile(sessionId: id, fileId: "a", token: tokens["a"]!)
+        let again = manager.cancelFile(sessionId: id, fileId: "a", token: tokens["a"]!)
+        let resumed = manager.resumeQuery(sessionId: id, fileId: "b", token: tokens["b"]!, remoteIP: "1", now: start + 31)
+        #expect(wrong == nil)
+        #expect(cancelled == .some(.some(kept)))
+        #expect(again == nil)
+        #expect(resumed == .held(resumed: ["b"]))
     }
 }
 

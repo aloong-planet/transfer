@@ -36,7 +36,7 @@ final class AppModel: PeerServerDelegate {
         didSet { UserDefaults.standard.set(autoAccept, forKey: "autoAccept") }
     }
 
-    @ObservationIgnored private let storage = Storage()
+    @ObservationIgnored private let storage: Storage
     /// Off in tests: an announcement reaches everyone on the LAN, the user's own devices included
     @ObservationIgnored private let usesMulticast: Bool
     @ObservationIgnored private let client = PeerClient()
@@ -47,11 +47,19 @@ final class AppModel: PeerServerDelegate {
     @ObservationIgnored private var pathMonitor: NWPathMonitor?
     @ObservationIgnored private var heartbeat: Task<Void, Never>?
     @ObservationIgnored private var starting: Task<Void, Never>?
-    @ObservationIgnored private var port = LocalSend.defaultPort
+    @ObservationIgnored private(set) var port = LocalSend.defaultPort
     @ObservationIgnored private var probing: Set<String> = []
     @ObservationIgnored private var answer: ((Bool, Message.Status) -> Void)?
     /// "session/file" -> message, for the files being received
     @ObservationIgnored private var receiving: [String: UUID] = [:]
+    /// "session/file" -> message, for received files that wait for their connection
+    @ObservationIgnored private var waitingReceives: [String: UUID] = [:]
+    /// Message -> where it goes on, for sent files that wait for their receiver
+    @ObservationIgnored private var waitingSends: [UUID: WaitingSend] = [:]
+    /// Waiting sent files being sent again, and the devices whose waiting files are being looked at
+    @ObservationIgnored private var flowing: Set<UUID> = []
+    @ObservationIgnored private var resumingPeers: Set<String> = []
+    @ObservationIgnored private var resumer: Task<Void, Never>?
     @ObservationIgnored private lazy var lanes = SendLanes(
         resolve: { [weak self] peer in
             self?.device(peer).map {
@@ -64,7 +72,7 @@ final class AppModel: PeerServerDelegate {
         },
         sendFiles: { [weak self, client] files, peer, address, answered in
             guard let own = self?.selfInfo else { throw SendFailure.offline }
-            try await client.sendFiles(files, to: address, fingerprint: peer, as: own, answered: answered) { fileId, fraction in
+            return try await client.sendFiles(files, to: address, fingerprint: peer, as: own, answered: answered) { fileId, fraction in
                 Task { @MainActor in self?.sendProgress(fileId, fraction) }
             }
         }
@@ -82,8 +90,9 @@ final class AppModel: PeerServerDelegate {
     @ObservationIgnored private let notifier = Notifier()
     @ObservationIgnored private var saveTask: Task<Void, Never>?
 
-    init(usesMulticast: Bool = true) {
+    init(usesMulticast: Bool = true, storage: Storage = Storage()) {
         self.usesMulticast = usesMulticast
+        self.storage = storage
         let defaults = UserDefaults.standard
         let chosenName = defaults.string(forKey: "deviceName")
         deviceName = chosenName ?? PhoneModel.name ?? UIDevice.current.name
@@ -92,28 +101,53 @@ final class AppModel: PeerServerDelegate {
         devices = storage.loadDevices()
         // Devices saved before each had a colour
         for index in devices.indices where devices[index].hue == nil { devices[index].hue = Hue.spare(among: devices.compactMap(\.hue)) }
-        // Whatever was under way ended with the previous run
-        messages = storage.loadMessages().map { message in
-            var message = message
-            switch message.status {
-            case .awaitingAnswer: message.status = .expired
-            case .transferring:
-                message.status = message.direction == .sent ? .failed(.network) : .receiveFailed(.interrupted)
-            default: break
-            }
-            return message
-        }
-        // Partial files of transfers that the previous run did not finish
-        for url in (try? FileManager.default.contentsOfDirectory(at: AppFolders.incoming, includingPropertiesForKeys: nil)) ?? [] {
+        // Whatever was under way or waiting ended with the previous run (transfer-chat::REQ-012/AC-07)
+        messages = storage.loadMessages().map(Self.endedWithPreviousRun)
+        // Kept bytes outlive a restart for their 24 hours; the partial files of other transfers go
+        // (transfer-chat::REQ-013/AC-01)
+        dropExpiredPartials(now: Date())
+        let kept = Set(messages.compactMap(\.partialPath))
+        for url in (try? FileManager.default.contentsOfDirectory(at: AppFolders.incoming, includingPropertiesForKeys: nil)) ?? []
+        where !kept.contains(url.lastPathComponent) {
             try? FileManager.default.removeItem(at: url)
         }
         peerServer.delegate = self
-        activity.onExpired = { [weak self] in
-            guard let self, !inForeground else { return }
-            stopNetwork()
-        }
+        activity.onExpired = { [weak self] in self?.backgroundTimeEnded() }
         notifier.onOpen = { [weak self] in self?.requestedPeer = $0 }
         notifier.start()
+    }
+
+    /// A message as the previous run left it, at this start
+    static func endedWithPreviousRun(_ stored: Message) -> Message {
+        var message = stored
+        switch message.status {
+        case .awaitingAnswer: message.status = .expired
+        case .transferring, .waiting:
+            switch (message.direction, message.content) {
+            case (.sent, .file): message.status = .failed(.interrupted)
+            case (.sent, .text): message.status = .failed(.network)
+            case (.received, _): message.status = .receiveFailed(.interrupted)
+            }
+            // A file the app quit while receiving stopped when its kept bytes were last written
+            if message.stoppedAt == nil, let partial = message.partialPath {
+                let url = AppFolders.incoming.appendingPathComponent(partial)
+                message.stoppedAt = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+            }
+        default: break
+        }
+        return message
+    }
+
+    /// Deletes the kept bytes of received files that stopped more than 24 hours ago (transfer-chat::REQ-013/AC-01).
+    /// Those of a file still waiting go with its transfer, at the server.
+    private func dropExpiredPartials(now: Date) {
+        for index in messages.indices {
+            guard let path = messages[index].partialPath, case .receiveFailed = messages[index].status else { continue }
+            if let stopped = messages[index].stoppedAt, now.timeIntervalSince(stopped) < LocalSend.waitLimit { continue }
+            try? FileManager.default.removeItem(at: AppFolders.incoming.appendingPathComponent(path))
+            messages[index].partialPath = nil
+            scheduleSave()
+        }
     }
 
     var selfInfo: DeviceInfo {
@@ -158,6 +192,7 @@ final class AppModel: PeerServerDelegate {
     /// front, or until the transfers it left running are over (ADR-0027).
     func enterForeground() {
         inForeground = true
+        dropExpiredPartials(now: Date())
         // Ends what was kept for a peer with more to send
         transfersChanged()
         notifier.clear()
@@ -174,6 +209,13 @@ final class AppModel: PeerServerDelegate {
         inForeground = false
         flush()
         stopIfIdle()
+    }
+
+    /// The time iOS gave the transfers in the background is over: what was under way waits for the phone's return
+    /// (ios-client::REQ-011/AC-02)
+    func backgroundTimeEnded() {
+        guard !inForeground else { return }
+        stopNetwork()
     }
 
     private var isTransferring: Bool { sendsInProgress > 0 || !receiving.isEmpty || incoming != nil }
@@ -245,6 +287,13 @@ final class AppModel: PeerServerDelegate {
         }
         peerServer.startSweeping()
         startDiscovery()
+        resumer?.cancel()
+        resumer = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(LocalSend.resumeRetry))
+                if !Task.isCancelled { self?.resumeRound() }
+            }
+        }
         let monitor = NWPathMonitor()
         let first = Once()
         monitor.pathUpdateHandler = { [weak self] _ in
@@ -278,6 +327,8 @@ final class AppModel: PeerServerDelegate {
     private func stopNetwork() {
         heartbeat?.cancel()
         heartbeat = nil
+        resumer?.cancel()
+        resumer = nil
         pathMonitor?.cancel()
         pathMonitor = nil
         multicast?.stop()
@@ -374,7 +425,10 @@ final class AppModel: PeerServerDelegate {
 
     func removeDevice(_ device: Device) {
         devices.removeAll { $0.fingerprint == device.fingerprint }
-        for message in conversation(device.fingerprint) where message.direction == .sent { discardOutgoing(message) }
+        for message in conversation(device.fingerprint) where message.direction == .sent {
+            waitingSends[message.id] = nil
+            discardOutgoing(message)
+        }
         messages.removeAll { $0.peer == device.fingerprint }
         scheduleSave()
     }
@@ -406,12 +460,14 @@ final class AppModel: PeerServerDelegate {
         let items = urls.map { url in
             let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
             let content = Message.Content.file(name: url.lastPathComponent, size: Int64(size), path: OutgoingFiles.path(of: url))
-            return (Message(direction: .sent, peer: peer, content: content, status: .transferring), url)
+            var message = Message(direction: .sent, peer: peer, content: content, status: .transferring)
+            message.resumeKey = UUID().uuidString.lowercased()
+            return (message, url)
         }
         items.forEach { append($0.0) }
         filesBegan(items.map(\.0.id))
-        let files = items.map { OutgoingFile(id: $0.0.id.uuidString.lowercased(), url: $0.1) }
-        track(items.map(\.0.id), lanes.files(files, to: peer))
+        let files = items.map { OutgoingFile(id: $0.0.id.uuidString.lowercased(), url: $0.1, resumeKey: $0.0.resumeKey!) }
+        trackFiles(items.map { ($0.0.id, $0.1) }, to: peer, lanes.files(files, to: peer))
     }
 
     /// Sends what failed once more
@@ -455,6 +511,123 @@ final class AppModel: PeerServerDelegate {
         }
     }
 
+    /// Shows how a queued send of files ends on its messages: to a receiver that resumes, each file by its own outcome
+    private func trackFiles(_ items: [(id: UUID, url: URL)], to peer: String, _ send: Task<FilesResult, Error>) {
+        sendsInProgress += 1
+        transfersChanged()
+        Task {
+            do {
+                switch try await send.value {
+                case .done:
+                    for item in items { finish(item.id, .done) }
+                case .stopped(let session, let files):
+                    for item in items {
+                        // A file the receiver did not accept
+                        guard let file = files[item.id.uuidString.lowercased()] else {
+                            finish(item.id, .declined)
+                            continue
+                        }
+                        settle(item.id, file.outcome, WaitingSend(
+                            peer: peer, session: session, fileId: item.id.uuidString.lowercased(), token: file.token,
+                            url: item.url, stoppedAt: Date()
+                        ))
+                    }
+                }
+            } catch {
+                let failure = error as? SendFailure ?? .network
+                for item in items { finish(item.id, failure == .rejected ? .declined : .failed(failure)) }
+            }
+            sendsInProgress -= 1
+            transfersChanged()
+        }
+    }
+
+    /// Ends a sent file as its outcome says; a waiting one is kept for the retry rounds
+    private func settle(_ id: UUID, _ outcome: FileOutcome, _ waiting: WaitingSend) {
+        switch outcome {
+        case .done:
+            waitingSends[id] = nil
+            finish(id, .done)
+        case .failed(let failure):
+            waitingSends[id] = nil
+            finish(id, failure == .rejected ? .declined : .failed(failure))
+        case .waiting:
+            waitingSends[id] = waiting
+            // The bar stays where it stopped (transfer-chat::REQ-012/AC-01)
+            update(id) { message in
+                message.status = .waiting
+                message.stoppedAt = waiting.stoppedAt
+            }
+        }
+    }
+
+    /// One retry round (transfer-chat::REQ-012/AC-02, transfer-chat::REQ-012/AC-05): a file past its 24 hours fails as
+    /// interrupted; the waiting files of each device that is online go on in that device's attachment lane.
+    func resumeRound(now: Date = Date()) {
+        for (id, waiting) in waitingSends where !flowing.contains(id) && now.timeIntervalSince(waiting.stoppedAt) >= LocalSend.waitLimit {
+            waitingSends[id] = nil
+            finish(id, .failed(.interrupted))
+        }
+        let byPeer = Dictionary(grouping: waitingSends.filter { !flowing.contains($0.key) }, by: \.value.peer)
+        for (peer, files) in byPeer where !resumingPeers.contains(peer) && device(peer)?.isOnline == true {
+            resumingPeers.insert(peer)
+            let resumed = lanes.resume(to: peer) { [weak self] address in
+                await withTaskGroup(of: Void.self) { group in
+                    for (id, waiting) in files {
+                        group.addTask { await self?.resumeOne(id, waiting, at: address) }
+                    }
+                }
+            }
+            Task {
+                _ = await resumed.result
+                resumingPeers.remove(peer)
+            }
+        }
+    }
+
+    private func resumeOne(_ id: UUID, _ waiting: WaitingSend, at address: PeerAddress) async {
+        guard waitingSends[id] == waiting else { return }
+        // A file that can no longer be read fails here, before its receiver is taken back for it
+        guard FileManager.default.fileExists(atPath: waiting.url.path) else {
+            waitingSends[id] = nil
+            return finish(id, .failed(.fileMissing))
+        }
+        let target = PeerClient.Target(address: address, fingerprint: waiting.peer, session: waiting.session)
+        let held = await client.heldBytes(target, fileId: waiting.fileId, token: waiting.token)
+        guard waitingSends[id] == waiting else { return }
+        let offset: Int64
+        switch held {
+        case .held(let bytes): offset = bytes
+        case .status(410), .status(404):
+            // 410: the receiver cancelled it (transfer-chat::REQ-012/AC-06); 404: it no longer knows it
+            // (transfer-chat::REQ-012/AC-07). Anything else waits for the next round.
+            waitingSends[id] = nil
+            return finish(id, .failed(held == .status(410) ? .cancelled : .interrupted))
+        default: return
+        }
+        flowing.insert(id)
+        sendsInProgress += 1
+        update(id) { message in
+            message.status = .transferring
+            message.stoppedAt = nil
+        }
+        filesBegan([id])
+        transfersChanged()
+        let before = progress[id] ?? 0
+        let outcome = await client.sendRest(
+            of: waiting.url, target, fileId: waiting.fileId, token: waiting.token, from: offset
+        ) { [weak self] fraction in
+            Task { @MainActor in self?.sendProgress(waiting.fileId, fraction) }
+        }
+        flowing.remove(id)
+        sendsInProgress -= 1
+        // Bytes flowed: a later stop counts its 24 hours from then
+        var next = waiting
+        if (progress[id] ?? 0) > before { next.stoppedAt = Date() }
+        settle(id, outcome, next)
+        transfersChanged()
+    }
+
     private func sendProgress(_ fileId: String, _ fraction: Double) {
         guard let id = UUID(uuidString: fileId), messages.contains(where: { $0.id == id && $0.isUnfinished }) else { return }
         progress[id] = fraction
@@ -473,7 +646,9 @@ final class AppModel: PeerServerDelegate {
         let items = files.sorted { $0.value.fileName < $1.value.fileName }.map { fileId, meta in
             let content = Message.Content.file(name: sanitizeFileName(meta.fileName), size: meta.size, path: nil)
             let status = autoAccept ? Message.Status.transferring : .awaitingAnswer
-            return (fileId, Message(direction: .received, peer: info.fingerprint, content: content, status: status))
+            var message = Message(direction: .received, peer: info.fingerprint, content: content, status: status)
+            (message.resumeKey, message.sha256) = (meta.resumeKey, meta.sha256)
+            return (fileId, message)
         }
         items.forEach { append($0.1) }
         let totalSize = files.values.reduce(0) { $0 + $1.size }
@@ -526,6 +701,7 @@ final class AppModel: PeerServerDelegate {
     func fileReceived(session: String, fileId: String, at url: URL) {
         guard let id = receiving.removeValue(forKey: "\(session)/\(fileId)") else { return }
         update(id) { message in
+            message.partialPath = nil
             guard case .file(_, let size, _) = message.content else { return }
             // The name on disk can differ, when the sender's was taken
             message.content = .file(name: url.lastPathComponent, size: size, path: url.lastPathComponent)
@@ -535,13 +711,52 @@ final class AppModel: PeerServerDelegate {
     }
 
     func fileFailed(session: String, fileId: String, _ failure: ReceiveFailure) {
-        guard let id = receiving.removeValue(forKey: "\(session)/\(fileId)") else { return }
+        let key = "\(session)/\(fileId)"
+        guard let id = receiving.removeValue(forKey: key) ?? waitingReceives.removeValue(forKey: key) else { return }
         let problem: Message.ReceiveProblem = switch failure {
         case .storage: .storage
         case .checksum: .checksum
         case .interrupted: .interrupted
+        case .cancelled: .cancelled
         }
+        // The server deletes the bytes of a file that fails while the app runs
+        update(id) { $0.partialPath = nil }
         finish(id, .receiveFailed(problem))
+        transfersChanged()
+    }
+
+    func partialKept(session: String, fileId: String, at url: URL) {
+        guard let id = receiving["\(session)/\(fileId)"] else { return }
+        update(id) { $0.partialPath = url.lastPathComponent }
+    }
+
+    func filesWaiting(session: String, fileIds: [String], since: Date) {
+        for fileId in fileIds {
+            let key = "\(session)/\(fileId)"
+            guard let id = receiving.removeValue(forKey: key) else { continue }
+            waitingReceives[key] = id
+            // The bar stays where it stopped (transfer-chat::REQ-012/AC-01)
+            update(id) { message in
+                message.status = .waiting
+                message.stoppedAt = since
+            }
+        }
+        transfersChanged()
+    }
+
+    func filesResumed(session: String, fileIds: [String]) {
+        var resumed: [UUID] = []
+        for fileId in fileIds {
+            let key = "\(session)/\(fileId)"
+            guard let id = waitingReceives.removeValue(forKey: key) else { continue }
+            receiving[key] = id
+            resumed.append(id)
+            update(id) { message in
+                message.status = .transferring
+                message.stoppedAt = nil
+            }
+        }
+        filesBegan(resumed)
         transfersChanged()
     }
 
@@ -570,6 +785,7 @@ final class AppModel: PeerServerDelegate {
     }
 
     func remove(_ message: Message) {
+        waitingSends[message.id] = nil
         messages.removeAll { $0.id == message.id }
         scheduleSave()
     }
@@ -592,6 +808,16 @@ final class AppModel: PeerServerDelegate {
         storage.save(devices: devices)
         storage.save(messages: messages)
     }
+}
+
+/// Where a waiting sent file goes on: its receiver's transfer, its file and its token there
+struct WaitingSend: Equatable {
+    let peer: String
+    let session: String
+    let fileId: String
+    let token: String
+    let url: URL
+    var stoppedAt: Date
 }
 
 /// Copies of the files being sent. A picked photo or document is only readable for a moment, and a send can wait its turn.

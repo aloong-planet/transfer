@@ -1,0 +1,189 @@
+import CryptoKit
+import Foundation
+import Testing
+@testable import Transfer
+
+/// The suites that make an AppModel, one test at a time: every model takes the app's port, and at its start clears
+/// the app's folder of kept bytes
+@Suite(.serialized) enum WholeApp {}
+
+/// A receiver in this process for the whole app to send to: a PeerServer with its own identity that records what
+/// arrives. In `holds` mode each request waits for the test to answer it; otherwise it is answered once a text came or
+/// after a second, and uploads wait for a text (at most three seconds), so the order of `events` shows whether the text
+/// went out during the ask, after the answer, or after the upload.
+@MainActor
+final class StubReceiver: PeerServerDelegate {
+    var selfInfo: DeviceInfo
+    var holds = true
+    /// Uploads wait in `heldUploads` until the test lets them go on
+    var holdsUploads = false
+    private(set) var heldUploads: [CheckedContinuation<Void, Never>] = []
+    private(set) var received: [URL] = []
+    private(set) var asks: [[String]] = []
+    private(set) var answers: [CheckedContinuation<Bool, Never>] = []
+    private(set) var texts: [String] = []
+    private(set) var events: [String] = []
+    private var textWaiters: [() -> Void] = []
+    private var server: HTTPServer?
+    private let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+
+    init(statesMarker: Bool) throws {
+        let identity = try Identity.loadOrCreate(
+            tag: Data("com.aloongplanet.transfer.ios.tests.stub-receiver".utf8), label: "Transfer test stub receiver"
+        )
+        selfInfo = DeviceInfo(
+            alias: "Stub", version: "2.0", deviceModel: "Mac", deviceType: "desktop", fingerprint: identity.fingerprint,
+            port: nil, protocol: "https", download: false, textsAlongsideFiles: statesMarker ? true : nil
+        )
+        try FileManager.default.createDirectory(at: folder.appendingPathComponent("partial"), withIntermediateDirectories: true)
+        let routes = PeerServer(receiveDirectory: folder, partialDirectory: folder.appendingPathComponent("partial"))
+        routes.delegate = self
+        server = HTTPServer(identity: identity.secIdentity) { [weak self] request in
+            if request.path == LocalSend.upload { await self?.beforeUpload() }
+            return await routes.handle(request)
+        }
+    }
+
+    func start() async throws -> Int {
+        let port = try await server!.start(port: 54_517)
+        selfInfo.port = port
+        return port
+    }
+
+    func stop() {
+        server?.stop()
+        try? FileManager.default.removeItem(at: folder)
+    }
+
+    func answer(_ index: Int, _ accept: Bool) { answers[index].resume(returning: accept) }
+
+    private func textCame(within seconds: Double) async {
+        guard texts.isEmpty else { return }
+        await withCheckedContinuation { (resume: CheckedContinuation<Void, Never>) in
+            var resumed = false
+            let once = { if !resumed { resumed = true; resume.resume() } }
+            textWaiters.append(once)
+            Task { try? await Task.sleep(for: .seconds(seconds)); once() }
+        }
+    }
+
+    func releaseUploads() {
+        holdsUploads = false
+        heldUploads.forEach { $0.resume() }
+        heldUploads = []
+    }
+
+    private func beforeUpload() async {
+        if holdsUploads { await withCheckedContinuation { heldUploads.append($0) } }
+        guard !holds else { return }
+        await textCame(within: 3)
+        events.append("upload")
+    }
+
+    func peerRegistered(_ info: DeviceInfo, address: String) {}
+    func textReceived(_ text: String, from info: DeviceInfo) {
+        texts.append(text)
+        events.append("text")
+        textWaiters.forEach { $0() }
+        textWaiters = []
+    }
+    func shouldAccept(_ files: [String: FileMeta], from info: DeviceInfo, session: String) async -> Bool {
+        asks.append(files.values.map(\.fileName))
+        guard holds else {
+            await textCame(within: 1)
+            events.append("answer")
+            return true
+        }
+        return await withCheckedContinuation { answers.append($0) }
+    }
+    func fileProgress(session: String, fileId: String, received: Int64, total: Int64) {}
+    func fileReceived(session: String, fileId: String, at url: URL) { received.append(url) }
+    func fileFailed(session: String, fileId: String, _ failure: ReceiveFailure) {}
+    func partialKept(session: String, fileId: String, at url: URL) {}
+    func filesWaiting(session: String, fileIds: [String], since: Date) {}
+    func filesResumed(session: String, fileIds: [String]) {}
+}
+
+/// The whole app, in front, with a stand-in receiver added as a device
+@MainActor
+func withApp(statesMarker: Bool = true, _ body: (AppModel, StubReceiver, String) async throws -> Void) async throws {
+    let stub = try StubReceiver(statesMarker: statesMarker)
+    let port = try await stub.start()
+    defer { stub.stop() }
+    let model = AppModel(usesMulticast: false)
+    model.enterForeground()
+    defer { model.enterBackground() }
+    try await until("the phone's server") { model.isRunning }
+    let peer = try await model.addDevice(#require(HostInput("127.0.0.1:\(port)")))
+    defer { if let device = model.device(peer) { model.removeDevice(device) } }
+    try await body(model, stub, peer)
+}
+
+/// Accepts any certificate, for requests a test makes by hand
+final class TrustAll: NSObject, URLSessionDelegate, @unchecked Sendable {
+    func urlSession(
+        _ session: URLSession, didReceive challenge: URLAuthenticationChallenge
+    ) async -> (URLSession.AuthChallengeDisposition, URLCredential?) {
+        (.useCredential, challenge.protectionSpace.serverTrust.map(URLCredential.init(trust:)))
+    }
+}
+
+/// A sender made by hand: asks a receiver at `port` to take one file "f", and uploads it, cut or in one piece
+struct RawSender {
+    let port: Int
+    let info: DeviceInfo
+    private let session = URLSession(configuration: .ephemeral, delegate: TrustAll(), delegateQueue: nil)
+
+    init(port: Int, as info: DeviceInfo) {
+        self.port = port
+        self.info = info
+    }
+
+    /// Asks to send `data` as "f", stating a resume key when `resumes`
+    func prepare(_ data: Data, resumes: Bool = true) async throws -> PrepareUploadResponse {
+        let sha256 = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        let meta = FileMeta(id: "f", fileName: "cut.bin", size: Int64(data.count), fileType: "x", sha256: sha256, resumeKey: resumes ? "k" : nil)
+        var prepare = URLRequest(url: URL(string: "https://127.0.0.1:\(port)\(LocalSend.prepareUpload)")!)
+        prepare.httpMethod = "POST"
+        let body = try JSONEncoder().encode(PrepareUploadRequest(info: info, files: ["f": meta]))
+        return try JSONDecoder().decode(PrepareUploadResponse.self, from: await session.upload(for: prepare, from: body).0)
+    }
+
+    func request(_ answer: PrepareUploadResponse, _ method: String, offset: Int64? = nil) -> URLRequest {
+        let query = "sessionId=\(answer.sessionId)&fileId=f&token=\(answer.files["f"]!)"
+        var request = URLRequest(url: URL(string: "https://127.0.0.1:\(port)\(LocalSend.upload)?\(query)")!)
+        request.httpMethod = method
+        if let offset { request.setValue(String(offset), forHTTPHeaderField: "Upload-Offset") }
+        return request
+    }
+
+    func send(_ request: URLRequest, _ body: Data? = nil) async throws -> HTTPURLResponse {
+        let (_, response) = if let body { try await session.upload(for: request, from: body) } else { try await session.data(for: request) }
+        return try #require(response as? HTTPURLResponse)
+    }
+
+    /// Starts the upload and writes only the first `cut` bytes; the request stays open until `Cut.end()`
+    func startCut(_ answer: PrepareUploadResponse, _ data: Data, at cut: Int) throws -> Cut {
+        var streams: (InputStream?, OutputStream?) = (nil, nil)
+        Stream.getBoundStreams(withBufferSize: 1 << 20, inputStream: &streams.0, outputStream: &streams.1)
+        let output = try #require(streams.1)
+        var request = request(answer, "POST")
+        request.httpBodyStream = streams.0
+        let task = session.dataTask(with: request)
+        task.resume()
+        output.open()
+        _ = data.prefix(cut).withUnsafeBytes { output.write($0.bindMemory(to: UInt8.self).baseAddress!, maxLength: cut) }
+        return Cut(task: task, output: output)
+    }
+
+    struct Cut {
+        let task: URLSessionDataTask
+        let output: OutputStream
+        /// Breaks the connection. The body stream closes only after: closed first, it would end the body as complete.
+        func end() async {
+            task.cancel()
+            while task.state != .completed { try? await Task.sleep(for: .milliseconds(2)) }
+            output.close()
+        }
+    }
+}

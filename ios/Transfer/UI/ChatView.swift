@@ -271,11 +271,15 @@ private struct MessageRow: View {
 
     private func fileCard(_ name: String, _ size: Int64) -> some View {
         let isMoving = message.status == .transferring
+        // A waiting file keeps its bar where it stopped (transfer-chat::REQ-012/AC-01)
+        let isWaiting = message.status == .waiting
         return HStack(spacing: 11) {
-            FileTile(name: name, progress: isMoving ? progress ?? 0 : nil)
+            FileTile(name: name, progress: isMoving || isWaiting ? progress ?? 0 : nil)
             VStack(alignment: .leading, spacing: 1) {
                 Text(name).font(.subheadline).fontWeight(.semibold).foregroundStyle(.ink).lineLimit(2).truncationMode(.middle)
-                if isMoving {
+                if isWaiting {
+                    Text("status.waiting").font(.footnote).foregroundStyle(.inkSecondary)
+                } else if isMoving {
                     let percent = (progress ?? 0).formatted(.percent.precision(.fractionLength(0)))
                     Text(isMine ? "chat.sending \(percent) \(size.fileSize)" : "chat.receiving \(percent) \(size.fileSize)")
                         .font(.footnote).foregroundStyle(.accent)

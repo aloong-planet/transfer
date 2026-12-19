@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Testing
 @testable import Transfer
@@ -17,8 +18,16 @@ final class LoopbackTests: PeerServerDelegate {
     var texts: [String] = []
     var received: [String: URL] = [:]
     var failures: [String: ReceiveFailure] = [:]
+    var partials: [String: URL] = [:]
+    var waiting: [String] = []
+    var resumed: [String] = []
+    /// The server under test, to move its time on
+    var routes: PeerServer?
+    /// Leaves `resume` out of the answer to prepare-upload, as a receiver does that does not resume
+    var dropsResume = false
 
     private let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    private let partialFolder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     private let client = PeerClient()
     private let own = DeviceInfo(alias: "Client", fingerprint: "AA:BB", port: 2, protocol: "https")
     private let another = DeviceInfo(alias: "Another", fingerprint: "CC:DD", port: 3, protocol: "https")
@@ -37,16 +46,25 @@ final class LoopbackTests: PeerServerDelegate {
     func fileProgress(session: String, fileId: String, received: Int64, total: Int64) {}
     func fileReceived(session: String, fileId: String, at url: URL) { received[fileId] = url }
     func fileFailed(session: String, fileId: String, _ failure: ReceiveFailure) { failures[fileId] = failure }
+    func partialKept(session: String, fileId: String, at url: URL) { partials[fileId] = url }
+    func filesWaiting(session: String, fileIds: [String], since: Date) { waiting += fileIds }
+    func filesResumed(session: String, fileIds: [String]) { resumed += fileIds }
 
     private func withServer(_ body: (PeerAddress, String) async throws -> Void) async throws {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: partialFolder, withIntermediateDirectories: true)
         let identity = try Identity.loadOrCreate()
         selfInfo.fingerprint = identity.fingerprint
-        let routes = PeerServer(receiveDirectory: folder)
+        let routes = PeerServer(receiveDirectory: folder, partialDirectory: partialFolder)
         routes.delegate = self
+        self.routes = routes
         let server = HTTPServer(identity: identity.secIdentity) { [weak self] request in
             if request.path == LocalSend.upload { await self?.beforeUpload() }
-            return await routes.handle(request)
+            let response = await routes.handle(request)
+            guard request.path == LocalSend.prepareUpload, await self?.dropsResume == true,
+                  var answer = try? JSONDecoder().decode(PrepareUploadResponse.self, from: response.body) else { return response }
+            answer.resume = nil
+            return .json(answer)
         }
         let port = try await server.start(port: 54_417)
         defer { server.stop() }
@@ -162,12 +180,206 @@ final class LoopbackTests: PeerServerDelegate {
             #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path) == ["chunked.txt"])
         }
     }
+
+    // MARK: Resuming (ADR-0028)
+
+    private func sender(_ address: PeerAddress) -> RawSender { RawSender(port: address.port, as: own) }
+
+    /// Asks the server to take one file "f" of `data`, as a sender that resumes when `resumes`
+    private func prepare(_ address: PeerAddress, _ data: Data, resumes: Bool = true) async throws -> PrepareUploadResponse {
+        try await sender(address).prepare(data, resumes: resumes)
+    }
+
+    private func uploadRequest(_ address: PeerAddress, _ answer: PrepareUploadResponse, _ method: String, offset: Int64? = nil) -> URLRequest {
+        sender(address).request(answer, method, offset: offset)
+    }
+
+    private func send(_ request: URLRequest, _ body: Data? = nil) async throws -> HTTPURLResponse {
+        try await RawSender(port: 0, as: own).send(request, body)
+    }
+
+    /// Sends the first `cut` bytes of the file and breaks the connection once the server holds them; returns where it
+    /// keeps them. A second request for the file while the first is in flight is refused.
+    private func cutUpload(_ address: PeerAddress, _ answer: PrepareUploadResponse, _ data: Data, at cut: Int) async throws -> (URL, Int) {
+        let upload = try sender(address).startCut(answer, data, at: cut)
+        try await until("the kept bytes") {
+            partials["f"].map { (try? FileManager.default.attributesOfItem(atPath: $0.path)[.size] as? Int) == cut } ?? false
+        }
+        let second = try await send(uploadRequest(address, answer, "POST"), Data("x".utf8)).statusCode
+        await upload.end()
+        return (try #require(partials["f"]), second)
+    }
+
+    /// Moves the server's time past its idle timeout
+    private func idleOut() {
+        let later = Date() + LocalSend.sessionIdle + 1
+        routes?.now = { later }
+        routes?.sweepNow()
+        routes?.now = Date.init
+    }
+
+    // transfer-chat::REQ-015: only a sender that resumes gets `resume`
+    @Test func theAnswerCarriesResumeOnlyForASenderThatResumes() async throws {
+        try await withServer { address, _ in
+            let resumable = try await prepare(address, Data("abc".utf8))
+            _ = try await send(uploadRequest(address, resumable, "POST"), Data("abc".utf8))
+            let plain = try await prepare(address, Data("abc".utf8), resumes: false)
+            #expect(resumable.resume == ["f": 0])
+            #expect(plain.resume == nil)
+        }
+    }
+
+    // transfer-chat::REQ-012/AC-01, AC-02, REQ-013/AC-01: a cut file waits with its bytes kept in the app's own data, and
+    // continues from them; without `Upload-Offset` it starts again from zero. One request per file at a time; an offset
+    // other than the bytes held is refused with the bytes held.
+    @Test(arguments: [true, false]) func aCutFileWaitsAndContinues(fromItsBytes: Bool) async throws {
+        try await withServer { address, _ in
+            let data = Data((0..<300_000).map { UInt8(truncatingIfNeeded: $0 &* 7) })
+            let answer = try await prepare(address, data)
+            let (kept, second) = try await cutUpload(address, answer, data, at: 100_000)
+            #expect(second == 409)
+            #expect(kept.deletingLastPathComponent().standardizedFileURL == partialFolder.standardizedFileURL)
+            try await until("the request's end") { (try? FileManager.default.contentsOfDirectory(atPath: folder.path))?.isEmpty == true }
+            idleOut()
+            #expect(waiting == ["f"])
+            #expect(failures.isEmpty)
+            #expect(FileManager.default.fileExists(atPath: kept.path))
+
+            let held = try await send(uploadRequest(address, answer, "HEAD"))
+            #expect(held.statusCode == 204)
+            #expect(held.value(forHTTPHeaderField: "Upload-Offset") == "100000")
+            #expect(resumed == ["f"])
+            let wrong = try await send(uploadRequest(address, answer, "POST", offset: 5), data.suffix(from: 5))
+            #expect(wrong.statusCode == 409)
+            #expect(wrong.value(forHTTPHeaderField: "Upload-Offset") == "100000")
+
+            let rest = fromItsBytes
+                ? try await send(uploadRequest(address, answer, "POST", offset: 100_000), data.suffix(from: 100_000))
+                : try await send(uploadRequest(address, answer, "POST"), data)
+            #expect(rest.statusCode == 200)
+            #expect(try Data(contentsOf: #require(received["f"])) == data)
+            #expect(!FileManager.default.fileExists(atPath: kept.path))
+        }
+    }
+
+    // transfer-chat::REQ-012/AC-06, REQ-013/AC-02: the sender cancels a waiting file; its kept bytes go at once
+    @Test func theSenderCancelsAWaitingFile() async throws {
+        try await withServer { address, _ in
+            let data = Data(count: 200_000)
+            let answer = try await prepare(address, data)
+            let (kept, _) = try await cutUpload(address, answer, data, at: 50_000)
+            idleOut()
+            let cancelled = try await send(uploadRequest(address, answer, "DELETE"))
+            let again = try await send(uploadRequest(address, answer, "DELETE"))
+            let held = try await send(uploadRequest(address, answer, "HEAD"))
+            #expect(cancelled.statusCode == 204)
+            #expect(failures["f"] == .cancelled)
+            #expect(!FileManager.default.fileExists(atPath: kept.path))
+            #expect(again.statusCode == 404)
+            #expect(held.statusCode == 404)
+        }
+    }
+
+    // transfer-chat::REQ-013/AC-02, section B: a resumed file whose source changed fails its checksum, and its bytes go
+    @Test func aResumedFileWhoseSourceChangedFailsItsChecksum() async throws {
+        try await withServer { address, _ in
+            let data = Data(count: 200_000)
+            let answer = try await prepare(address, data)
+            let (kept, _) = try await cutUpload(address, answer, data, at: 50_000)
+            idleOut()
+            _ = try await send(uploadRequest(address, answer, "HEAD"))
+            let changed = try await send(uploadRequest(address, answer, "POST", offset: 50_000), Data(repeating: 1, count: 150_000))
+            #expect(changed.statusCode == 500)
+            #expect(failures["f"] == .checksum)
+            #expect(!FileManager.default.fileExists(atPath: kept.path))
+            #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).isEmpty)
+        }
+    }
+
+    // transfer-chat::REQ-015: from a sender that does not resume, a cut file fails once the session goes idle and keeps
+    // nothing
+    @Test func aCutFileFromAPlainSenderFails() async throws {
+        try await withServer { address, _ in
+            let data = Data(count: 200_000)
+            let answer = try await prepare(address, data, resumes: false)
+            let upload = try sender(address).startCut(answer, data, at: 100_000)
+            try await until("the upload") { (try? FileManager.default.contentsOfDirectory(atPath: folder.path))?.isEmpty == false }
+            await upload.end()
+            try await until("the failure") { failures["f"] == .interrupted }
+            idleOut()
+            let held = try await send(uploadRequest(address, answer, "HEAD"))
+            #expect(waiting.isEmpty)
+            #expect(partials.isEmpty)
+            #expect(held.statusCode == 404)
+        }
+    }
+
+    // transfer-chat::REQ-012/AC-01, AC-02 on the phone as sender: a send cut while the receiver holds its bytes ends with
+    // the file waiting; asking how much is held and sending the rest completes it, its progress going on from there
+    @Test func thePhoneContinuesAWaitingFileFromTheBytesTheReceiverHolds() async throws {
+        try await withServer { address, fingerprint in
+            holdsUploads = true
+            let data = Data((0..<2_000_000).map { UInt8(truncatingIfNeeded: $0 &* 13) })
+            let outgoing = try file("waits.bin", data)
+            let sending = Task { try await client.sendFiles([outgoing], to: address, fingerprint: fingerprint, as: own) { _, _ in } }
+            try await until("the upload") { uploading.count == 1 }
+            client.reset()
+            holdsUploads = false
+            uploading[0].resume()
+            let result = try await sending.value
+            guard case .stopped(let session, let files) = result, let stopped = files["waits.bin"] else {
+                Issue.record("not stopped: \(result)")
+                return
+            }
+            #expect(stopped.outcome == .waiting)
+            idleOut()
+            let target = PeerClient.Target(address: address, fingerprint: fingerprint, session: session)
+            let held = await client.heldBytes(target, fileId: "waits.bin", token: stopped.token)
+            guard case .held(let offset) = held else {
+                Issue.record("not held: \(held)")
+                return
+            }
+            let fractions = Fractions()
+            let outcome = await client.sendRest(of: outgoing.url, target, fileId: "waits.bin", token: stopped.token, from: offset) {
+                fractions.add($0)
+            }
+            #expect(outcome == .done)
+            #expect(try Data(contentsOf: #require(received["waits.bin"])) == data)
+            #expect(fractions.all.allSatisfy { $0 >= Double(offset) / Double(data.count) })
+            #expect(fractions.all.last == 1)
+        }
+    }
+
+    // transfer-chat::REQ-012/AC-06, AC-07 on the phone as sender: the receiver's answers end a waiting file
+    @Test func theReceiversAnswerAboutAWaitingFile() async throws {
+        try await withServer { address, fingerprint in
+            let target = PeerClient.Target(address: address, fingerprint: fingerprint, session: "unknown")
+            #expect(await client.heldBytes(target, fileId: "f", token: "t") == .status(404))
+            let away = PeerClient.Target(address: PeerAddress(host: "127.0.0.1", port: 1), fingerprint: fingerprint, session: "s")
+            #expect(await client.heldBytes(away, fileId: "f", token: "t") == .unreachable)
+        }
+    }
+
+    // transfer-chat::REQ-015: toward a receiver that does not answer `resume`, a cut send fails as a whole, as before
+    @Test func toAReceiverThatDoesNotResumeACutSendFails() async throws {
+        try await withServer { address, fingerprint in
+            dropsResume = true
+            holdsUploads = true
+            let outgoing = try file("plain.bin", Data(count: 2_000_000))
+            let sending = Task { try await client.sendFiles([outgoing], to: address, fingerprint: fingerprint, as: own) { _, _ in } }
+            try await until("the upload") { uploading.count == 1 }
+            client.reset()
+            holdsUploads = false
+            uploading[0].resume()
+            await #expect(throws: SendFailure.self) { try await sending.value }
+        }
+    }
 }
 
-private final class TrustAll: NSObject, URLSessionDelegate, @unchecked Sendable {
-    func urlSession(
-        _ session: URLSession, didReceive challenge: URLAuthenticationChallenge
-    ) async -> (URLSession.AuthChallengeDisposition, URLCredential?) {
-        (.useCredential, challenge.protectionSpace.serverTrust.map(URLCredential.init(trust:)))
-    }
+/// Progress reports, as they come from URLSession's queue
+private final class Fractions: @unchecked Sendable {
+    private let lock = NSLock()
+    private var values: [Double] = []
+    func add(_ value: Double) { lock.withLock { values.append(value) } }
+    var all: [Double] { lock.withLock { values } }
 }
