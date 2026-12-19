@@ -20,6 +20,12 @@ final class StubReceiver: PeerServerDelegate {
     private(set) var heldUploads: [CheckedContinuation<Void, Never>] = []
     private(set) var received: [URL] = []
     private(set) var asks: [[String]] = []
+    /// The resumeKey of each file asked about, by ask
+    private(set) var resumeKeys: [[String?]] = []
+    /// The `Upload-Offset` of each upload that came, nil for one from the first byte
+    private(set) var uploadOffsets: [String?] = []
+    /// The uploads that were answered
+    private(set) var uploadsEnded = 0
     private(set) var answers: [CheckedContinuation<Bool, Never>] = []
     private(set) var texts: [String] = []
     private(set) var events: [String] = []
@@ -29,6 +35,7 @@ final class StubReceiver: PeerServerDelegate {
     private(set) var deletes = 0
     private var textWaiters: [() -> Void] = []
     private var server: HTTPServer?
+    private let routes: PeerServer
     private let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
 
     init(statesMarker: Bool) throws {
@@ -41,11 +48,15 @@ final class StubReceiver: PeerServerDelegate {
         )
         try FileManager.default.createDirectory(at: folder.appendingPathComponent("partial"), withIntermediateDirectories: true)
         let routes = PeerServer(receiveDirectory: folder, partialDirectory: folder.appendingPathComponent("partial"))
+        self.routes = routes
         routes.delegate = self
         server = HTTPServer(identity: identity.secIdentity) { [weak self] request in
             if request.path == LocalSend.upload, request.method == "DELETE" { await self?.countDelete() }
+            if request.path == LocalSend.upload, request.method == "POST" { await self?.uploadCame(request.headers["upload-offset"]) }
             if request.path == LocalSend.upload { await self?.beforeUpload() }
-            return await routes.handle(request)
+            let response = await routes.handle(request)
+            if request.path == LocalSend.upload, request.method == "POST" { await self?.uploadEnded() }
+            return response
         }
     }
 
@@ -93,6 +104,21 @@ final class StubReceiver: PeerServerDelegate {
     }
 
     private func countDelete() { deletes += 1 }
+    private func uploadCame(_ offset: String?) { uploadOffsets.append(offset) }
+    private func uploadEnded() { uploadsEnded += 1 }
+
+    /// The receiver's time moves past its idle timeout: a transfer under way from a sender that resumes waits
+    func goIdle() {
+        routes.now = { Date() + LocalSend.sessionIdle }
+        routes.sweepNow()
+    }
+
+    /// The size of the bytes kept for files under way, by file
+    func keptSizes() -> [Int] {
+        let partial = folder.appendingPathComponent("partial")
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: partial.path)) ?? []
+        return names.compactMap { try? FileManager.default.attributesOfItem(atPath: partial.appendingPathComponent($0).path)[.size] as? Int }
+    }
 
     private func beforeUpload() async {
         if holdsUploads { await withCheckedContinuation { heldUploads.append($0) } }
@@ -110,6 +136,7 @@ final class StubReceiver: PeerServerDelegate {
     }
     func shouldAccept(_ files: [String: FileMeta], from info: DeviceInfo, session: String) async -> Bool {
         asks.append(files.values.map(\.fileName))
+        resumeKeys.append(files.values.map(\.resumeKey))
         guard holds else {
             await textCame(within: 1)
             events.append("answer")
@@ -123,6 +150,8 @@ final class StubReceiver: PeerServerDelegate {
     func partialKept(session: String, fileId: String, at url: URL) {}
     func filesWaiting(session: String, fileIds: [String], since: Date) {}
     func filesResumed(session: String, fileIds: [String]) {}
+    func fileTakenOver(session: String, fileId: String) {}
+    func claimKept(fingerprint: String, meta: FileMeta) -> URL? { nil }
 }
 
 /// The whole app, in front, with a stand-in receiver added as a device
@@ -162,10 +191,10 @@ struct RawSender {
         self.info = info
     }
 
-    /// Asks to send `data` as "f", stating a resume key when `resumes`
-    func prepare(_ data: Data, resumes: Bool = true) async throws -> PrepareUploadResponse {
+    /// Asks to send `data` as "f", stating the resume key `key` when `resumes`
+    func prepare(_ data: Data, resumes: Bool = true, key: String = "k") async throws -> PrepareUploadResponse {
         let sha256 = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
-        let meta = FileMeta(id: "f", fileName: "cut.bin", size: Int64(data.count), fileType: "x", sha256: sha256, resumeKey: resumes ? "k" : nil)
+        let meta = FileMeta(id: "f", fileName: "cut.bin", size: Int64(data.count), fileType: "x", sha256: sha256, resumeKey: resumes ? key : nil)
         var prepare = URLRequest(url: URL(string: "https://127.0.0.1:\(port)\(LocalSend.prepareUpload)")!)
         prepare.httpMethod = "POST"
         let body = try JSONEncoder().encode(PrepareUploadRequest(info: info, files: ["f": meta]))

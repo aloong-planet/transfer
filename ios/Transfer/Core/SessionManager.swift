@@ -35,6 +35,27 @@ struct SessionManager {
         var digest = SHA256()
         /// The bytes the digest covers, which are the bytes held
         var count: Int64 = 0
+
+        /// The bytes kept at `url` from before, read through once for their checksum, calling `eachPart` after each
+        /// megabyte. Nil when they are gone or are more than `size`, the size of the file they begin: a resend of it then
+        /// starts from zero. Each part is let go before the next is read, so the memory used does not grow with the
+        /// bytes (transfer-chat section C).
+        nonisolated static func reading(_ url: URL, upTo size: Int64, eachPart: @Sendable () async -> Void) async -> Held? {
+            guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
+            defer { try? handle.close() }
+            var held = Held(url: url)
+            while true {
+                let more: Bool? = autoreleasepool {
+                    guard let data = try? handle.read(upToCount: 1 << 20), !data.isEmpty else { return false }
+                    held.digest.update(data: data)
+                    held.count += Int64(data.count)
+                    return held.count > size ? nil : true
+                }
+                guard let more else { return nil }
+                guard more else { return held }
+                await eachPart()
+            }
+        }
     }
 
     enum UploadDecision {
@@ -77,6 +98,14 @@ struct SessionManager {
         let token: String
         /// When the file stopped; the cancel is remembered for 24 hours from here (transfer-chat::REQ-012/AC-05)
         let stoppedAt: Date
+    }
+
+    /// A waiting file a resend took over (transfer-chat::REQ-014/AC-05)
+    struct TakenOver {
+        let sessionId: String
+        let fileId: String
+        /// The bytes held for it, which the resend goes on from
+        let held: Held?
     }
 
     private(set) var session: Session?
@@ -151,7 +180,12 @@ struct SessionManager {
 
     /// Keeps the bytes received so far for a file of the current transfer
     mutating func holdPartial(_ id: String, fileId: String, _ url: URL) {
-        if active(id) != nil { session?.partials[fileId] = Held(url: url) }
+        holdPartial(id, fileId: fileId, Held(url: url))
+    }
+
+    /// Keeps bytes held already, a resend's of a file it continues, for a file of the current transfer
+    mutating func holdPartial(_ id: String, fileId: String, _ held: Held) {
+        if active(id) != nil { session?.partials[fileId] = held }
     }
 
     /// The bytes held for a file of the current transfer
@@ -278,6 +312,25 @@ struct SessionManager {
             }
         }
         if isCurrent { session = remains } else { waiting[transfer.id] = remains }
+    }
+
+    /// A resend of a waiting file, from the same sender with the same `resumeKey`, size and SHA-256, takes the file
+    /// and its kept bytes over (transfer-chat::REQ-014/AC-04, AC-05): the waiting transfer no longer knows it, and ends
+    /// once no file is left, as after a cancel. Nil when no such file waits.
+    mutating func takeOverWaiting(fingerprint: String, meta: FileMeta, now: Date) -> TakenOver? {
+        for (id, transfer) in waiting.sorted(by: { $0.key < $1.key }) where transfer.fingerprint == fingerprint {
+            for fileId in transfer.missing.sorted() {
+                guard let wanted = transfer.requested[fileId],
+                      meta.resends(resumeKey: wanted.resumeKey, size: wanted.size, sha256: wanted.sha256) else { continue }
+                var found = transfer
+                let held = found.partials.removeValue(forKey: fileId)
+                found.missing.remove(fileId)
+                found.tokens[fileId] = nil
+                afterCancel(found, isCurrent: false, now: now)
+                return TakenOver(sessionId: id, fileId: fileId, held: held)
+            }
+        }
+        return nil
     }
 
     /// The receiver cancels one of its waiting files (transfer-chat::REQ-012/AC-06): it ends, and is remembered so that

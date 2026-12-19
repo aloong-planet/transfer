@@ -11,6 +11,11 @@ import Testing
 /// Nor a write that fails, as on a full disk (transfer-chat section C): the file is to fail alone and its bytes go, but
 /// a write to the app's own data does not fail on demand here. Nor that a large file is written as it arrives, never
 /// gathered in memory (section C): that needs a body of gigabytes and the app's memory measured, checked on a device.
+/// Nor, likewise, that the kept bytes a resend continues from are read a megabyte at a time without gathering them: a
+/// gigabyte read by the same loop measured a peak footprint of 1 GB before each part was let go, and 4 MB after; measure
+/// it so again when that read changes. Nor that this read refreshes the transfer's idle time after each megabyte and not
+/// only once it is over: that shows only with a sweep between two parts of the read, which a test here cannot place;
+/// `readingKeptBytesKeepsAResendFromGoingIdle` sees the time the read took as a whole.
 @MainActor
 @Suite(.serialized)
 final class LoopbackTests: PeerServerDelegate {
@@ -58,6 +63,16 @@ final class LoopbackTests: PeerServerDelegate {
     func partialKept(session: String, fileId: String, at url: URL) { partials[fileId] = url }
     func filesWaiting(session: String, fileIds: [String], since: Date) { waiting += fileIds }
     func filesResumed(session: String, fileIds: [String]) { resumed += fileIds }
+    func fileTakenOver(session: String, fileId: String) {}
+    /// Kept bytes the next resend claims, and the time the server reads them until, as a long read of them takes
+    var claim: (url: URL, readUntil: Date)?
+
+    func claimKept(fingerprint: String, meta: FileMeta) -> URL? {
+        guard let claim else { return nil }
+        self.claim = nil
+        routes?.now = { claim.readUntil }
+        return claim.url
+    }
 
     private func withServer(_ body: (PeerAddress, String) async throws -> Void) async throws {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -243,6 +258,26 @@ final class LoopbackTests: PeerServerDelegate {
             routes?.sweepNow()
             #expect(waiting.isEmpty)
             await upload.end()
+        }
+    }
+
+    // transfer-chat::REQ-014/AC-04, ADR-0020: the time spent reading kept bytes a resend continues from does not count
+    // as idle: after a read that took the whole idle timeout the transfer is still under way
+    @Test func readingKeptBytesKeepsAResendFromGoingIdle() async throws {
+        try await withServer { address, _ in
+            let data = Data((0..<3_000_000).map { UInt8(truncatingIfNeeded: $0 &* 13) })
+            let kept = partialFolder.appendingPathComponent("kept")
+            try data.prefix(2_000_000).write(to: kept)
+            // Set before the request is accepted, so a second more makes it the whole idle timeout after the accept
+            claim = (kept, Date() + LocalSend.sessionIdle + 1)
+            defer { routes?.now = Date.init }
+            let answer = try await prepare(address, data)
+            routes?.sweepNow()
+            #expect(answer.resume?["f"] == 2_000_000)
+            #expect(waiting.isEmpty)
+            let rest = try await sender(address).send(uploadRequest(address, answer, "POST", offset: 2_000_000), data.suffix(from: 2_000_000))
+            #expect(rest.statusCode == 200)
+            #expect(try Data(contentsOf: #require(received["f"])) == data)
         }
     }
 

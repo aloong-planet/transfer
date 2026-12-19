@@ -279,6 +279,158 @@ extension WholeApp {
             }
         }
 
+        enum Again { case resent, pickedAgain }
+
+        // transfer-chat::REQ-014/AC-04, AC-05, REQ-013/AC-01 on the phone as receiver: the sender resends the waiting
+        // file; the phone answers with the bytes it holds, which the new message now names, the waiting message goes and
+        // only the new one remains, which completes. The same file picked again, with a new resumeKey, is a new send
+        // (AC-06): it starts from zero and the waiting one stays.
+        @Test(arguments: [Again.resent, .pickedAgain])
+        func aResendTakesOverTheWaitingFile(_ again: Again) async throws {
+            try await withWaitingReceive { model, sender, _, data, received in
+                let waiting = try #require(received())
+                let earlier = { model.conversation(sender.info.fingerprint).first { $0.id == waiting.id } }
+                switch again {
+                case .resent:
+                    let answer = try await sender.prepare(data)
+                    #expect(answer.resume?["f"] == 100_000)
+                    #expect(earlier() == nil)
+                    #expect(received()?.partialPath == waiting.partialPath)
+                    let rest = try await sender.send(sender.request(answer, "POST", offset: 100_000), data.suffix(from: 100_000))
+                    #expect(rest.statusCode == 200)
+                    try await until("the file received") { received()?.status == .done }
+                    #expect(try Data(contentsOf: #require(received()?.fileURL)) == data)
+                case .pickedAgain:
+                    defer { removeLast(model, sender.info.fingerprint) }
+                    let answer = try await sender.prepare(data, key: "k2")
+                    #expect(answer.resume?["f"] == 0)
+                    #expect(earlier()?.status == .waiting)
+                    #expect(earlier()?.partialPath == waiting.partialPath)
+                }
+            }
+        }
+
+        enum Kept { case within, overdue, changed, pickedAgain }
+
+        // transfer-chat::REQ-014/AC-04, REQ-012/AC-07 and REQ-013/AC-01 on the phone as receiver: the app was closed with
+        // the file waiting, which then shows as failed with its bytes kept. A resend of the same file within their 24
+        // hours continues from them, which the new message now names, and the failed message stays failed without them.
+        // They are in the app's own data, not in its folder in the Files app. Past their 24 hours they are deleted while
+        // the app runs; a changed file, or the same file picked again (AC-06), does not take them. Those start from zero.
+        @Test(arguments: [Kept.within, .overdue, .changed, .pickedAgain])
+        func aResendAfterARestartContinuesFromTheKeptBytes(_ kept: Kept) async throws {
+            try await withStorage { storage in
+                try await withWaitingReceive(storage: storage) { model, sender, _, data, _ in
+                    model.enterBackground()
+                    let again = AppModel(usesMulticast: false, storage: storage)
+                    try await backInFront(again)
+                    defer { again.enterBackground() }
+                    let peer = sender.info.fingerprint
+                    defer { removeLast(again, peer); removeLast(again, peer) }
+                    let failed = try #require(again.conversation(peer).last)
+                    #expect(failed.status == .receiveFailed(.interrupted))
+                    let keptPath = try #require(failed.partialPath)
+                    let keptFile = AppFolders.incoming.appendingPathComponent(keptPath).standardizedFileURL.path
+                    #expect(FileManager.default.fileExists(atPath: keptFile))
+                    #expect(!keptFile.hasPrefix(URL.documentsDirectory.standardizedFileURL.path))
+                    var sent = data
+                    var key = "k"
+                    switch kept {
+                    case .within: break
+                    case .pickedAgain: key = "k2"
+                    case .overdue:
+                        again.resumeRound(now: try #require(failed.stoppedAt) + LocalSend.waitLimit)
+                        #expect(!FileManager.default.fileExists(atPath: AppFolders.incoming.appendingPathComponent(keptPath).path))
+                    case .changed: sent[0] &+= 1
+                    }
+                    let resender = RawSender(port: again.port, as: sender.info)
+                    let answer = try await resender.prepare(sent, key: key)
+                    let earlier = again.conversation(peer).first { $0.id == failed.id }
+                    let received = { again.conversation(peer).last }
+                    let held: Int64 = kept == .within ? 100_000 : 0
+                    #expect(answer.resume?["f"] == held)
+                    #expect(earlier?.status == .receiveFailed(.interrupted))
+                    #expect(earlier?.partialPath == ([.changed, .pickedAgain].contains(kept) ? keptPath : nil))
+                    if kept == .within { #expect(received()?.partialPath == keptPath) }
+                    let rest = try await resender.send(resender.request(answer, "POST", offset: held), sent.suffix(from: Int(held)))
+                    #expect(rest.statusCode == 200)
+                    try await until("the file received") { received()?.status == .done }
+                    #expect(try Data(contentsOf: #require(received()?.fileURL)) == sent)
+                }
+            }
+        }
+
+        // transfer-chat::REQ-014/AC-04 and ios-client::REQ-002/AC-05 on the phone as sender: the app was closed with the
+        // file waiting, which then shows as failed; Send again continues from the bytes the receiver holds
+        @Test func sendAgainAfterARestartContinuesFromTheBytesTheReceiverHolds() async throws {
+            try await withStorage { storage in
+                try await withApp(storage: storage) { model, stub, peer in
+                    let data = try await sendThatWaits(model, stub, peer)
+                    try await until("the cut upload over at the receiver") { stub.uploadsEnded == 1 }
+                    stub.goIdle()
+                    let held = try #require(stub.keptSizes().first)
+                    model.enterBackground()
+                    let again = AppModel(usesMulticast: false, storage: storage)
+                    try await backInFront(again)
+                    defer { again.enterBackground() }
+                    let failed = try #require(again.conversation(peer).last)
+                    #expect(failed.status == .failed(.interrupted))
+                    again.resend(failed)
+                    try await until("the ask") { stub.answers.count == 2 }
+                    stub.answer(1, true)
+                    try await until("the file sent") { again.conversation(peer).last?.status == .done }
+                    #expect(stub.resumeKeys.last == [failed.resumeKey])
+                    #expect(stub.uploadOffsets.last == String(held))
+                    #expect(held > 0)
+                    #expect(try Data(contentsOf: #require(stub.received.last)) == data)
+                }
+            }
+        }
+
+        // ios-client::REQ-002/AC-05, transfer-chat::REQ-014/AC-02, AC-06 on the phone as sender: Send again on a declined
+        // file asks again with the file's resumeKey; choosing the same file again is a new send with a new one
+        @Test func sendAgainOnADeclinedFileSendsItAgain() async throws {
+            try await withApp { model, stub, peer in
+                let url = try OutgoingFiles.create(named: "again.bin", Data(repeating: 1, count: 1000))
+                // A delivered copy goes, so the file chosen again is copied first
+                let chosenAgain = try OutgoingFiles.copy(of: url)
+                model.sendFiles([url], to: peer)
+                try await until("the ask") { stub.answers.count == 1 }
+                stub.answer(0, false)
+                try await until("the file declined") { status(model, peer, .sent) == .declined }
+                let declined = try #require(model.conversation(peer).last)
+                model.resend(declined)
+                try await until("the ask again") { stub.answers.count == 2 }
+                stub.answer(1, true)
+                try await until("the file sent") { status(model, peer, .sent) == .done }
+                #expect(!model.conversation(peer).contains { $0.id == declined.id })
+                model.sendFiles([chosenAgain], to: peer)
+                try await until("the new send's ask") { stub.answers.count == 3 }
+                stub.answer(2, false)
+                #expect(stub.resumeKeys.count == 3)
+                #expect(stub.resumeKeys[1] == [declined.resumeKey])
+                #expect(stub.resumeKeys[2] != stub.resumeKeys[0])
+            }
+        }
+
+        // ios-client::REQ-002/AC-05 on the phone as sender: Send again on a text that failed sends it again
+        @Test func sendAgainOnAFailedTextSendsItAgain() async throws {
+            try await withApp { model, stub, peer in
+                let port = try #require(stub.selfInfo.port)
+                stub.stop()
+                model.sendText("hello again", to: peer)
+                try await until("the text failed") {
+                    if case .failed = status(model, peer, .sent) { true } else { false }
+                }
+                let back = try StubReceiver(statesMarker: true)
+                try await back.start(exactly: port)
+                defer { back.stop() }
+                model.resend(try #require(model.conversation(peer).last))
+                try await until("the text sent") { status(model, peer, .sent) == .done }
+                #expect(back.texts == ["hello again"])
+            }
+        }
+
         // transfer-chat::REQ-012/AC-07, REQ-013/AC-01, ios-client's failure mode for the app closed during a transfer: at
         // its start the app ends what the previous run left under way or waiting; kept bytes stay for their 24 hours
         // from when the file stopped, and go after them, or when no message names them

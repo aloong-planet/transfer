@@ -344,6 +344,100 @@ struct SessionTests {
         #expect(another != nil)
     }
 
+    /// Files from a sender that resumes, with their SHA-256, as a resend of them names them
+    var summed: [String: FileMeta] {
+        resumable.mapValues { var meta = $0; meta.sha256 = "sum-\(meta.id)"; return meta }
+    }
+
+    /// A transfer of `summed` from fingerprint "f" that waits, with bytes kept for "a" and "b"
+    private func waitingTransfer(_ manager: inout SessionManager) -> (id: String, tokens: [String: String]) {
+        let id = manager.open(remoteIP: "1", fingerprint: "f", files: summed, now: start) ?? ""
+        let tokens = manager.accept(id, now: start) ?? [:]
+        manager.holdPartial(id, fileId: "a", URL(fileURLWithPath: "/tmp/kept-a"))
+        manager.holdPartial(id, fileId: "b", URL(fileURLWithPath: "/tmp/kept-b"))
+        _ = manager.sweep(now: start + 30)
+        return (id, tokens)
+    }
+
+    /// A resend of a waiting file takes its kept bytes over: the earlier transfer no longer knows the file and goes on
+    /// with its other one (transfer-chat::REQ-014/AC-04, AC-05)
+    @Test func aResendTakesOverAWaitingFile() {
+        var manager = SessionManager()
+        let (id, tokens) = waitingTransfer(&manager)
+        let taken = manager.takeOverWaiting(fingerprint: "f", meta: summed["a"]!, now: start + 40)
+        let asked = manager.resumeQuery(sessionId: id, fileId: "a", token: tokens["a"]!, remoteIP: "1", now: start + 41)
+        let other = manager.resumeQuery(sessionId: id, fileId: "b", token: tokens["b"]!, remoteIP: "1", now: start + 41)
+        #expect(taken?.sessionId == id)
+        #expect(taken?.fileId == "a")
+        #expect(taken?.held?.url == URL(fileURLWithPath: "/tmp/kept-a"))
+        #expect(asked == .reject(404))
+        #expect(other == .held(resumed: ["b"]))
+    }
+
+    enum Difference { case sender, sha256 }
+
+    /// A resend that is not the same file of the same sender takes nothing over, and the waiting file stays
+    /// (transfer-chat::REQ-014/AC-04)
+    @Test(arguments: [Difference.sender, .sha256])
+    func aResendThatDiffersTakesNothingOver(_ difference: Difference) {
+        var manager = SessionManager()
+        let (id, tokens) = waitingTransfer(&manager)
+        var meta = summed["a"]!
+        var fingerprint = "f"
+        switch difference {
+        case .sender: fingerprint = "g"
+        case .sha256: meta.sha256 = "sum-other"
+        }
+        let taken = manager.takeOverWaiting(fingerprint: fingerprint, meta: meta, now: start + 40)
+        let asked = manager.resumeQuery(sessionId: id, fileId: "a", token: tokens["a"]!, remoteIP: "1", now: start + 41)
+        #expect(taken == nil)
+        #expect(asked == .held(resumed: ["a", "b"]))
+    }
+
+    /// A resend continues from an earlier file's bytes only with the same resumeKey, size and SHA-256, and only when
+    /// both state a SHA-256 (transfer-chat::REQ-014/AC-04)
+    @Test(arguments: [
+        ("k", 5, "s", true), ("other", 5, "s", false), ("k", 6, "s", false), ("k", 5, "other", false),
+        ("k", 5, nil, false), (nil, 5, "s", false),
+    ] as [(String?, Int64, String?, Bool)])
+    func aResendIsTheSameFileOnlyWithTheSameKeySizeAndSHA256(_ key: String?, _ size: Int64, _ sum: String?, _ same: Bool) {
+        var resend = FileMeta(id: "f", fileName: "f", size: size, fileType: "x")
+        (resend.resumeKey, resend.sha256) = (key, sum)
+        let earlierSum: String? = sum == nil ? nil : "s"
+        let earlierKey: String? = key == nil ? nil : "k"
+        #expect(resend.resends(resumeKey: earlierKey, size: 5, sha256: earlierSum) == same)
+    }
+
+    /// A resend that takes over the last waiting file of a transfer in which another file arrived whole leaves that
+    /// file received, as a cancel does (transfer-chat section B)
+    @Test func aTakeoverKeepsAFileThatArrivedWhole() {
+        var manager = SessionManager()
+        let id = manager.open(remoteIP: "1", fingerprint: "f", files: summed, now: start) ?? ""
+        let tokens = manager.accept(id, now: start) ?? [:]
+        _ = manager.markReceived(id, fileId: "a", now: start)
+        _ = manager.sweep(now: start + 30)
+        let taken = manager.takeOverWaiting(fingerprint: "f", meta: summed["b"]!, now: start + 40)
+        let asked = manager.resumeQuery(sessionId: id, fileId: "a", token: tokens["a"]!, remoteIP: "2", now: start + 41)
+        let another = manager.open(remoteIP: "3", fingerprint: "g", files: files, now: start + 42)
+        #expect(taken?.fileId == "b")
+        #expect(asked == .received(size: 1, resumed: nil))
+        #expect(another != nil)
+    }
+
+    /// Kept bytes a resend continues from are read for their checksum; bytes that are gone, or more than the file, are
+    /// not taken up (transfer-chat::REQ-014/AC-04)
+    @Test func keptBytesAreReadForTheirChecksumUpToTheFilesSize() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try Data("abc".utf8).write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let held = try #require(await SessionManager.Held.reading(url, upTo: 3) {})
+        let digest = held.digest.finalize().map { String(format: "%02x", $0) }.joined()
+        #expect(held.count == 3)
+        #expect(digest == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+        #expect(await SessionManager.Held.reading(url, upTo: 2) {} == nil)
+        #expect(await SessionManager.Held.reading(url.appendingPathExtension("gone"), upTo: 3) {} == nil)
+    }
+
     enum Meanwhile { case nothing, wentWaiting, startedOver }
 
     /// What a request that broke wrote is what the file holds, also when its transfer went waiting meanwhile; a file

@@ -24,6 +24,12 @@ protocol PeerServerDelegate: AnyObject {
     func filesWaiting(session: String, fileIds: [String], since: Date)
     /// Waiting files continue (transfer-chat::REQ-012/AC-02)
     func filesResumed(session: String, fileIds: [String])
+    /// A resend took a waiting file and its kept bytes over (transfer-chat::REQ-014/AC-05)
+    func fileTakenOver(session: String, fileId: String)
+    /// The kept bytes of a failed file that a resend of it continues from (transfer-chat::REQ-014/AC-04): from the same
+    /// sender, with the same `resumeKey`, size and SHA-256, within their 24 hours. They leave the failed file, so they
+    /// are claimed once. Nil when there are none.
+    func claimKept(fingerprint: String, meta: FileMeta) -> URL?
 }
 
 /// The LocalSend v2 endpoints, answered the way the desktop answers them (src/main/transfer/http-server.ts), with the
@@ -145,9 +151,50 @@ final class PeerServer {
             return .message(403, "Rejected")
         }
         guard let tokens = sessions.accept(id, now: now()) else { return .message(403, "Rejected") }
-        // The resume extension, only for a sender that resumes (ADR-0028). Nothing is held under a new request.
-        let resume = sessions.resumes(id) ? tokens.mapValues { _ in Int64(0) } : nil
+        // The resume extension, only for a sender that resumes (ADR-0028)
+        var resume: [String: Int64]?
+        if sessions.resumes(id) {
+            var held: [String: Int64] = [:]
+            for fileId in tokens.keys.sorted() {
+                guard let meta = body.files[fileId] else { continue }
+                held[fileId] = await takeUpKept(id, fileId: fileId, meta: meta, from: body.info.fingerprint, delegate)
+            }
+            resume = held
+        }
         return .json(PrepareUploadResponse(sessionId: id, files: tokens, resume: resume))
+    }
+
+    /// The bytes held for an accepted file of a request that resumes: a resend takes over a waiting file of the same
+    /// sender (transfer-chat::REQ-014/AC-05), or else the kept bytes of a failed one (transfer-chat::REQ-014/AC-04).
+    /// Bytes that are gone, or more than the file, are dropped and the file starts from zero.
+    private func takeUpKept(
+        _ id: String, fileId: String, meta: FileMeta, from fingerprint: String, _ delegate: PeerServerDelegate
+    ) async -> Int64 {
+        var held: SessionManager.Held?
+        if let taken = sessions.takeOverWaiting(fingerprint: fingerprint, meta: meta, now: now()) {
+            delegate.fileTakenOver(session: taken.sessionId, fileId: taken.fileId)
+            held = taken.held
+            if let bytes = held, bytes.count > meta.size || !FileManager.default.fileExists(atPath: bytes.url.path) {
+                try? FileManager.default.removeItem(at: bytes.url)
+                held = nil
+            }
+        } else if let url = delegate.claimKept(fingerprint: fingerprint, meta: meta) {
+            // Read off the main actor. A large file takes a while, which keeps the transfer from going idle as bytes
+            // arriving do (ADR-0020).
+            held = await Task.detached {
+                await SessionManager.Held.reading(url, upTo: meta.size) { [weak self] in await self?.stillReading(id) }
+            }.value
+            if held == nil { try? FileManager.default.removeItem(at: url) }
+        }
+        guard let held else { return 0 }
+        sessions.holdPartial(id, fileId: fileId, held)
+        // The transfer is no longer under way: it ended, or the app left the network, while the bytes were read
+        guard sessions.partial(id, fileId: fileId)?.url == held.url else {
+            try? FileManager.default.removeItem(at: held.url)
+            return 0
+        }
+        delegate.partialKept(session: id, fileId: fileId, at: held.url)
+        return held.count
     }
 
     private struct UploadQuery {
@@ -292,6 +339,10 @@ final class PeerServer {
     /// hours from `stoppedAt` are over (transfer-chat::REQ-012/AC-05, AC-06)
     func rememberCancel(session: String, fileId: String, token: String, stoppedAt: Date) {
         sessions.rememberCancel(sessionId: session, fileId: fileId, token: token, stoppedAt: stoppedAt)
+    }
+
+    private func stillReading(_ session: String) {
+        sessions.touch(session, now: now())
     }
 
     private func bytesArrived(session: String, fileId: String, received: Int64, total: Int64, report: Bool) {

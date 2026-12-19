@@ -85,6 +85,14 @@ struct FileMeta: Codable, Sendable {
     var preview: String?
     /// The resume extension (ADR-0028): made for a file when it is first sent, carried by a resend of it
     var resumeKey: String?
+
+    /// Whether this file is a resend of the one an earlier request named so, with its size and SHA-256 unchanged: it
+    /// then continues from the bytes held for that one (transfer-chat::REQ-014/AC-04). Never without a `resumeKey` and
+    /// a SHA-256 to compare.
+    func resends(resumeKey earlierKey: String?, size earlierSize: Int64, sha256 earlierSum: String?) -> Bool {
+        guard let earlierKey, let earlierSum else { return false }
+        return resumeKey == earlierKey && size == earlierSize && sha256 == earlierSum
+    }
 }
 
 struct PrepareUploadRequest: Codable, Sendable {
