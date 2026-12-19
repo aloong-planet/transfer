@@ -150,6 +150,8 @@ describe('文件收发(集成)', () => {
   // Which prepare-upload path each request reached, with the sender's fingerprint
   let reached: [string, string][]
   let uploadCount: number
+  // Called when an upload request reaches the receiver
+  let onUpload: () => void
   let autoAcceptImpl: (files: PrepareUploadRequest['files']) => boolean
   // 控制接收方"弹框"决策
   let askImpl: (req: PrepareUploadRequest) => Promise<string[] | false>
@@ -186,8 +188,12 @@ describe('文件收发(集成)', () => {
     })
     // 计数 upload 路由调用(验证文本不产生 upload)
     uploadCount = 0
+    onUpload = () => {}
     server.addHook('onRequest', async (req) => {
-      if (req.url.includes('/upload?')) uploadCount++
+      if (req.url.includes('/upload?')) {
+        uploadCount++
+        onUpload()
+      }
     })
     const address = await server.listen({ host: HOST, port: 0 })
     const port = Number(new URL(address).port)
@@ -284,6 +290,27 @@ describe('文件收发(集成)', () => {
 
     releaseFirst()
     expect((await p1).kind).toBe('done')
+  })
+
+  // transfer-chat::REQ-016/AC-05 needs to know when a file request stops awaiting the answer
+  test('sendFiles reports the answer once the receiver accepts, not while it asks', async () => {
+    let release: () => void = () => {}
+    askImpl = (req) => new Promise((resolve) => (release = () => resolve(Object.keys(req.files))))
+    const f = makeFile('answered.bin', 1000)
+    let answered = 0
+    let answeredWhenUploadArrived = -1
+    onUpload = () => {
+      if (answeredWhenUploadArrived < 0) answeredWhenUploadArrived = answered
+    }
+    const sending = sendFiles(target, selfInfo('S', 'FP'), [{ id: f.id, path: f.path }], undefined, () => answered++)
+    await waitUntil(() => sessions.current?.phase === 'pending')
+    expect(answered).toBe(0)
+
+    release()
+    expect((await sending).kind).toBe('done')
+    // Reported before the bytes go out, not once the send is over
+    expect(answeredWhenUploadArrived).toBe(1)
+    expect(answered).toBe(1)
   })
 
   test('重名文件自动加后缀,不覆盖', async () => {
@@ -424,6 +451,50 @@ describe('文件收发(集成)', () => {
     expect(receivedTexts).toEqual(['hi', 'hi'])
   })
 
+  // transfer-chat::REQ-016/AC-03, section A rows: a text is taken whatever the single session is
+  // doing, from the asking device itself or another, and the pending request stays as it was (a text
+  // from the asking device is not a retry). A file request from another device still gets 409.
+  test.each([
+    { name: 'the asking device', fp: 'FP_ASK' },
+    { name: 'another device', fp: 'FP_OTHER' }
+  ])('a text from $name while a file request is asked about → 204 and in the stream; the request stays and can be accepted', async ({ fp }) => {
+    let release: () => void = () => {}
+    askImpl = (req) => new Promise((resolve) => (release = () => resolve(Object.keys(req.files))))
+    const f = makeFile('asked.bin', 1000)
+    const asking = sendFiles(target, selfInfo('Asker', 'FP_ASK'), [{ id: f.id, path: f.path }])
+    await waitUntil(() => sessions.current?.phase === 'pending')
+    const pendingSession = sessions.current?.sessionId
+
+    const res = await sendText(target, selfInfo('Texter', fp), 'while asked')
+    expect(res.kind).toBe('done')
+    expect(receivedTexts).toEqual(['while asked'])
+    expect(sessions.current).toEqual({ phase: 'pending', sessionId: pendingSession })
+
+    const other = makeFile('other.bin', 1000)
+    expect((await sendFiles(target, selfInfo('Other', 'FP_OTHER'), [{ id: other.id, path: other.path }])).kind).toBe('busy')
+
+    release()
+    expect((await asking).kind).toBe('done')
+    expect(readFileSync(join(recvDir, 'asked.bin')).equals(f.content)).toBe(true)
+  })
+
+  // transfer-chat::REQ-016/AC-03: while files are being received (the session active, an upload awaited)
+  test('a text while files are received → 204 and in the stream; the receiving session goes on', async () => {
+    const f = makeFile('active.bin', 1000)
+    const prep = await httpsPostJson(`https://${HOST}:${target.port}/api/localsend/v2/prepare-upload`, {
+      info: selfInfo('Sender', 'FP_SEND'),
+      files: { [f.id]: { id: f.id, fileName: f.id, size: 1000, fileType: 'application/octet-stream' } }
+    })
+    expect(prep.status).toBe(200)
+    const active = sessions.current
+    expect(active?.phase).toBe('active')
+
+    const res = await sendText(target, selfInfo('Sender', 'FP_SEND'), 'while receiving')
+    expect(res.kind).toBe('done')
+    expect(receivedTexts).toEqual(['while receiving'])
+    expect(sessions.current).toEqual(active)
+  })
+
   // The receiver's own bound: a sender that does not apply the send limit (this transport-level
   // sendText has none) can still put any size into the text. 64 KiB = 65536 bytes = 21845
   // three-byte characters (65535 bytes) plus the first byte of the next one, which becomes one U+FFFD.
@@ -460,7 +531,7 @@ describe('文件收发(集成)', () => {
   })
 
   // 双向发现"用法 A":定向 POST /register 回应,拿回对方 info(替代 UDP 多播回应)
-  test('registerTo:定向 POST /register 成功 → 拿回对方 info,并触发对方 onRegister', async () => {
+  test('registerTo:定向 POST /register 成功 → 拿回对方 info(带 textsAlongsideFiles),并触发对方 onRegister', async () => {
     let registered: string | null = null
     // 重建 server 以挂 onRegister(默认 setup 没挂)
     await server.close()
@@ -468,7 +539,7 @@ describe('文件收发(集成)', () => {
     server = createHttpServer({
       sessions,
       tls: rx.tls,
-      selfInfo: () => selfInfo('Receiver', rx.fingerprint),
+      selfInfo: () => ({ ...selfInfo('Receiver', rx.fingerprint), textsAlongsideFiles: true }),
       receiveDir: () => recvDir,
       onPrepareAsk: (_id, req) => askImpl(req),
       onSessionCancelled: () => cancelledCount++,
@@ -487,6 +558,8 @@ describe('文件收发(集成)', () => {
 
     const peer = await registerTo(target, selfInfo('Sender', 'FP_SEND'))
     expect(peer?.fingerprint).toBe(rx.fingerprint) // 拿回对方(server)的 info
+    // discovery::REQ-001/AC-02: the answer to register carries textsAlongsideFiles too
+    expect(peer?.textsAlongsideFiles).toBe(true)
     expect(registered).toBe('FP_SEND') // 对方 onRegister 收到我们的 fingerprint
   })
 

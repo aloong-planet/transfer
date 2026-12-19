@@ -10,7 +10,10 @@ import { MessageStore } from './db/messages'
 import type { Message } from '@shared/message'
 import { SettingsStore } from './settings'
 import { certFingerprint } from '@shared/identity'
-import type { RemoteDevice } from '@shared/types'
+import type { DeviceInfo, RemoteDevice } from '@shared/types'
+import { createHttpServer } from './transfer/http-server'
+import { registerTo } from './transfer/http-client'
+import { SessionManager } from './transfer/session'
 
 /** GET 一个 https URL 并解析 JSON,接受自签名证书(测试用) */
 async function httpsGetJson(url: string): Promise<{ port: number }> {
@@ -291,6 +294,108 @@ describe('AppCore 端到端(聊天)', () => {
 
     expect(sent.status).toBe('done')
     expect(readFileSync(join(b.recvDir, sent.fileName!), 'utf8')).toBe(text)
+  }, 30_000)
+
+  // transfer-chat::REQ-016/AC-01, AC-03, AC-05, discovery::REQ-001/AC-02: A hears B state
+  // textsAlongsideFiles, so a text A sends while its own file request awaits B's answer goes out at
+  // once; B takes it and its pending request stays, to be accepted afterwards.
+  test('a text sent while this device\'s file request awaits the answer reaches B at once, and the request stays', async () => {
+    const a = await mkCore('A7', 56330, false)
+    const b = await mkCore('B7', 56331, false)
+    await a.core.start()
+    await b.core.start()
+    const bSeen = await waitFor(() => a.devices().find((d) => d.info.fingerprint === b.fp))
+    expect(bSeen.info.textsAlongsideFiles).toBe(true)
+
+    const path = join(a.recvDir, 'video.bin')
+    const bytes = randomBytes(4096)
+    writeFileSync(path, bytes)
+    const sendingFile = a.core.chat.sendFiles(b.fp, [path])
+    const asked = await waitFor(() =>
+      b.messages().find((m) => m.direction === 'recv' && m.type === 'file' && m.status === 'pending')
+    )
+
+    const text = await a.core.chat.sendText(b.fp, 'meanwhile')
+    expect(text.status).toBe('done')
+    expect(b.messages().find((m) => m.direction === 'recv' && m.type === 'text')?.content).toBe('meanwhile')
+    expect(b.store.get(asked.id)?.status).toBe('pending')
+
+    b.core.chat.respond(asked.transferId!, true)
+    const [file] = await sendingFile
+    expect(file.status).toBe('done')
+    expect(readFileSync(join(b.recvDir, 'video.bin')).equals(bytes)).toBe(true)
+  }, 30_000)
+
+  // transfer-chat::REQ-016/AC-05: toward a receiver whose device info lacks textsAlongsideFiles (an older
+  // Transfer, a LocalSend app), a text waits while this device's file request awaits the answer, and goes
+  // out once the receiver accepts, while the file is still being uploaded. The receiver here is a bare
+  // receiving server that registers with A; it records, in order, its answer, the text and the upload.
+  test('toward a receiver without the marker, a text waits for the answer to this device\'s file request, not for the upload', async () => {
+    const a = await mkCore('A8', 56332, false)
+    await a.core.start()
+    const old = await makeIdentity('Old')
+    const recvDir = mkdtempSync(join(tmpdir(), 'core-old-'))
+    dirs.push(recvDir)
+    const events: string[] = []
+    let asked = false
+    let textArrived: () => void = () => {}
+    const textArrival = new Promise<void>((r) => (textArrived = r))
+    const within = (ms: number, p: Promise<void>): Promise<void> =>
+      Promise.race([p, new Promise<void>((r) => setTimeout(r, ms))])
+    let oldInfo: DeviceInfo | undefined
+    const server = createHttpServer({
+      sessions: new SessionManager({ now: () => Date.now() }),
+      tls: { key: old.privateKey, cert: old.cert },
+      selfInfo: () => oldInfo!,
+      receiveDir: () => recvDir,
+      // Answers after a text arrives or after 1 s, whichever is first: a text sent during the ask shows
+      // up as 'text' before 'answer'
+      onPrepareAsk: async (_id, req) => {
+        asked = true
+        await within(1000, textArrival)
+        events.push('answer')
+        return Object.keys(req.files)
+      },
+      onTextMessage: () => {
+        events.push('text')
+        textArrived()
+      }
+    })
+    // Holds the upload until the text arrives (at most 3 s): a text held for the whole send shows up after 'upload'
+    server.addHook('onRequest', async (req) => {
+      if (!req.url.includes('/upload?')) return
+      await within(3000, textArrival)
+      events.push('upload')
+    })
+    const address = await server.listen({ host: '127.0.0.1', port: 0 })
+    try {
+      oldInfo = {
+        alias: 'Old',
+        version: '2.0',
+        deviceModel: 'macOS',
+        deviceType: 'desktop',
+        fingerprint: old.fingerprint,
+        port: Number(new URL(address).port),
+        protocol: 'https',
+        download: false
+      }
+      await registerTo({ address: '127.0.0.1', port: 56332, protocol: 'https', fingerprint: a.fp }, oldInfo)
+      const seen = await waitFor(() => a.devices().find((d) => d.info.fingerprint === old.fingerprint))
+      expect(seen.info.textsAlongsideFiles).not.toBe(true)
+
+      const path = join(a.recvDir, 'video.bin')
+      writeFileSync(path, randomBytes(4096))
+      const sendingFile = a.core.chat.sendFiles(old.fingerprint, [path])
+      await waitFor(() => (asked ? true : undefined))
+      const text = await a.core.chat.sendText(old.fingerprint, 'meanwhile')
+      const [file] = await sendingFile
+
+      expect(text.status).toBe('done')
+      expect(file.status).toBe('done')
+      expect(events).toEqual(['answer', 'text', 'upload'])
+    } finally {
+      await server.close()
+    }
   }, 30_000)
 
   test('离线对端:发送失败标 failed(offline)', async () => {

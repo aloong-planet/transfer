@@ -14,7 +14,7 @@ import { DeviceRegistry } from './discovery/device-registry'
 import { SessionManager } from './transfer/session'
 import { createHttpServer } from './transfer/http-server'
 import { sendFiles, sendText, registerTo, type SendTarget } from './transfer/http-client'
-import { ChatService } from './chat-service'
+import { ChatService, type ResolvedPeer } from './chat-service'
 import { isDirWritable } from './receive-dir'
 import type { MessageStore } from './db/messages'
 import type { SettingsStore } from './settings'
@@ -88,8 +88,8 @@ export class AppCore {
       store: opts.store,
       settings: opts.settings,
       sender: {
-        sendFiles: (target, files, onProgress) =>
-          sendFiles(target, this.selfInfo(), files, onProgress),
+        sendFiles: (target, files, onProgress, onAccepted) =>
+          sendFiles(target, this.selfInfo(), files, onProgress, onAccepted),
         sendText: (target, text) => sendText(target, this.selfInfo(), text)
       },
       writeTextFile: opts.writeTextFile,
@@ -143,7 +143,7 @@ export class AppCore {
   }
 
   /** fingerprint → 连接目标 + alias(离线返回 null) */
-  private resolvePeer(fingerprint: string): { target: SendTarget; alias: string } | null {
+  private resolvePeer(fingerprint: string): ResolvedPeer | null {
     const dev = this.registry.list().find((d) => d.info.fingerprint === fingerprint)
     // 契约:只解析"可达的在线对端"。offline 设备虽仍灰置底保留在表内(§12.2 两段过期),
     // 但直连必失败,当作离线返回 null → 调用方报"对方已离线"而非误导的连接超时。
@@ -156,7 +156,9 @@ export class AppCore {
         protocol: dev.protocol,
         fingerprint: dev.info.fingerprint
       },
-      alias: dev.info.alias
+      alias: dev.info.alias,
+      // Only `true` states it (transfer-chat::REQ-016/AC-05); the registry keeps the last device info heard
+      textsAlongsideFiles: dev.info.textsAlongsideFiles === true
     }
   }
 

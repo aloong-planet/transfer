@@ -102,7 +102,7 @@ describe('ChatService', () => {
       writeTextFile: (text) => writeText(text),
       resolvePeer: (fp) =>
         onlinePeers.has(fp)
-          ? { target: { address: '1.1.1.1', port: 1, protocol: 'https', fingerprint: 'fp' } as SendTarget, alias: `Dev-${fp}` }
+          ? { target: { address: '1.1.1.1', port: 1, protocol: 'https', fingerprint: 'fp' } as SendTarget, alias: `Dev-${fp}`, textsAlongsideFiles: true }
           : null,
       isReceiveDirWritable: () => dirWritable,
       // 假 fs:路径含 folder 即视为目录(真实实现用 statSync().isDirectory())
@@ -255,27 +255,19 @@ describe('ChatService', () => {
     expect(m.status).toBe('done')
   })
 
-  // A text over 32 KiB is written to a .txt file and sent as that file. The write happens
-  // inside the peer's send queue: otherwise a short text sent right after the long one
-  // would reach the peer first, while the long one is still being written.
-  test('sendText over 32 KiB goes out as a file, ahead of a text sent to the same peer afterwards', async () => {
+  // A text over 32 KiB is written to a .txt file and sent as that file (section E). Its place in
+  // the attachment lane is in the 'ChatService lanes' suite (transfer-chat::REQ-016/AC-01).
+  test('sendText over 32 KiB goes out as one sent file message holding the text', async () => {
     const long = 'a'.repeat(32769)
     const written: string[] = []
-    let finishWrite: (() => void) | undefined
     writeText = async (text) => {
       written.push(text)
-      await new Promise<void>((r) => (finishWrite = r))
       return '/data/text_1.txt'
     }
-    const first = chat.sendText('P', long)
-    const second = chat.sendText('P', 'short')
-    // Give the second text every chance to overtake the still-pending write.
-    await new Promise((r) => setImmediate(r))
-    finishWrite?.()
-    const [fileMsg, textMsg] = await Promise.all([first, second])
+    const fileMsg = await chat.sendText('P', long)
 
     expect(written).toEqual([long])
-    expect(sendLog).toEqual(['files:/data/text_1.txt', 'text:short'])
+    expect(sendLog).toEqual(['files:/data/text_1.txt'])
     expect(fileMsg).toMatchObject({
       type: 'file',
       direction: 'sent',
@@ -284,7 +276,6 @@ describe('ChatService', () => {
       content: null,
       status: 'done'
     })
-    expect(textMsg.status).toBe('done')
   })
 
   // The long text cannot be written: the peer is never contacted, and the failure is a
@@ -470,6 +461,7 @@ describe('ChatService', () => {
   })
 
   // ── 发送串行化 ──
+  // transfer-chat::REQ-016/AC-01: two texts to one device keep their order
   test('同 peer 发送串行化(顺序保证)', async () => {
     const order: string[] = []
     let resolve1: () => void
@@ -486,7 +478,7 @@ describe('ChatService', () => {
         sendFiles: async () => sendFilesResult
       },
       writeTextFile: writeTextFileUnused,
-      resolvePeer: () => ({ target: {} as SendTarget, alias: 'P' }),
+      resolvePeer: () => ({ target: {} as SendTarget, alias: 'P', textsAlongsideFiles: true }),
       isReceiveDirWritable: () => true,
       isDirectory: () => false,
       onMessageUpserted: () => {},
@@ -544,7 +536,7 @@ describe('ChatService 进度', () => {
         sendText: async () => ({ kind: 'done' })
       },
       writeTextFile: writeTextFileUnused,
-      resolvePeer: () => ({ target: { address: '1.1.1.1', port: 1, protocol: 'https', fingerprint: 'fp' } as SendTarget, alias: 'P' }),
+      resolvePeer: () => ({ target: { address: '1.1.1.1', port: 1, protocol: 'https', fingerprint: 'fp' } as SendTarget, alias: 'P', textsAlongsideFiles: true }),
       isReceiveDirWritable: () => true,
       isDirectory: () => false,
       fileSize: () => 1000,
@@ -630,5 +622,210 @@ describe('ChatService 进度', () => {
     clock = 0 // 同一时刻,故意撞旧节流窗口
     chat.handleReceiveProgress('fX', 100, 1000)
     expect(progress.map((p) => p.sent)).toEqual([100]) // 首帧推出,无残留污染
+  })
+})
+
+// ── Two lanes per device (transfer-chat::REQ-016) ────────────────
+// The fake sender holds each attachment send at two gates: before the receiver's answer and before
+// the end of the transfer, so a test decides when the answer comes and when the send is over.
+describe('ChatService lanes', () => {
+  interface Held {
+    paths: string[]
+    answer: () => void
+    finish: (r: SendResult) => void
+  }
+  let store: MessageStore
+  let settings: SettingsStore
+  let dirs: string[]
+  let log: string[]
+  let held: Held[]
+  let textResults: SendTextResult[]
+  /** Answers the fake gives to texts before textResults, each when the test settles it */
+  let pendingAnswers: Promise<SendTextResult>[]
+  let marker: boolean
+  let writeText: (text: string) => Promise<string>
+  let chat: ChatService
+
+  const tick = (): Promise<void> => new Promise((r) => setImmediate(r))
+  const ok: SendResult = { kind: 'done', sessionId: 's', sent: [] }
+
+  beforeEach(() => {
+    store = new MessageStore(':memory:')
+    const sdir = mkdtempSync(join(tmpdir(), 'csl-'))
+    dirs = [sdir]
+    settings = new SettingsStore(sdir)
+    log = []
+    held = []
+    textResults = []
+    pendingAnswers = []
+    marker = true
+    writeText = writeTextFileUnused
+    chat = new ChatService({
+      store,
+      settings,
+      sender: {
+        sendFiles: (_t, files, _onProgress, onAccepted) => {
+          const paths = files.map((f) => f.path)
+          log.push(`files:${paths.join(',')}`)
+          return new Promise<SendResult>((resolve) => {
+            held.push({
+              paths,
+              answer: () => onAccepted?.(),
+              finish: (r) => {
+                log.push(`files-over:${paths.join(',')}`)
+                resolve(r)
+              }
+            })
+          })
+        },
+        sendText: async (_t, text) => {
+          log.push(`text:${text}`)
+          const pending = pendingAnswers.shift()
+          if (pending) return pending
+          return textResults.shift() ?? { kind: 'done' }
+        }
+      },
+      writeTextFile: (text) => writeText(text),
+      resolvePeer: (fp) => ({
+        target: { address: '1.1.1.1', port: 1, protocol: 'https', fingerprint: fp } as SendTarget,
+        alias: `Dev-${fp}`,
+        textsAlongsideFiles: marker
+      }),
+      isReceiveDirWritable: () => true,
+      isDirectory: () => false,
+      onMessageUpserted: () => {},
+      setTimer: () => ({ clear: () => {} })
+    })
+  })
+
+  afterEach(() => {
+    store.close()
+    for (const d of dirs) rmSync(d, { recursive: true, force: true })
+  })
+
+  // transfer-chat::REQ-016/AC-01
+  test('attachments to one device go out one after another, in the order they were made', async () => {
+    const first = chat.sendFiles('P', ['/a.bin'])
+    const second = chat.sendFiles('P', ['/b.bin'])
+    await tick()
+    expect(log).toEqual(['files:/a.bin'])
+
+    held[0].finish(ok)
+    await first
+    await tick()
+    expect(log).toEqual(['files:/a.bin', 'files-over:/a.bin', 'files:/b.bin'])
+    held[1].finish(ok)
+    await second
+  })
+
+  // transfer-chat::REQ-016/AC-01, section E: a text over 32 KiB goes in the attachment lane, behind the
+  // attachment in progress; a short text sent after it does not wait for it.
+  test('a text over 32 KiB waits behind the attachment in progress, and a short text after it does not', async () => {
+    writeText = async () => '/data/text_1.txt'
+    const file = chat.sendFiles('P', ['/v.mp4'])
+    const long = chat.sendText('P', 'a'.repeat(32 * 1024 + 1))
+    const short = await chat.sendText('P', 'short')
+    await tick()
+
+    expect(short.status).toBe('done')
+    expect(log).toEqual(['files:/v.mp4', 'text:short'])
+    held[0].finish(ok)
+    await file
+    await tick()
+    expect(log).toEqual(['files:/v.mp4', 'text:short', 'files-over:/v.mp4', 'files:/data/text_1.txt'])
+    held[1].finish(ok)
+    expect(await long).toMatchObject({ type: 'file', fileName: 'text_1.txt', status: 'done' })
+  })
+
+  // transfer-chat::REQ-016/AC-01, section E: the long text takes its attachment-lane slot when it is sent,
+  // so an attachment sent right after it goes out after it.
+  test('a text over 32 KiB goes out before an attachment sent after it', async () => {
+    writeText = async () => '/data/text_1.txt'
+    const long = chat.sendText('P', 'a'.repeat(32 * 1024 + 1))
+    const file = chat.sendFiles('P', ['/v.mp4'])
+    await tick()
+    await tick()
+    expect(log).toEqual(['files:/data/text_1.txt'])
+
+    held[0].finish(ok)
+    await long
+    await tick()
+    expect(log).toEqual(['files:/data/text_1.txt', 'files-over:/data/text_1.txt', 'files:/v.mp4'])
+    held[1].finish(ok)
+    await file
+  })
+
+  // transfer-chat::REQ-016/AC-04: the receiver refused the text as busy while it takes this device's
+  // file; the text is sent again by itself once that send is over, whatever its outcome.
+  test.each([
+    { outcome: 'delivered', result: ok },
+    { outcome: 'declined', result: { kind: 'rejected' } as SendResult },
+    { outcome: 'failed', result: { kind: 'error', message: 'upload timeout' } as SendResult }
+  ])('a text refused as busy during this device\'s attachment send is sent again once that send is $outcome', async ({ result }) => {
+    textResults = [{ kind: 'busy' }]
+    const file = chat.sendFiles('P', ['/v.mp4'])
+    await tick()
+    held[0].answer()
+    const text = chat.sendText('P', 'hi')
+    await tick()
+    expect(log).toEqual(['files:/v.mp4', 'text:hi'])
+
+    held[0].finish(result)
+    const sent = await text
+    await file
+    expect(log).toEqual(['files:/v.mp4', 'text:hi', 'files-over:/v.mp4', 'text:hi'])
+    expect(sent.status).toBe('done')
+  })
+
+  // transfer-chat::REQ-016/AC-04: the attachment send was in progress when the text went out, and is over
+  // by the time the busy answer arrives
+  test('a text refused as busy is sent again when the attachment send in progress at its sending ended before the answer', async () => {
+    const file = chat.sendFiles('P', ['/v.mp4'])
+    await tick()
+    held[0].answer()
+    let answerText: (r: SendTextResult) => void = () => {}
+    pendingAnswers = [new Promise<SendTextResult>((r) => (answerText = r))]
+    const text = chat.sendText('P', 'hi')
+    await tick()
+    held[0].finish(ok)
+    await file
+    answerText({ kind: 'busy' })
+    expect((await text).status).toBe('done')
+    expect(log).toEqual(['files:/v.mp4', 'text:hi', 'files-over:/v.mp4', 'text:hi'])
+  })
+
+  // transfer-chat::REQ-016/AC-04, section D: with no attachment send of this device to that receiver, busy fails the text
+  test.each([
+    { name: 'no attachment send at all', fileTo: null },
+    { name: 'an attachment send to another device only', fileTo: 'Q' }
+  ])('a text refused as busy with $name fails as busy', async ({ fileTo }) => {
+    textResults = [{ kind: 'busy' }]
+    if (fileTo) void chat.sendFiles(fileTo, ['/v.mp4'])
+    await tick()
+    const text = await chat.sendText('P', 'hi')
+
+    expect(text).toMatchObject({ status: 'failed', errorReason: 'busy' })
+    expect(log.filter((l) => l === 'text:hi')).toHaveLength(1)
+  })
+
+  // transfer-chat::REQ-016/AC-05: toward a receiver whose device info does not state it takes texts
+  // alongside files, a text waits while this device's file request awaits the answer; one that states
+  // it gets the text at once.
+  test.each([
+    { name: 'does not state', marker: false, before: ['files:/v.mp4'] },
+    { name: 'states', marker: true, before: ['files:/v.mp4', 'text:hi'] }
+  ])('toward a receiver that $name textsAlongsideFiles, a text sent while the file request awaits the answer', async (c) => {
+    marker = c.marker
+    const file = chat.sendFiles('P', ['/v.mp4'])
+    await tick()
+    const text = chat.sendText('P', 'hi')
+    await tick()
+    expect(log).toEqual(c.before)
+
+    held[0].answer()
+    expect((await text).status).toBe('done')
+    expect(log).toEqual(['files:/v.mp4', 'text:hi'])
+    held[0].finish(ok)
+    await file
   })
 })
