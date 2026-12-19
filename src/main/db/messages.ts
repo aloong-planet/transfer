@@ -84,7 +84,6 @@ const RECORDS_DURATION: Record<MessageStatus, boolean> = {
   waiting: false // not over: the time keeps counting until it ends
 }
 
-/** A received file whose bytes are kept (transfer-chat::REQ-013/AC-01) */
 /** The upload a cancel names: what the sender's DELETE and the receiver's 410 refer to */
 export interface CancelledUpload {
   sessionId: string
@@ -113,6 +112,7 @@ function readCancelledUpload(text: string): CancelledUpload | null {
   }
 }
 
+/** A received file whose bytes are kept (transfer-chat::REQ-013/AC-01) */
 export interface KeptRow {
   id: string
   /** As stored: may be a value outside the union */

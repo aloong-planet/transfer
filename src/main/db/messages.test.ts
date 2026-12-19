@@ -1,4 +1,8 @@
 import { test, expect, describe, beforeEach } from 'vitest'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { createRequire } from 'node:module'
 import { MessageStore } from './messages'
 import type { Message } from '@shared/message'
 
@@ -182,5 +186,35 @@ describe('MessageStore', () => {
     test('before 游标取更早的', () => {
       expect(store.listReceivedFiles({ before: 200 }).map((m) => m.id)).toEqual(['r1'])
     })
+  })
+})
+
+// A kept cancel is read as it was stored; a value that is not such an object, as another version may
+// have written it, is read as none (transfer-chat data table, cancel_upload)
+describe('kept cancels', () => {
+  const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite') as typeof import('node:sqlite')
+  let dir: string
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'cancels-'))
+    return () => rmSync(dir, { recursive: true, force: true })
+  })
+
+  test.each([
+    ['{"sessionId":"S","fileId":"F","token":"T"}', [{ id: 'm1', upload: { sessionId: 'S', fileId: 'F', token: 'T' } }]],
+    ['not json', []],
+    ['null', []],
+    ['{"sessionId":"S","fileId":"F"}', []],
+    ['{"sessionId":1,"fileId":"F","token":"T"}', []]
+  ])('a stored %s is read as %j', (stored, expected) => {
+    const path = join(dir, 'messages.db')
+    const first = new MessageStore(path, () => 1000)
+    first.insert(baseMsg({ id: 'm1', type: 'file', direction: 'sent', content: null, status: 'failed' }))
+    first.close()
+    const raw = new DatabaseSync(path)
+    raw.prepare('UPDATE messages SET cancel_upload=? WHERE id=?').run(stored, 'm1')
+    raw.close()
+    const store = new MessageStore(path, () => 1000)
+    expect(store.listCancels().map(({ id, upload }) => ({ id, upload }))).toEqual(expected)
+    store.close()
   })
 })

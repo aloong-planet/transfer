@@ -35,7 +35,7 @@ describe('a sent file that waits (transfer-chat::REQ-012)', () => {
   let held: Array<HeldResult | Promise<HeldResult>>
   let uploads: Array<FileOutcome | Promise<FileOutcome>>
   /** what the receiver answers each DELETE upload */
-  let cancels: CancelResult[]
+  let cancels: Array<CancelResult | Promise<CancelResult>>
   let progress: ProgressPayload[]
   /** what the check of a file's original answers */
   let unreadable: string | null | Promise<string | null>
@@ -463,6 +463,46 @@ describe('a sent file that waits (transfer-chat::REQ-012)', () => {
       expect(store.get(msg.id)).toMatchObject({ status: 'failed', errorReason: 'cancelled' })
     }
   )
+
+  test('a cancelled file sent again while its device is offline still has its receiver told after a restart (AC-06)', async () => {
+    sends = [stopped('x')]
+    const [msg] = await chat.sendFiles('P', ['/a.bin'])
+    online = false
+    await chat.cancelFile(msg.id)
+    clock += 1000
+    expect(await chat.resend(msg.id)).toMatchObject({ status: 'failed', errorReason: 'offline' })
+    const restart = (): void => {
+      chat.shutdown()
+      timers = []
+      chat = mkChat()
+      chat.onStartup()
+    }
+    restart()
+    online = true
+    cancels = [{ kind: 'status', status: 204 }]
+    await round()
+    expect(log.filter((l) => l.startsWith('delete:'))).toEqual([`delete:S1:${msg.id}:T1`])
+    // told: not again after the next start
+    restart()
+    await round()
+    expect(log.filter((l) => l.startsWith('delete:'))).toEqual([`delete:S1:${msg.id}:T1`])
+  })
+
+  test('the answer to telling a cancel that comes after the app quit writes nothing: the cancel is still kept', async () => {
+    sends = [stopped('x')]
+    const [msg] = await chat.sendFiles('P', ['/a.bin'])
+    online = false
+    await chat.cancelFile(msg.id)
+    online = true
+    let answer: (r: CancelResult) => void = () => {}
+    cancels = [new Promise<CancelResult>((r) => (answer = r))]
+    await round()
+    expect(log.filter((l) => l.startsWith('delete:'))).toEqual([`delete:S1:${msg.id}:T1`])
+    chat.shutdown()
+    answer({ kind: 'status', status: 204 })
+    for (let i = 0; i < 5; i++) await tick()
+    expect(store.listCancels().map((c) => c.id)).toEqual([msg.id])
+  })
 
   // ── Resending a failed message (transfer-chat::REQ-014) ──
   test('a failed text sent again is removed, and goes again as a new message after the texts already queued for that device (AC-02)', async () => {

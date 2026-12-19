@@ -642,16 +642,27 @@ export class ChatService {
     if (m.type !== 'file' || m.filePath === null) return null
     const path = m.filePath
     const resumeKey = this.d.store.resumeKeyOf(msgId) ?? randomUUID()
+    // a cancel its receiver is yet to be told goes with the file to its new message, and is kept there (AC-06)
+    const untold = this.untold.get(msgId)
     this.remove(msgId)
-    const [sent] = await this.enqueue(this.attachmentLanes, m.peerFp, () => this.sendFilesNow(m.peerFp, [path], [resumeKey]))
+    const [sent] = await this.enqueue(this.attachmentLanes, m.peerFp, () => this.sendFilesNow(m.peerFp, [path], [resumeKey], untold))
     return sent
+  }
+
+  /** Moves a cancel yet to be told to the message that now carries its file, with the stop its 24 hours count from */
+  private carryCancel(w: WaitingFile, msgId: string): void {
+    this.untold.delete(w.msgId)
+    this.untold.set(msgId, { ...w, msgId })
+    this.d.store.setCancel(msgId, { sessionId: w.sessionId, fileId: w.fileId, token: w.token })
+    this.d.store.setStoppedAt(msgId, w.stoppedAt)
   }
 
   /**
    * The body of sendFiles. **Does not enqueue**: call it only inside the peer's attachment lane slot (sendFiles, sendLongText, resend).
    * `resumeKeys`: a resend's, one per path; a new send makes one for each file (transfer-chat::REQ-014/AC-06).
+   * `untold`: a resend's cancel yet to be told, carried to the new message of its one file.
    */
-  private async sendFilesNow(peerFp: string, filePaths: string[], resumeKeys?: string[]): Promise<Message[]> {
+  private async sendFilesNow(peerFp: string, filePaths: string[], resumeKeys?: string[], untold?: WaitingFile): Promise<Message[]> {
     const peer = this.d.resolvePeer(peerFp)
     const keys = filePaths.map((_p, i) => resumeKeys?.[i] ?? randomUUID())
     const msgs = filePaths.map((path, i) => {
@@ -671,6 +682,7 @@ export class ChatService {
         transferId: null
       }, { resumeKey: keys[i] })
     })
+    if (untold) this.carryCancel(untold, msgs[0].id)
     msgs.forEach((m) => this.upsert(m))
     if (!peer) {
       return msgs.map((m) => this.fail(m.id, 'offline'))
@@ -898,6 +910,8 @@ export class ChatService {
   /** Tells the receiver of a cancelled file; it has it once it answers 204, or 404 when it no longer knows the file */
   private async tellCancel(target: SendTarget, w: WaitingFile): Promise<void> {
     const r = await this.d.sender.cancelUpload(target, w.sessionId, w.fileId, w.token)
+    // meanwhile the app may have quit: the cancel stays kept for the next start
+    if (this.stopped) return
     if (r.kind === 'status' && TOLD[r.status] === true) {
       this.untold.delete(w.msgId)
       this.d.store.setCancel(w.msgId, null)
