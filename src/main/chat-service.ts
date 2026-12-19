@@ -17,7 +17,9 @@ export interface ChatSender {
   sendFiles: (
     target: SendTarget,
     files: { id: string; path: string }[],
-    onProgress?: (fileId: string, sent: number, total: number) => void
+    onProgress?: (fileId: string, sent: number, total: number) => void,
+    /** Called once the receiver has accepted the request (transfer-chat::REQ-016/AC-05) */
+    onAccepted?: () => void
   ) => Promise<SendResult>
   sendText: (target: SendTarget, text: string) => Promise<SendTextResult>
 }
@@ -27,7 +29,7 @@ export interface ChatServiceDeps {
   settings: SettingsStore
   sender: ChatSender
   /** 解析对端(fingerprint → 连接目标 + alias);离线返回 null */
-  resolvePeer: (fingerprint: string) => { target: SendTarget; alias: string } | null
+  resolvePeer: (fingerprint: string) => ResolvedPeer | null
   /** 接收目录是否可写(自动接收前预检,①-A) */
   isReceiveDirWritable: () => boolean
   /** 取本地文件字节数(发送消息入库时填 fileSize);不存在返回 null */
@@ -55,6 +57,22 @@ export interface ChatServiceDeps {
   acceptTimeoutMs?: number
   /** 定时器工厂(测试可注入 fake) */
   setTimer?: (fn: () => void, ms: number) => { clear: () => void }
+}
+
+export interface ResolvedPeer {
+  target: SendTarget
+  alias: string
+  /** The peer's last device info stated `textsAlongsideFiles: true` (transfer-chat::REQ-016/AC-05) */
+  textsAlongsideFiles: boolean
+}
+
+/**
+ * This device's attachment send to one peer while it is in progress (transfer-chat::REQ-016).
+ * `answered` settles once the receiver accepted or the send is over, `over` once the send is over.
+ */
+interface AttachmentInProgress {
+  answered: Promise<void>
+  over: Promise<void>
 }
 
 interface PendingResolver {
@@ -149,8 +167,14 @@ export class ChatService {
    * 避免同名/并发文件靠 fileName 匹配导致 filePath 张冠李戴。落盘 done/failed 后删。
    */
   private readonly recvFileMsg = new Map<string, string>()
-  /** 发送方本地串行化:peerFp → 上一个发送的 Promise(DESIGN §11.2.3) */
-  private readonly sendQueues = new Map<string, Promise<unknown>>()
+  /**
+   * The two send lanes per peer (transfer-chat::REQ-016/AC-01): peerFp → the tail of that lane.
+   * Within a lane sends go out one after another; the two lanes do not wait for each other.
+   */
+  private readonly textLanes = new Map<string, Promise<unknown>>()
+  private readonly attachmentLanes = new Map<string, Promise<unknown>>()
+  /** peerFp → this device's attachment send to it, while one is in progress (at most one: its lane is serial) */
+  private readonly attachments = new Map<string, AttachmentInProgress>()
 
   constructor(deps: ChatServiceDeps) {
     this.d = deps
@@ -362,19 +386,32 @@ export class ChatService {
   // ── 发送方 ──
 
   /**
-   * Sends a text (queued locally, one send at a time per peer). A text over the send
-   * limit goes out as a .txt file instead: writing the file and sending it both happen
-   * in the same queue slot, so a text sent to the same peer afterwards cannot overtake it.
+   * Sends a text in the peer's text lane (transfer-chat::REQ-016/AC-01). A text over the send
+   * limit is an attachment instead: it is written to a .txt file and sent in the attachment lane,
+   * the write in that lane's slot too.
    */
   async sendText(peerFp: string, text: string): Promise<Message> {
-    return this.enqueue(peerFp, async () => {
-      if (isTextTooLarge(text)) return this.sendLongText(peerFp, text)
+    if (isTextTooLarge(text)) {
+      return this.enqueue(this.attachmentLanes, peerFp, () => this.sendLongText(peerFp, text))
+    }
+    return this.enqueue(this.textLanes, peerFp, async () => {
       const peer = this.d.resolvePeer(peerFp)
       const msg = this.insertSentText(peerFp, peer?.alias, text)
       // resolvePeer 契约:离线/已从发现表移除返回 null → 报"对方已离线",而非误导性的连接超时
       if (!peer) return this.fail(msg.id, 'offline')
-      const res = await this.d.sender.sendText(peer.target, text)
-      return this.applySendResult(msg.id, res)
+      // transfer-chat::REQ-016/AC-05: a receiver that does not state it takes texts alongside files
+      // would take this text for a retry of the file request it is asking about; wait for its answer.
+      if (!peer.textsAlongsideFiles) await this.attachments.get(peerFp)?.answered
+      // transfer-chat::REQ-016/AC-04: busy while this device's attachment send to the peer is in
+      // progress (when the text went out, or now) → send again once that send is over. With none in
+      // progress, busy fails the text.
+      for (;;) {
+        const during = this.attachments.get(peerFp)
+        const res = await this.d.sender.sendText(peer.target, text)
+        const attachment = during ?? this.attachments.get(peerFp)
+        if (res.kind !== 'busy' || !attachment) return this.applySendResult(msg.id, res)
+        await attachment.over
+      }
     })
   }
 
@@ -401,7 +438,7 @@ export class ChatService {
   /**
    * A text over the send limit: written to a .txt file, then sent as that file (the
    * conversation shows one sent file message).
-   * Must run inside the peer's queue slot (sendText guarantees it). It cannot call
+   * Must run inside the peer's attachment lane slot (sendText guarantees it). It cannot call
    * sendFiles, which enqueues again behind the current slot while the current slot waits
    * for it (a deadlock), so it calls sendFilesNow.
    */
@@ -429,12 +466,12 @@ export class ChatService {
     return msg
   }
 
-  /** 发送文件(本地串行化排队) */
+  /** Sends files in the peer's attachment lane (transfer-chat::REQ-016/AC-01) */
   async sendFiles(peerFp: string, filePaths: string[]): Promise<Message[]> {
-    return this.enqueue(peerFp, () => this.sendFilesNow(peerFp, filePaths))
+    return this.enqueue(this.attachmentLanes, peerFp, () => this.sendFilesNow(peerFp, filePaths))
   }
 
-  /** The body of sendFiles. **Does not enqueue**: call it only inside the peer's queue slot (sendFiles, sendLongText). */
+  /** The body of sendFiles. **Does not enqueue**: call it only inside the peer's attachment lane slot (sendFiles, sendLongText). */
   private async sendFilesNow(peerFp: string, filePaths: string[]): Promise<Message[]> {
     const peer = this.d.resolvePeer(peerFp)
     const msgs = filePaths.map((path) => {
@@ -472,10 +509,28 @@ export class ChatService {
     if (sendable.length === 0) return msgs.map((m) => done.get(m.id)!)
 
     const files = sendable.map(({ msg, path }) => ({ id: msg.id, path }))
-    // 发送进度:fileId === 发送方 msgId,直接推 UI(§12.3)
-    const res = await this.d.sender.sendFiles(peer.target, files, (fileId, sent, total) =>
-      this.emitProgress(fileId, sent, total, 'send')
-    )
+    // While the request is out, texts to this peer look at it (transfer-chat::REQ-016/AC-04, AC-05)
+    let markAnswered = (): void => {}
+    let markOver = (): void => {}
+    const inProgress: AttachmentInProgress = {
+      answered: new Promise<void>((r) => (markAnswered = r)),
+      over: new Promise<void>((r) => (markOver = r))
+    }
+    this.attachments.set(peerFp, inProgress)
+    let res: SendResult
+    try {
+      // 发送进度:fileId === 发送方 msgId,直接推 UI(§12.3)
+      res = await this.d.sender.sendFiles(
+        peer.target,
+        files,
+        (fileId, sent, total) => this.emitProgress(fileId, sent, total, 'send'),
+        markAnswered
+      )
+    } finally {
+      if (this.attachments.get(peerFp) === inProgress) this.attachments.delete(peerFp)
+      markAnswered()
+      markOver()
+    }
     const status =
       res.kind === 'done'
         ? 'done'
@@ -495,15 +550,15 @@ export class ChatService {
     return msgs.map((m) => done.get(m.id)!)
   }
 
-  /** 同一 peer 的发送串行化(DESIGN §11.2.3) */
-  private enqueue<T>(peerFp: string, fn: () => Promise<T>): Promise<T> {
-    const prev = this.sendQueues.get(peerFp) ?? Promise.resolve()
+  /** Queues a send at the end of one lane of the peer: sends in a lane go out one after another */
+  private enqueue<T>(lane: Map<string, Promise<unknown>>, peerFp: string, fn: () => Promise<T>): Promise<T> {
+    const prev = lane.get(peerFp) ?? Promise.resolve()
     const next = prev.then(fn, fn)
     const tail = next.catch(() => {})
-    this.sendQueues.set(peerFp, tail)
+    lane.set(peerFp, tail)
     // ④-A:链尾 settle 后若仍是当前尾(无后续入队)则删 key,防 Map 随 peer 增长而泄漏
     tail.then(() => {
-      if (this.sendQueues.get(peerFp) === tail) this.sendQueues.delete(peerFp)
+      if (lane.get(peerFp) === tail) lane.delete(peerFp)
     })
     return next
   }

@@ -78,7 +78,9 @@ export function createHttpServer(deps: HttpServerDeps): FastifyInstance {
       deviceModel: self.deviceModel,
       deviceType: self.deviceType,
       fingerprint: self.fingerprint,
-      download: self.download
+      download: self.download,
+      // discovery::REQ-001/AC-02: the answer carries the marker too
+      textsAlongsideFiles: self.textsAlongsideFiles
     }
   })
 
@@ -96,6 +98,16 @@ export function createHttpServer(deps: HttpServerDeps): FastifyInstance {
       return reply.code(400).send({ message: 'Invalid body' })
     }
 
+    // ── 文本消息(DESIGN §11.2):正文在 preview,直接入流,不询问用户,回 204 ──
+    // Checked before the single session (transfer-chat::REQ-016/AC-03): a text never touches it, so it
+    // is taken while a request is asked about or files are received, and a pending request from the
+    // text's own device is not replaced by it.
+    if (isTextMessage(body.files)) {
+      const text = extractText(body.files)
+      if (text !== null) deps.onTextMessage?.(text, body.info)
+      return reply.code(204).send()
+    }
+
     const decision = deps.sessions.onPrepareUpload({
       remoteIp: req.ip,
       fingerprint: body.info.fingerprint,
@@ -104,15 +116,6 @@ export function createHttpServer(deps: HttpServerDeps): FastifyInstance {
 
     if (decision.kind === 'busy') {
       return reply.code(409).send({ message: 'Blocked by another session' })
-    }
-
-    // ── 文本消息(DESIGN §11.2):正文在 preview,直接入流,不询问用户,回 204 ──
-    if (isTextMessage(body.files)) {
-      const text = extractText(body.files)
-      if (text !== null) deps.onTextMessage?.(text, body.info)
-      // respond 空集合 → accepted-empty(204),会话立即 clear
-      deps.sessions.respond(decision.transferId, true, [])
-      return reply.code(204).send()
     }
 
     // ── 自动接收(DESIGN §11.2):文件全部满足阈值 → 跳过询问,直接 accept 全部 ──

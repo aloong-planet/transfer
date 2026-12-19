@@ -58,6 +58,8 @@ export function buildDeviceInfo(
     fingerprint: identity.fingerprint,
     port,
     protocol: 'https',
-    download: false
+    download: false,
+    // transfer-chat::REQ-016/AC-05: this device takes texts alongside files
+    textsAlongsideFiles: true
   }
 }

@@ -269,7 +269,9 @@ export async function sendFiles(
   target: SendTarget,
   selfInfo: DeviceInfo,
   files: SendFile[],
-  onProgress?: (fileId: string, sent: number, total: number) => void
+  onProgress?: (fileId: string, sent: number, total: number) => void,
+  /** Called once the receiver has accepted and the files start going out (transfer-chat::REQ-016/AC-05). */
+  onAccepted?: () => void
 ): Promise<SendResult> {
   const agent = pinnedAgent(target)
   let prepareRes: HttpsResponse
@@ -293,6 +295,7 @@ export async function sendFiles(
   }
 
   const { sessionId, files: tokens } = JSON.parse(prepareRes.body) as PrepareUploadResponse
+  onAccepted?.()
 
   // 对每个被接受的文件并行 upload(协议允许并行,DESIGN §1.1)
   const byId = new Map(files.map((f) => [f.id, f]))

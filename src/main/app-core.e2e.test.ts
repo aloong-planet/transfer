@@ -293,6 +293,36 @@ describe('AppCore 端到端(聊天)', () => {
     expect(readFileSync(join(b.recvDir, sent.fileName!), 'utf8')).toBe(text)
   }, 30_000)
 
+  // transfer-chat::REQ-016/AC-01, AC-03, AC-05, discovery::REQ-001/AC-02: A hears B state
+  // textsAlongsideFiles, so a text A sends while its own file request awaits B's answer goes out at
+  // once; B takes it and its pending request stays, to be accepted afterwards.
+  test('a text sent while this device\'s file request awaits the answer reaches B at once, and the request stays', async () => {
+    const a = await mkCore('A7', 56330, false)
+    const b = await mkCore('B7', 56331, false)
+    await a.core.start()
+    await b.core.start()
+    const bSeen = await waitFor(() => a.devices().find((d) => d.info.fingerprint === b.fp))
+    expect(bSeen.info.textsAlongsideFiles).toBe(true)
+
+    const path = join(a.recvDir, 'video.bin')
+    const bytes = randomBytes(4096)
+    writeFileSync(path, bytes)
+    const sendingFile = a.core.chat.sendFiles(b.fp, [path])
+    const asked = await waitFor(() =>
+      b.messages().find((m) => m.direction === 'recv' && m.type === 'file' && m.status === 'pending')
+    )
+
+    const text = await a.core.chat.sendText(b.fp, 'meanwhile')
+    expect(text.status).toBe('done')
+    expect(b.messages().find((m) => m.direction === 'recv' && m.type === 'text')?.content).toBe('meanwhile')
+    expect(b.store.get(asked.id)?.status).toBe('pending')
+
+    b.core.chat.respond(asked.transferId!, true)
+    const [file] = await sendingFile
+    expect(file.status).toBe('done')
+    expect(readFileSync(join(b.recvDir, 'video.bin')).equals(bytes)).toBe(true)
+  }, 30_000)
+
   test('离线对端:发送失败标 failed(offline)', async () => {
     const a = await mkCore('A3', 56321, false)
     await a.core.start()

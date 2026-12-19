@@ -194,7 +194,9 @@ export class MulticastDiscovery {
       fingerprint: msg.fingerprint,
       port: msg.port,
       protocol: msg.protocol,
-      download: msg.download
+      download: msg.download,
+      // transfer-chat::REQ-016/AC-05: only `true` states it
+      textsAlongsideFiles: msg.textsAlongsideFiles === true
     }
     this.opts.onDevice(info, address)
 

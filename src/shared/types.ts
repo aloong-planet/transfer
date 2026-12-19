@@ -16,6 +16,11 @@ export interface DeviceInfo {
   protocol?: 'http' | 'https'
   download?: boolean
   /**
+   * Transfer states it takes texts alongside files (transfer-chat::REQ-016/AC-05).
+   * Only `true` states it; a peer whose info lacks it, or carries anything else, does not.
+   */
+  textsAlongsideFiles?: boolean
+  /**
    * 以下两字段仅由 main 侧 applyAliases 在发给 renderer 前填充
    * (字段语义见 CONTEXT.md「alias / defaultAlias / hasCustomAlias」),
    * 不参与协议报文收发。原始 announce/register 的 info 里没有它们。

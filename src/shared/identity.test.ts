@@ -63,7 +63,9 @@ describe('buildDeviceInfo', () => {
       fingerprint: 'fp',
       port: 53317,
       protocol: 'https',
-      download: false
+      download: false,
+      // transfer-chat::REQ-016/AC-05, discovery::REQ-001/AC-02
+      textsAlongsideFiles: true
     })
   })
 })
