@@ -90,9 +90,11 @@ final class PeerClient: @unchecked Sendable {
         _ = try await prepare([id: meta], at: address, fingerprint, own)
     }
 
-    /// Sends the files and returns when every one is with the peer.
+    /// Sends the files and returns when every one is with the peer. `answered` is called once the peer has accepted
+    /// them, before the bytes go out.
     func sendFiles(
         _ files: [OutgoingFile], to address: PeerAddress, fingerprint: String, as own: DeviceInfo,
+        answered: @escaping @Sendable () -> Void = {},
         progress: @escaping @Sendable (_ fileId: String, _ fraction: Double) -> Void
     ) async throws {
         var metas: [String: FileMeta] = [:]
@@ -106,6 +108,7 @@ final class PeerClient: @unchecked Sendable {
             } catch { throw SendFailure.fileMissing }
         }
         guard let answer = try await prepare(metas, at: address, fingerprint, own) else { return }
+        answered()
         let session = session(for: fingerprint)
         try await withThrowingTaskGroup(of: Void.self) { group in
             for file in files {

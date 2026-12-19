@@ -66,6 +66,9 @@ struct Device: Identifiable, Codable, Equatable, Sendable {
     /// The number of the colour it is shown in, given once and kept
     var hue: Int?
     var isOnline = false
+    /// Its last device info stated `textsAlongsideFiles` (transfer-chat::REQ-016/AC-05); not saved, so after a restart
+    /// texts wait for an answer until the device is heard again
+    var takesTextsAlongsideFiles = false
 
     var id: String { fingerprint }
 
