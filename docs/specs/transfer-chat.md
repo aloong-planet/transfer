@@ -4,6 +4,7 @@
 > [ADR-0004](../adr/0004-https-self-signed-tofu.md)(TOFU pinning)、
 > [ADR-0020](../adr/0020-upload-idle-timeout-not-total.md)(超时改空闲语义)
 > [ADR-0028](../adr/0028-resume-transfers-by-receiver-offset.md) (resuming an interrupted transfer)
+> [ADR-0029](../adr/0029-texts-and-attachments-in-separate-lanes.md) (texts and attachments in two lanes)
 >
 > ⚠️ **这是一份存量逆向 spec**:模块先有实现、后补 spec(2026-08-21)。下面的边界穷举取自
 > 三个独立来源——现行实现、`docs/DESIGN.md` 早期的失败模式表、以及**测试用例名**(它们记录的是
@@ -140,7 +141,7 @@ Between two Transfer apps that both resume transfers (transfer-chat::REQ-015), o
 ### transfer-chat::REQ-014 Resending a failed message
 
 - transfer-chat::REQ-014/AC-01: On the desktop a sent message that failed, text or file, has the text button 重新发送 / Resend. A declined message has none.
-- transfer-chat::REQ-014/AC-02: Pressing it removes the failed message and sends its text, or its file only, again to the same device as a new message at the bottom of the conversation, after the sends to that device already queued (section D).
+- transfer-chat::REQ-014/AC-02: Pressing it removes the failed message and sends its text, or its file only, again to the same device as a new message at the bottom of the conversation, after the sends to that device already queued in its lane (transfer-chat::REQ-016/AC-01).
 - transfer-chat::REQ-014/AC-03: The resend is asked or accepted without asking as any send is (transfer-chat::REQ-008).
 - transfer-chat::REQ-014/AC-04: A resent file continues from the bytes the receiver still holds for it (transfer-chat::REQ-013) when its size and SHA-256 are what they were; otherwise it starts from zero. This holds for 重新发送 / Send again on the iPhone too ([ios-client::REQ-002/AC-05](ios-client.md)).
 - transfer-chat::REQ-014/AC-05: When the receiver still shows that file's earlier transfer as waiting, that message is removed once the resend takes over its bytes, and only the new message remains.
@@ -149,6 +150,15 @@ Between two Transfer apps that both resume transfers (transfer-chat::REQ-015), o
 ### transfer-chat::REQ-015 Resuming needs both ends to be Transfer (direct acceptance)
 
 transfer-chat::REQ-012, transfer-chat::REQ-013, transfer-chat::REQ-014/AC-04 and transfer-chat::REQ-014/AC-05 apply only when both ends answer the resume extension (ADR-0028). With a peer that does not, such as another LocalSend app, a file whose connection breaks fails once the idle timeout expires and its temporary file is deleted, and a resend starts from zero.
+
+### transfer-chat::REQ-016 Texts and attachments go in two lanes
+
+On the desktop and on the iPhone alike ([ios-client::REQ-002/AC-04](ios-client.md)):
+
+- transfer-chat::REQ-016/AC-01: Sends from this device to one device go in two lanes: the text lane for text messages, and the attachment lane for everything sent as files, images, screenshots and pasted images included, and a text sent as a file (section E). Within a lane the sends to that device go out one after another in the order they were made. The two lanes do not wait for each other, so a text sent after an attachment can reach the receiver before it.
+- transfer-chat::REQ-016/AC-02: A waiting file (transfer-chat::REQ-012) does not hold its device's attachment lane: the next attachment to that device goes out at once.
+- transfer-chat::REQ-016/AC-03: The receiver takes a text message whatever its single session is doing: while it asks the user about a request, and while it receives files, from the same device or another.
+- transfer-chat::REQ-016/AC-04: When a receiver refuses a text message as busy while an attachment send from this device to it is being asked about or transferred, the text is sent again by itself once that send is over: delivered, failed, declined, expired or waiting. With no such send in progress, busy fails the text (section D).
 
 ## 失败模式与边界穷举
 
@@ -159,14 +169,14 @@ transfer-chat::REQ-012, transfer-chat::REQ-013, transfer-chat::REQ-014/AC-04 and
 | 边界 | 期望行为 | 覆盖 |
 |---|---|---|
 | 首个协商请求到达 | 创建挂起会话,在聊天流里问用户,占用单会话锁 | 〔测〕 |
-| 会话占用期间,**别的设备**再来 | 返回 busy(409),不打断进行中的会话 | 〔测〕 |
-| 会话占用期间,**同一设备同一身份**重试 | 覆盖旧的挂起会话,不返回 409——否则发送方会被自己的重试卡到超时 | 〔测〕 |
+| 会话占用期间,**别的设备**再来发文件 | 返回 busy(409),不打断进行中的会话 | 〔测〕 |
+| 会话占用期间,**同一设备同一身份**重试 | 覆盖旧的挂起会话,不返回 409 | 〔测〕 |
 | 用户全部接受 | 为每个文件各发一个 token,进入传输态 | 〔测〕 |
 | 用户**部分**接受 | 只为被接受的文件发 token;待收集合 = 拿到 token 的那批,**不是**请求列表全集 | 〔测〕 |
 | 用户拒绝 | 403,立即清理会话 | 〔测〕 |
 | 用户始终不点 | 确认窗口到期自动拒绝并清理 | 〔测〕 |
 | 用户点了接受,但发送方**此前已超时断开** | 推进会话之前先预检连接是否已断;已断则回滚会话、不占用单会话锁。**不能靠"往断开的连接写会失败"来发现**——那是个 no-op,不抛错 | 〔测〕 |
-| 收到的是文本消息 | 不占用单会话锁:直接入流显示,回 204,不进入传输态 | 〔测〕 |
+| 收到的是文本消息 | 不占用单会话锁:直接入流显示,回 204,不进入传输态;会话占用期间同样如此(transfer-chat::REQ-016/AC-03) | 〔测〕 |
 | 对同一条请求重复回应 | 静默忽略,不二次改状态 | 〔测〕 |
 | 回应一个不存在的请求 | no-op | 〔测〕 |
 
@@ -204,7 +214,7 @@ transfer-chat::REQ-012, transfer-chat::REQ-013, transfer-chat::REQ-014/AC-04 and
 
 ### D. 发送侧的失败分类
 
-用户看到的必须是**具体原因**,不是笼统"失败"。分类的判定顺序有意为之:先看在线状态,再看传输层错误码,最后才回落到关键词猜测——**顺序反了会把离线误报成 VPN 问题**。
+用户看到的必须是**具体原因**,不是笼统"失败"。分类按此顺序判定:先看在线状态,再看传输层错误码,最后才回落到关键词猜测。
 
 | 来源 | 边界 | 覆盖 |
 |---|---|---|
@@ -213,9 +223,9 @@ transfer-chat::REQ-012, transfer-chat::REQ-013, transfer-chat::REQ-014/AC-04 and
 | 信任 fail-closed | **本机没有对端指纹时必须响亮失败**,不得静默放行 | 〔测〕 |
 | 协议兼容 | 对方无法解析请求 / 对方要求 PIN(本项目未实现 PIN,仅识别并提示)/ 请求过于频繁 | 〔测〕 |
 | 本地文件 | 选中后文件被删或移动 / 没有读取权限 | 〔测〕 |
-| 组批时机 | **"这个文件不能发"的判定必须在组批之前完成**——留到发送后再判会把同批正常文件一起判失败 | 〔测〕 |
+| 组批时机 | **"这个文件不能发"的判定必须在组批之前完成**,不得因一个文件不能发而把同批正常文件一起判失败 | 〔测〕 |
 | 目录 | 选中的是文件夹(含 macOS 应用程序包这类"看起来是单个文件"的目录)→ 该条明确提示不支持,同批普通文件照常发送 | 〔测〕 |
-| 同一对端连发多条 | 发送方本地排队,避免自己的第二条撞上自己造成 busy | 〔测〕 |
+| 同一对端连发多条 | transfer-chat::REQ-016/AC-01;文本撞上对方因本机的文件而 busy 时见 transfer-chat::REQ-016/AC-04 | 〔测〕 |
 
 ### E. 文本消息
 
@@ -223,7 +233,7 @@ transfer-chat::REQ-012, transfer-chat::REQ-013, transfer-chat::REQ-014/AC-04 and
 |---|---|---|
 | 一条纯文本 | 编码成特殊"文件"随协商请求送达,不走传输通道,对方回 204 | 〔测〕 |
 | 文本 + 文件混在一批 | 不按文本处理,走正常传输 | 〔测〕 |
-| A text over 32 KiB (32 × 1024 bytes in UTF-8; exactly 32 KiB is still a text message) | Not sent as a text message but as a file holding the whole text, named as in transfer-chat::REQ-007/AC-02 except that the prefix is 文本_ (Chinese interface) or text_ (English interface) and the ending is .txt. The sender's conversation shows one sent file message; the receiver gets an ordinary file message, asked or auto-accepted under transfer-chat::REQ-008. It keeps its place among the other sends to the same peer (section D), and its file stays in the app's own data folder. When it does not arrive: transfer-chat::REQ-006/AC-03 | 〔测〕 |
+| A text over 32 KiB (32 × 1024 bytes in UTF-8; exactly 32 KiB is still a text message) | Not sent as a text message but as a file holding the whole text, named as in transfer-chat::REQ-007/AC-02 except that the prefix is 文本_ (Chinese interface) or text_ (English interface) and the ending is .txt. The sender's conversation shows one sent file message; the receiver gets an ordinary file message, asked or auto-accepted under transfer-chat::REQ-008. It goes in the attachment lane (transfer-chat::REQ-016/AC-01), and its file stays in the app's own data folder. When it does not arrive: transfer-chat::REQ-006/AC-03 | 〔测〕 |
 | Writing that file fails (disk full, no permission) | Nothing is sent and the peer is not contacted: the sender's conversation shows a failed text message with the whole text, labelled 磁盘空间不足 / Not enough disk space when the disk is full and 失败 / Failed for any other cause | 〔测〕 |
 | 正文超长: a text message of more than 64 KiB (64 × 1024 bytes in UTF-8) reaches the receiver | Cut to its first 64 KiB, counted in bytes, not characters; exactly 64 KiB is not cut. A character the cut splits becomes one U+FFFD, so the stored text can be up to 2 bytes over 64 KiB | 〔测〕 |
 | 非 ASCII 正文 | 长度按字节算,不按字符数 | 〔测〕 |

@@ -1,6 +1,6 @@
 # iPhone app
 
-> Related: ADR-0002 (a device is identified by the fingerprint of its certificate) · ADR-0004 (HTTPS with pinned self-signed certificates) · ADR-0005 (no subnet scanning) · ADR-0020 (idle timeouts) · ADR-0026 (how the iPhone app finds devices) · ADR-0027 (background transfers and notifications) · ADR-0028 (resuming an interrupted transfer)
+> Related: ADR-0002 (a device is identified by the fingerprint of its certificate) · ADR-0004 (HTTPS with pinned self-signed certificates) · ADR-0005 (no subnet scanning) · ADR-0020 (idle timeouts) · ADR-0026 (how the iPhone app finds devices) · ADR-0027 (background transfers and notifications) · ADR-0028 (resuming an interrupted transfer) · ADR-0029 (texts and attachments in two lanes)
 
 ## Problem Statement
 An iPhone cannot exchange messages or files with a Windows computer directly; they go through another app's servers.
@@ -30,12 +30,12 @@ A Transfer app for the iPhone that talks to Transfer on Windows and macOS over t
 - ios-client::REQ-002/AC-07: Send is available when there is a text or a picked photo.
 - ios-client::REQ-002/AC-02: Photos and videos go out in the compatible formats iOS converts to (JPEG, H.264), not HEIC or HEVC.
 - ios-client::REQ-002/AC-03: A text longer than 32 KiB in UTF-8 is sent as a `.txt` file.
-- ios-client::REQ-002/AC-04: Sends to one device go out one after another, in the order they were made.
+- ios-client::REQ-002/AC-04: Sends to one device go in a text lane and an attachment lane, as [transfer-chat::REQ-016/AC-01](transfer-chat.md), [transfer-chat::REQ-016/AC-02](transfer-chat.md) and [transfer-chat::REQ-016/AC-04](transfer-chat.md) say.
 - ios-client::REQ-002/AC-05: A file shows its progress. 已送达 / Delivered stands under the last message that arrived and under no other; a message that failed or was declined has the reason under it, and offers 重新发送 / Send again.
 
 ### ios-client::REQ-003 Receiving
 
-- ios-client::REQ-003/AC-01: Texts are accepted always. Files are asked about, wherever the user is in the app, with the sender, the number of files, their size and the first three names. Without an answer in 5 minutes the request expires.
+- ios-client::REQ-003/AC-01: Texts are accepted always, also while files are asked about or received ([transfer-chat::REQ-016/AC-03](transfer-chat.md)). Files are asked about, wherever the user is in the app, with the sender, the number of files, their size and the first three names. Without an answer in 5 minutes the request expires.
 - ios-client::REQ-003/AC-02: With 自动接收文件 / Accept files automatically on (off by default), files are not asked about.
 - ios-client::REQ-003/AC-03: Received files are in the app's folder in the Files app. A taken name gets ` (1)`, ` (2)` and so on. A file whose SHA-256 differs from the sender's is not kept.
 - ios-client::REQ-003/AC-04: Tapping a received file, in its conversation or in the Files tab, opens its preview; a long press offers the system's share sheet.
