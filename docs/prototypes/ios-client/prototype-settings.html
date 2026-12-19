@@ -1,0 +1,75 @@
+<!doctype html>
+<!-- Review notes: prototype-settings.md -->
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<title>iPhone settings — a tab of its own</title>
+<script src="../manifest.js"></script>
+<script src="../app-identity.js"></script>
+<script src="../dimensions.js"></script>
+<script src="../demo-dimensions.js" data-follow="language mode"></script>
+<script src="../_shared/copy.js"></script>
+<script src="../_shared/phone-icons.js"></script>
+<link rel="stylesheet" href="../_shared/palette.css">
+<link rel="stylesheet" href="../_shared/phone.css">
+<style>
+  .me { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 10px 0 22px; text-align: center }
+  .me .face { width: 76px; height: 76px; border-radius: 22px; display: grid; place-items: center; background: var(--accent-soft); color: var(--accent); margin-bottom: 8px }
+  .me b { font-size: 21px }
+  .me span { font-size: 13.5px; color: var(--muted) }
+  .line { display: flex; align-items: center; gap: 13px; width: 100%; min-height: 54px; padding: 8px 16px }
+  .line + .line { border-top: 1px solid var(--line) }
+  .line .val { margin-left: auto; color: var(--muted) }
+  .line .ic { color: var(--accent); display: grid }
+  .note { padding: 8px 16px 20px; font-size: 12.5px; color: var(--muted) }
+  .chev { color: var(--offline); display: grid }
+  .phone .switch { position: relative; margin-left: auto; width: 52px; height: 31px; border-radius: 16px; background: var(--offline) }
+  .switch::after { content: ""; position: absolute; top: 2px; left: 2px; width: 27px; height: 27px; border-radius: 50%; background: #fff; transition: left 0.15s }
+  .phone .switch[aria-checked="true"] { background: var(--online) }
+  .switch[aria-checked="true"]::after { left: 23px }
+</style>
+</head>
+<body>
+<div class="page">
+  <h1>iPhone · settings</h1>
+  <div class="phone" id="phone" data-shared-block="phone">
+    <div class="statusBar">9:41</div>
+    <div class="topBar"><h2 id="title"></h2></div>
+    <div class="scroll" id="body"></div>
+    <div id="tabs"></div>
+  </div>
+</div>
+
+<script>
+  const SHARED = window.PROTOTYPE_COPY
+  const $ = (id) => document.getElementById(id)
+  const COPY = {
+    zh: { ...SHARED.zh, name: '本机名称', nameNote: '电脑上会显示这个名称。', auto: '自动接收文件', autoNote: '关闭时,每次收文件前都会先问你。文字消息始终自动接收。',
+          open: '在“文件”App 中查看', openNote: '只有打开 Transfer 时才能接收。已经开始的传输,切到其他 App 后会继续。' },
+    en: { ...SHARED.en, name: 'Device Name', nameNote: 'Computers show this name.', auto: 'Accept Files Automatically', autoNote: 'When this is off, you are asked before each transfer. Texts are always accepted.',
+          open: 'Show in the Files App', openNote: 'Transfer receives only while it is open. A transfer that has begun goes on when you switch to another app.' }
+  }
+  let lang = 'zh', auto = false
+  function render() {
+    const c = COPY[lang]
+    $('title').textContent = c.settings
+    $('body').innerHTML = `<div class="me"><div class="face">${PhoneIcon('phone', 38)}</div><b>iPhone 17</b><span>192.168.3.28</span></div>
+      <div class="group"><div class="line">${c.name}<span class="val">iPhone 17</span><span class="chev">${PhoneIcon('chevron', 16)}</span></div></div><div class="note">${c.nameNote}</div>
+      <div class="group"><div class="line">${c.auto}<button class="switch" role="switch" aria-checked="${auto}" aria-label="${c.auto}"></button></div></div><div class="note">${c.autoNote}</div>
+      <div class="group"><div class="line"><span class="ic">${PhoneIcon('folder', 21)}</span>${c.open}<span class="val chev">${PhoneIcon('chevron', 16)}</span></div></div><div class="note">${c.openNote}</div>`
+    $('tabs').innerHTML = PhoneTabs('settings', lang, 2)
+  }
+  $('body').addEventListener('click', (e) => { const b = e.target.closest('.switch'); if (b) { auto = !auto; b.setAttribute('aria-checked', auto) } })
+  DemoDimensions.on('language', (v) => { lang = v; document.documentElement.lang = v === 'zh' ? 'zh-Hans' : 'en'; render() })
+</script>
+<script>
+  // Cross-prototype navigation: inside the gallery ask the parent page to switch; when opened alone, go to the file directly
+  document.addEventListener('click', (e) => {
+    const el = e.target.closest('[data-goto]');
+    if (!el) return;
+    if (window.parent !== window) parent.postMessage({ type: 'proto-nav', target: el.dataset.goto }, '*');
+    else if (el.dataset.gotoHref) location.href = el.dataset.gotoHref;
+  });
+</script>
+</body>
+</html>

@@ -8,19 +8,28 @@ struct ChatView: View {
     @State private var draft = ""
     @State private var picking = false
     @State private var importing = false
+    /// Chosen in the whole library, and sent at once
     @State private var photos: [PhotosPickerItem] = []
+    /// Chosen among the latest photos, and sent with the send button
+    @State private var picked: [PhotosPickerItem] = []
+    @State private var showsTray = false
     /// Files being copied out of the photo library or the Files app
     @State private var preparing = 0
     @State private var importFailed = false
     @State private var preview: URL?
 
     var body: some View {
-        let messages = model.conversation(peer)
+        let rows = ConversationRow.list(model.conversation(peer))
         let device = model.device(peer)
         ScrollView {
-            LazyVStack(spacing: 10) {
-                ForEach(messages) { message in
-                    MessageRow(message: message, progress: model.progress[message.id], preview: $preview)
+            LazyVStack(spacing: 8) {
+                ForEach(rows) { row in
+                    if row.showsTime {
+                        Text(verbatim: "\(DayText.day(row.message.date)) \(DayText.time(row.message.date))")
+                            .font(.caption).foregroundStyle(.inkSecondary)
+                            .padding(.top, 10).padding(.bottom, 2)
+                    }
+                    MessageRow(row: row, progress: model.progress[row.id], preview: $preview)
                 }
             }
             .padding(.horizontal, 14).padding(.vertical, 12)
@@ -29,27 +38,37 @@ struct ChatView: View {
         .scrollDismissesKeyboard(.interactively)
         .background(.appBackground)
         .overlay {
-            if messages.isEmpty {
+            if rows.isEmpty {
                 VStack(spacing: 12) {
                     IconView(.messageCircle, size: 40)
                     Text("chat.empty").font(.subheadline)
                 }
-                .foregroundStyle(.muted)
+                .foregroundStyle(.inkSecondary)
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) { inputBar }
         .navigationBarTitleDisplayMode(.inline)
+        .toolbarVisibility(.hidden, for: .tabBar)
         .toolbar {
             ToolbarItem(placement: .principal) {
-                VStack(spacing: 1) {
-                    Text(device?.name ?? "").font(.headline).lineLimit(1)
-                    HStack(spacing: 4) {
-                        Circle().fill(device?.isOnline == true ? .online : .offline).frame(width: 6, height: 6)
-                        Text(device?.isOnline == true ? "devices.online" : "devices.offline")
-                            .font(.caption2).foregroundStyle(.muted)
+                let isOnline = device?.isOnline == true
+                HStack(spacing: 9) {
+                    device?.avatar(size: 34, showsStatus: false)
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text(device?.name ?? "").font(.headline).foregroundStyle(.ink).lineLimit(1)
+                        HStack(spacing: 5) {
+                            Circle().fill(isOnline ? .online : .offline).frame(width: 7, height: 7)
+                            Text(isOnline ? "devices.online" : "devices.offline")
+                        }
+                        .font(.caption).foregroundStyle(isOnline ? .onlineInk : .inkSecondary)
                     }
                 }
                 .accessibilityElement(children: .combine)
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                NavigationLink(value: Route.files(peer)) { IconView(.inbox, size: 21) }
+                    .tint(.accent)
+                    .accessibilityLabel("chat.deviceFiles")
             }
         }
         .photosPicker(
@@ -57,9 +76,16 @@ struct ChatView: View {
             // JPEG and H.264 instead of HEIC and HEVC, which a computer may not be able to open
             preferredItemEncoding: .compatible
         )
-        .onChange(of: photos) { sendPhotos() }
+        .onChange(of: photos) {
+            guard !photos.isEmpty else { return }
+            sendPhotos(photos)
+            photos = []
+            closeTray()
+        }
         .fileImporter(isPresented: $importing, allowedContentTypes: [.data], allowsMultipleSelection: true) { result in
-            if case .success(let urls) = result { sendDocuments(urls) }
+            guard case .success(let urls) = result else { return }
+            sendDocuments(urls)
+            closeTray()
         }
         .alert("chat.importFailed", isPresented: $importFailed) { Button("common.done") {} }
         .quickLookPreview($preview)
@@ -72,19 +98,20 @@ struct ChatView: View {
             if preparing > 0 {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
-                    Text("chat.preparing").font(.caption).foregroundStyle(.muted)
+                    Text("chat.preparing").font(.caption).foregroundStyle(.inkSecondary)
                 }
                 .padding(.top, 8)
             }
             HStack(alignment: .bottom, spacing: 8) {
-                Menu {
-                    Button { picking = true } label: { Label { Text("chat.photos") } icon: { Image(Icon.image.rawValue) } }
-                    Button { importing = true } label: { Label { Text("chat.files") } icon: { Image(Icon.file.rawValue) } }
+                Button {
+                    if showsTray { return closeTray() }
+                    UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                    withAnimation(.snappy) { showsTray = true }
                 } label: {
-                    IconView(.paperclip, size: 22).frame(width: 40, height: 40).contentShape(.rect)
+                    RoundIcon(icon: .plus).rotationEffect(.degrees(showsTray ? 45 : 0))
                 }
-                .accessibilityLabel("chat.attach")
-                MessageField(text: $draft, onPasteFiles: sendPasted)
+                .accessibilityLabel(showsTray ? "common.close" : "chat.attach")
+                MessageField(text: $draft, onPasteFiles: sendPasted, onFocus: closeTray)
                     .accessibilityLabel("chat.placeholder")
                     .overlay(alignment: .topLeading) {
                         if draft.isEmpty {
@@ -94,34 +121,67 @@ struct ChatView: View {
                                 .allowsHitTesting(false).accessibilityHidden(true)
                         }
                     }
-                    .background(.card, in: .rect(cornerRadius: 20))
-                    .overlay { RoundedRectangle(cornerRadius: 20).strokeBorder(.line) }
-                Button(action: sendDraft) {
-                    IconView(.send, size: 20)
-                        .foregroundStyle(canSend ? .accent : .muted)
-                        .frame(width: 40, height: 40)
-                        .background(.accentSoft, in: .circle)
-                }
+                    .background(.surface, in: .rect(cornerRadius: 22))
+                Button(action: send) { RoundIcon(icon: .send, size: 20, isDimmed: !canSend) }
                 .disabled(!canSend)
                 .accessibilityLabel("chat.send")
             }
-            .padding(.horizontal, 10).padding(.vertical, 8)
+            .padding(.horizontal, 12).padding(.vertical, 8)
+            if showsTray { tray.transition(.move(edge: .bottom).combined(with: .opacity)) }
         }
-        .background(.bar)
+        .background(.appBackground)
     }
 
-    private var canSend: Bool { !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    /// The system's own picker, so the app needs no access to the photo library
+    private var tray: some View {
+        VStack(spacing: 12) {
+            PhotosPicker(
+                selection: $picked, selectionBehavior: .continuousAndOrdered, matching: .any(of: [.images, .videos]),
+                preferredItemEncoding: .compatible
+            ) { EmptyView() }
+                .photosPickerStyle(.compact)
+                .photosPickerDisabledCapabilities(.selectionActions)
+                .photosPickerAccessoryVisibility(.hidden)
+                .frame(height: 150)
+            HStack(spacing: 10) {
+                trayButton("chat.allPhotos", .image) { picking = true }
+                trayButton("chat.files", .folderOpen) { importing = true }
+            }
+            .padding(.horizontal, 12)
+        }
+        .padding(.vertical, 12)
+        .background(.appBackground, ignoresSafeAreaEdges: .bottom)
+        .overlay(alignment: .top) { Rectangle().fill(.line).frame(height: 1) }
+    }
 
-    private func sendDraft() {
-        guard canSend else { return }
-        model.sendText(draft, to: peer)
+    private func trayButton(_ title: LocalizedStringKey, _ icon: Icon, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                IconView(icon)
+                Text(title).fontWeight(.semibold)
+            }
+            .foregroundStyle(.accent)
+            .frame(maxWidth: .infinity, minHeight: 52)
+            .tinted(in: RoundedRectangle(cornerRadius: 16))
+        }
+    }
+
+    private func closeTray() {
+        picked = []
+        withAnimation(.snappy) { showsTray = false }
+    }
+
+    private var hasText: Bool { !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    private var canSend: Bool { hasText || !picked.isEmpty }
+
+    private func send() {
+        if hasText { model.sendText(draft, to: peer) }
         draft = ""
+        if !picked.isEmpty { sendPhotos(picked) }
+        if showsTray { closeTray() }
     }
 
-    private func sendPhotos() {
-        guard !photos.isEmpty else { return }
-        let items = photos
-        photos = []
+    private func sendPhotos(_ items: [PhotosPickerItem]) {
         prepare {
             var urls: [URL] = []
             for item in items {
@@ -166,12 +226,12 @@ private struct PickedMedia: Transferable {
 }
 
 private struct MessageRow: View {
-    let message: Message
+    let row: ConversationRow
     let progress: Double?
     @Binding var preview: URL?
     @Environment(AppModel.self) private var model
-    @State private var copyFailed = false
 
+    private var message: Message { row.message }
     private var isMine: Bool { message.direction == .sent }
 
     var body: some View {
@@ -191,8 +251,8 @@ private struct MessageRow: View {
         case .text(let text):
             Text(text)
                 .foregroundStyle(.ink)
-                .padding(.horizontal, 13).padding(.vertical, 9)
-                .background(isMine ? .bubbleMe : .bubbleYou, in: .rect(cornerRadius: 16))
+                .padding(.horizontal, 15).padding(.vertical, 10)
+                .modifier(Bubble(isMine: isMine))
                 .contextMenu { Button("chat.copy") { UIPasteboard.general.string = text } }
         case .file(let name, let size, _):
             let url = message.fileURL
@@ -203,58 +263,75 @@ private struct MessageRow: View {
                     fileCard(name, size)
                 }
             }
-            .buttonStyle(.plain)
+            .buttonStyle(BubbleButtonStyle())
             .disabled(url == nil || message.isUnfinished)
-            .contextMenu {
-                if let url, !message.isUnfinished {
-                    if FileKind(name).isImage {
-                        Button { copyImage(url) } label: { Label { Text("chat.copyImage") } icon: { Image(Icon.copy.rawValue) } }
-                    }
-                    ShareLink("chat.share", item: url)
-                }
-            }
-            .alert("chat.copyFailed", isPresented: $copyFailed) { Button("common.done") {} }
-        }
-    }
-
-    private func copyImage(_ url: URL) {
-        Task {
-            let item = await Task.detached { Clipboard.pasteboardItem(forImageAt: url) }.value
-            if let item { UIPasteboard.general.setItems([item]) } else { copyFailed = true }
+            .modifier(FileMenu(url: message.isUnfinished ? nil : url))
         }
     }
 
     private func fileCard(_ name: String, _ size: Int64) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 10) {
-                IconView(FileKind(name).icon, size: 22)
-                    .foregroundStyle(.accent)
-                    .frame(width: 38, height: 38)
-                    .background(.accentSoft, in: .rect(cornerRadius: 9))
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(name).font(.subheadline).foregroundStyle(.ink).lineLimit(2).truncationMode(.middle)
-                    Text(size.fileSize).font(.caption).foregroundStyle(.muted)
+        let isMoving = message.status == .transferring
+        return HStack(spacing: 11) {
+            FileTile(name: name, progress: isMoving ? progress ?? 0 : nil)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(name).font(.subheadline).fontWeight(.semibold).foregroundStyle(.ink).lineLimit(2).truncationMode(.middle)
+                if isMoving {
+                    let percent = (progress ?? 0).formatted(.percent.precision(.fractionLength(0)))
+                    Text(isMine ? "chat.sending \(percent) \(size.fileSize)" : "chat.receiving \(percent) \(size.fileSize)")
+                        .font(.footnote).foregroundStyle(.accent)
+                } else {
+                    Text(size.fileSize).font(.footnote).foregroundStyle(.inkSecondary)
                 }
             }
-            if message.status == .transferring { ProgressView(value: progress ?? 0) }
+            Spacer(minLength: 0)
         }
-        .padding(11)
-        .frame(maxWidth: 260, alignment: .leading)
-        .background(isMine ? .bubbleMe : .bubbleYou, in: .rect(cornerRadius: 16))
+        // Room for the ring around the tile
+        .padding(.horizontal, 14).padding(.vertical, 12)
+        .frame(width: 262)
+        .modifier(Bubble(isMine: isMine))
     }
 
+    @ViewBuilder
     private var footer: some View {
-        HStack(spacing: 6) {
-            Text(message.date, format: .dateTime.hour().minute())
-            if let status = message.statusText {
-                Text(status).foregroundStyle(message.hasFailed ? .danger : .muted)
+        if let status = row.showsDelivered ? "status.delivered" : message.statusText {
+            HStack(spacing: 4) {
+                if row.showsDelivered {
+                    IconView(.check, size: 13)
+                } else if message.hasFailed {
+                    IconView(.circleAlert, size: 13)
+                }
+                Text(status)
+                if model.canResend(message) {
+                    Button { model.resend(message) } label: {
+                        // Easier to hit than the text is tall, without pushing the next message away
+                        Text("chat.resend").fontWeight(.semibold).padding(12).contentShape(.rect)
+                    }
+                    .foregroundStyle(.accent).padding(-12).padding(.leading, 6)
+                }
             }
-            if model.canResend(message) {
-                Button("chat.resend") { model.resend(message) }.foregroundStyle(.accent)
-            }
+            .font(.caption).foregroundStyle(message.hasFailed ? .danger : .inkSecondary)
+            .padding(.horizontal, 4)
         }
-        .font(.caption2).foregroundStyle(.muted)
-        .padding(.horizontal, 4)
+    }
+}
+
+/// What the user said on the tinted glass, what the other side said on the plain one
+private struct Bubble: ViewModifier {
+    let isMine: Bool
+
+    func body(content: Content) -> some View {
+        if isMine {
+            content.tinted(in: .bubble(mine: true))
+        } else {
+            content.background(.surface, in: .bubble(mine: false))
+        }
+    }
+}
+
+/// Unlike the plain style, leaves a file that can't be opened yet in its full colours
+private struct BubbleButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.opacity(configuration.isPressed ? 0.7 : 1)
     }
 }
 
@@ -268,11 +345,11 @@ private struct Thumbnail: View {
             if let image {
                 Image(uiImage: image).resizable().scaledToFit()
             } else {
-                Color("bubbleYou").frame(width: 200, height: 150)
+                Color.surface.frame(width: 200, height: 150)
             }
         }
         .frame(maxWidth: 220, maxHeight: 280)
-        .clipShape(.rect(cornerRadius: 14))
+        .clipShape(.rect(cornerRadius: 20))
         .task(id: url) {
             image = await Task.detached { [url] in
                 let options = [

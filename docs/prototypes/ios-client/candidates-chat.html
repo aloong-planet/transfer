@@ -1,0 +1,177 @@
+<!doctype html>
+<!-- Review notes: candidates-chat.md -->
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<title>iPhone conversation — three motions, as now and as proposed</title>
+<script src="../manifest.js"></script>
+<script src="../app-identity.js"></script>
+<script src="../dimensions.js"></script>
+<script src="../demo-dimensions.js" data-follow="language mode"></script>
+<script src="../_shared/copy.js"></script>
+<script src="../_shared/phone-icons.js"></script>
+<link rel="stylesheet" href="../_shared/palette.css">
+<link rel="stylesheet" href="../_shared/phone.css">
+<style>
+  .pick3 { display: grid; gap: 26px; width: 640px; max-width: 100%; margin: 0 auto }
+  .pick3 h2 { margin: 0; font-size: 15px; color: var(--desk-title) }
+  .pick3 p { margin: 2px 0 10px }
+  .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 20px }
+  .label { margin-bottom: 6px; font-weight: 600 }
+  .label.yes { color: var(--accent) }
+  .cell { position: relative; height: 250px; padding: 14px; overflow: hidden; border-radius: 24px; border: 1px solid var(--line-strong); cursor: pointer;
+    display: flex; flex-direction: column; justify-content: flex-end; gap: 3px; background: var(--stream); color: var(--ink);
+    font: 16px/1.35 -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; -webkit-user-select: none; user-select: none }
+  .cell.tall { height: 340px }
+
+  .msg { display: flex; flex-direction: column; align-items: flex-start; max-width: 92% }
+  .msg.own { align-self: flex-end; align-items: flex-end }
+  .msg.turn { margin-top: 8px }
+  .bub { padding: 9px 14px; border-radius: 20px; background: var(--other) }
+  .own .bub { background: var(--own); color: var(--own-ink) }
+  .fileBub { display: flex; align-items: center; gap: 11px; width: 252px; padding: 10px 12px }
+  .fileBub .tile { position: relative; width: 42px; height: 42px }
+  .fileBub .rowName { font-size: 15px }
+  .bar { height: 4px; margin-top: 6px; border-radius: 2px; background: var(--fill); overflow: hidden }
+  .bar i { display: block; width: 0; height: 100%; background: var(--accent) }
+  .shot { display: block; width: 210px; height: 158px; object-fit: cover; border-radius: 20px }
+  .viewer { position: absolute; inset: 0; display: grid; align-items: center; background: #000; visibility: hidden }
+  .viewer img { display: block; width: 100%; transform-origin: 0 0 }
+
+  /* The ring runs along the tile's edge, so the icon stays where it is */
+  .ring { position: absolute; inset: 0 }
+  .ring rect { fill: none; stroke: var(--accent); stroke-width: 3; stroke-linecap: round; stroke-dasharray: 1; stroke-dashoffset: 1 }
+  .tile .glyph { display: grid }
+  .tick { position: absolute; inset: 0; display: grid; place-items: center; border-radius: 10px; background: var(--accent); color: var(--own-ink); opacity: 0 }
+  .tick path { stroke-dasharray: 1; stroke-dashoffset: 1 }
+</style>
+</head>
+<body>
+<div class="page">
+  <h1 id="head"></h1>
+  <div class="pick3" id="all"></div>
+</div>
+
+<div data-demo-harness>
+  <span class="dh-tag">Demo ·</span>
+  <div class="dh-group dh-actions">
+    <span class="dh-title">Play</span>
+    <div class="dh-acts">
+      <button type="button" class="dh-act" data-play="send">Send a message</button>
+      <button type="button" class="dh-act" data-play="file">A file arrives</button>
+      <button type="button" class="dh-act" data-play="photo">Open a photo</button>
+    </div>
+  </div>
+  <p class="dh-note">App: each motion follows what happens in the conversation; no such control.</p>
+</div>
+<script src="../demo-harness.js"></script>
+
+<script>
+  const SHARED = window.PROTOTYPE_COPY
+  const COPY = {
+    zh: { ...SHARED.zh, head: 'iPhone 聊天页 · 动效对比(点画面播放)', now: '现在', next: '改后(推荐)', a: '刚拍的,你看下', mine: '改好了发你', video: '发布会素材.mov',
+          send: ['发送消息', '新消息从输入框的方向升上来,并有一下轻微震动(网页上感觉不到)。'],
+          file: ['文件传完', '进度绕着图标走一圈,传完画一个对勾,不用盯着文字也知道好了。'],
+          photo: ['打开照片', '照片从气泡里放大,关掉时缩回原处,不会忘记看的是哪一张。'] },
+    en: { ...SHARED.en, head: 'iPhone conversation · motion (click a picture to play)', now: 'Now', next: 'Proposed (recommended)', a: 'Just took this, have a look', mine: 'Done, sending it over', video: 'launch-footage.mov',
+          send: ['Sending a message', 'The message rises from the input field, with a light tap of the phone (not felt on this page).'],
+          file: ['A file finishes', 'Progress runs around the icon and ends in a drawn tick, so it shows without reading.'],
+          photo: ['Opening a photo', 'The photo grows out of its bubble and returns there when closed.'] }
+  }
+  const PIC = 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 150"><rect width="200" height="150" fill="#7fb2e5"/><circle cx="146" cy="38" r="16" fill="#fff4c2"/><path d="M0 110 L58 60 L104 102 L146 66 L200 112 V150 H0Z" fill="#4e6e4c"/></svg>')
+  const SETTLE = 'cubic-bezier(.2,.9,.3,1)'
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms))
+
+  function render(lang) {
+    const c = COPY[lang]
+    document.documentElement.lang = lang === 'zh' ? 'zh-Hans' : 'en'
+    document.getElementById('head').textContent = c.head
+    const text = (t, own, id = '') => `<div class="msg turn ${own ? 'own' : ''}" ${id}><div class="bub">${t}</div></div>`
+    const file = (ring) => `<div class="msg turn"><div class="bub fileBub"><span class="tile"><span class="glyph">${PhoneIcon('video')}</span>${ring ? `
+      <svg class="ring" viewBox="0 0 42 42"><rect x="1.5" y="1.5" width="39" height="39" rx="9" pathLength="1"/></svg>
+      <span class="tick"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12.5 9.5 18 20 6.5" pathLength="1"/></svg></span>` : ''}</span>
+      <span class="rowText"><span class="rowName">${c.video}</span><span class="rowSub">48.2 MB</span>${ring ? '' : '<div class="bar" hidden><i></i></div>'}</span></div></div>`
+    const photo = `<div class="msg"><img class="shot" src="${PIC}" alt="IMG_2041.jpeg"></div><div class="viewer"><img src="${PIC}" alt=""></div>`
+    const body = { send: () => text(c.a) + text(c.mine, true, 'data-new'), file, photo: () => photo }
+    document.getElementById('all').innerHTML = ['send', 'file', 'photo'].map((k) => `<section><h2>${c[k][0]}</h2><p>${c[k][1]}</p><div class="pair">
+      ${[false, true].map((next) => `<div><div class="label ${next ? 'yes' : ''}">${next ? c.next : c.now}</div><div class="cell ${k === 'photo' ? 'tall' : ''}" data-cell="${k}" data-next="${next}">${body[k](next)}</div></div>`).join('')}</div></section>`).join('')
+  }
+
+  const PLAY = {
+    async send(cell, next) {
+      const m = cell.querySelector('[data-new]')
+      m.style.visibility = 'hidden'
+      await wait(500)
+      m.style.visibility = ''
+      if (next) await m.animate([{ transform: 'translateY(46px) scale(.9)', opacity: 0 }, { transform: 'none', opacity: 1 }], { duration: 380, easing: SETTLE }).finished
+    },
+    async file(cell, next) {
+      const sub = cell.querySelector('.rowSub'), size = '48.2 MB'
+      if (!next) {
+        const bar = cell.querySelector('.bar')
+        sub.hidden = true; sub.style.display = 'none'; bar.hidden = false
+        await bar.firstElementChild.animate([{ width: '0%' }, { width: '100%' }], { duration: 2000 }).finished
+        bar.hidden = true; sub.hidden = false; sub.style.display = ''
+        return
+      }
+      const ring = cell.querySelector('.ring rect'), tick = cell.querySelector('.tick')
+      const run = ring.animate([{ strokeDashoffset: 1 }, { strokeDashoffset: 0 }], { duration: 2000, fill: 'forwards' })
+      const count = setInterval(() => { sub.textContent = Math.round(Math.min(1, run.currentTime / 2000) * 100) + '% · ' + size }, 100)
+      await run.finished
+      clearInterval(count)
+      sub.textContent = size
+      const shown = tick.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 160, fill: 'forwards' })
+      const drawn = tick.querySelector('path').animate([{ strokeDashoffset: 1 }, { strokeDashoffset: 0 }], { duration: 320, delay: 100, easing: 'ease-out', fill: 'both' })
+      run.cancel()
+      await drawn.finished
+      await wait(900)
+      await tick.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 250, fill: 'forwards' }).finished
+      tick.getAnimations({ subtree: true }).forEach((a) => a.cancel())
+    },
+    async photo(cell, next) {
+      const viewer = cell.querySelector('.viewer'), img = viewer.querySelector('img'), shot = cell.querySelector('.shot')
+      viewer.style.visibility = 'visible'
+      if (!next) {
+        const move = [{ transform: 'translateY(100%)' }, { transform: 'none' }]
+        await viewer.animate(move, { duration: 420, easing: SETTLE }).finished
+        await wait(1000)
+        await viewer.animate([...move].reverse(), { duration: 320, easing: 'ease-in' }).finished
+      } else {
+        const a = shot.getBoundingClientRect(), b = img.getBoundingClientRect()
+        const at = { transform: `translate(${a.left - b.left}px, ${a.top - b.top}px) scale(${a.width / b.width}, ${a.height / b.height})`, borderRadius: `${20 * b.width / a.width}px` }
+        const full = { transform: 'none', borderRadius: '0px' }
+        shot.style.visibility = 'hidden'
+        const shade = [{ background: 'rgba(0,0,0,0)' }, { background: 'rgba(0,0,0,1)' }]
+        viewer.animate(shade, { duration: 420 })
+        await img.animate([at, full], { duration: 420, easing: SETTLE }).finished
+        await wait(1000)
+        viewer.animate([...shade].reverse(), { duration: 360, fill: 'forwards' })
+        const back = img.animate([full, at], { duration: 360, easing: SETTLE, fill: 'forwards' })
+        await back.finished
+        shot.style.visibility = ''
+        viewer.style.visibility = 'hidden'
+        viewer.getAnimations({ subtree: true }).forEach((x) => x.cancel())
+      }
+      viewer.style.visibility = 'hidden'
+    }
+  }
+  const busy = new WeakSet()
+  async function play(cell) {
+    if (busy.has(cell)) return
+    busy.add(cell)
+    await PLAY[cell.dataset.cell](cell, cell.dataset.next === 'true')
+    busy.delete(cell)
+  }
+  // A click plays both halves, so they can be compared
+  const both = (kind) => document.querySelectorAll(`[data-cell="${kind}"]`).forEach(play)
+  document.getElementById('all').addEventListener('click', (e) => { const cell = e.target.closest('[data-cell]'); if (cell) both(cell.dataset.cell) })
+  document.querySelector('[data-demo-harness]').addEventListener('click', (e) => {
+    const kind = e.target.closest('[data-play]')?.dataset.play
+    if (!kind) return
+    document.querySelector(`[data-cell="${kind}"]`).scrollIntoView({ block: 'center' })
+    both(kind)
+  })
+  DemoDimensions.on('language', render)
+</script>
+</body>
+</html>

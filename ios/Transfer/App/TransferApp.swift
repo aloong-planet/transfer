@@ -17,7 +17,7 @@ struct TransferApp: App {
 
     var body: some Scene {
         WindowGroup {
-            DeviceListView()
+            RootView()
                 .environment(model)
                 .tint(.accent)
                 .onChange(of: phase, initial: true) {

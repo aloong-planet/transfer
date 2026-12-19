@@ -15,7 +15,7 @@ Each spec is the current requirement picture of one feature, for people changing
 | [landing-page-deploy.md](landing-page-deploy.md) | 落地页一份代码两处部署:备案号的注入与渲染边界、与下载/统计的回归点、部署约束 |
 | [mac-distribution.md](mac-distribution.md) | macOS Developer ID / DMG distribution: which builds are signed and notarized, the two entry commands and the in-build notarization hook, the CI tiers, the no-certificate failure and the release gate |
 | [electron-security.md](electron-security.md) | The Electron security baseline: only Transfer's own pages in every window, IPC answered only for them, minimal permissions, sandboxed renderers, quarantined received files on macOS, and the checklist's ledger |
-| [ios-client.md](ios-client.md) | The iPhone app: finding computers, sending texts, photos and files, receiving them, and what iOS does not allow |
+| [ios-client.md](ios-client.md) | The iPhone app: finding computers, sending texts, photos and files, receiving them and finding them again, and what iOS does not allow |
 
 ## Invariants
 

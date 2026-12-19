@@ -1,0 +1,203 @@
+<!doctype html>
+<!-- Review notes: prototype-files.md -->
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<title>iPhone files — everything received, from every device</title>
+<script src="../manifest.js"></script>
+<script src="../app-identity.js"></script>
+<script src="../dimensions.js"></script>
+<script src="../demo-dimensions.js" data-follow="language mode"></script>
+<script src="../_shared/copy.js"></script>
+<script src="../_shared/phone-icons.js"></script>
+<link rel="stylesheet" href="../_shared/palette.css">
+<link rel="stylesheet" href="../_shared/phone.css">
+<style>
+  .tools { flex: none; padding: 2px 16px 10px; display: grid; gap: 10px }
+  .searchBox { display: flex; align-items: center; gap: 7px; height: 44px; padding: 0 14px; border-radius: 22px; background: var(--fill); color: var(--muted) }
+  .searchBox input { flex: 1; min-width: 0; border: 0; outline: 0; background: none; color: var(--ink); font: inherit }
+  .searchBox input::placeholder { color: var(--muted) }
+  .segs { display: grid; grid-template-columns: repeat(4, auto); padding: 3px; border-radius: 20px; background: var(--fill) }
+  .phone .seg { height: 34px; border-radius: 17px; text-align: center; font-size: 14px; white-space: nowrap }
+  .phone .seg[aria-pressed="true"] { background: var(--seg); font-weight: 600 }
+  /* The end of a long name tells files apart, so the middle is what gives way */
+  .fileName { display: flex }
+  .fileName .a { overflow: hidden; text-overflow: ellipsis; white-space: pre }
+  .fileName .b { flex: none; white-space: pre }
+  .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 3px; border-radius: 14px; overflow: hidden }
+  .phone .cell { position: relative; aspect-ratio: 1; background: var(--fill); overflow: hidden }
+  .cell img { display: block; width: 100%; height: 100%; object-fit: cover }
+  .cell .play { position: absolute; left: 7px; bottom: 5px; color: #fff; font-size: 11px }
+  .none { height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 0 30px 90px; text-align: center; color: var(--muted); font-size: 15px }
+  .menu { position: absolute; z-index: 5; min-width: 180px; border-radius: 14px; background: var(--card); box-shadow: var(--shadow-md), 0 0 0 1px var(--line); overflow: hidden }
+  .phone .menuItem { display: block; width: 100%; padding: 11px 16px }
+  .menuItem + .menuItem { border-top: 1px solid var(--line) }
+  .menuItem:active { background: var(--fill) }
+  .preview { position: absolute; inset: 0; z-index: 6; display: flex; flex-direction: column; background: var(--card) }
+  .preview .navBar { margin-top: 46px; flex: none; grid-template-columns: 60px 1fr 60px }
+  .phone .doneBtn { color: var(--accent); font-weight: 600; text-align: center }
+  .preview .title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 15px }
+  .preview .body { flex: 1; display: grid; place-items: center; color: var(--muted) }
+  .preview .body img { width: 100% }
+</style>
+</head>
+<body>
+<div class="page">
+  <h1>iPhone · files</h1>
+  <div class="phone" id="phone" data-shared-block="phone">
+    <div class="statusBar">9:41</div>
+    <div id="head"></div>
+    <div class="tools" id="tools">
+      <label class="searchBox"><span id="glass" style="display:grid"></span><input id="q" type="text" autocomplete="off"></label>
+      <div class="segs" id="segs"></div>
+    </div>
+    <div class="scroll" id="list"></div>
+    <div id="tabs"></div>
+  </div>
+</div>
+
+<div data-demo-harness>
+  <span class="dh-tag">Demo ·</span>
+  <div class="dh-group">
+    <span class="dh-title">Files</span>
+    <div class="dh-opts">
+      <button type="button" class="dh-opt" data-state="some" aria-pressed="true">Some received</button>
+      <button type="button" class="dh-opt" data-state="none" aria-pressed="false">None yet</button>
+      <button type="button" class="dh-opt" data-state="device" aria-pressed="false">Opened from a conversation</button>
+    </div>
+  </div>
+  <p class="dh-note">App: set by the files in the receive folder and by where the page was opened; no such control. A long press (or a right click here) opens a file's menu.</p>
+</div>
+<script src="../demo-harness.js"></script>
+
+<script>
+  const SHARED = window.PROTOTYPE_COPY
+  const COPY = {
+    zh: { ...SHARED.zh, title: '文件', of: (d) => `${d} 的文件`, back: '返回', all: '全部', media: '图片与视频', docs: '文件', other: '其他', search: '文件名或设备名', searchOne: '文件名', from: (d) => `来自 ${d}`,
+          empty: '还没有接收到文件。', noMatch: '没有找到匹配的文件', share: '分享', copyImage: '复制图片', done: '完成',
+          days: ['今天', '昨天', '12月10日', '11月25日'],
+          names: { movie: '产品会议录像.mov', sheet: '2026 年第四季度供应商报价汇总(含税)-第 3 版-最终确认稿.xlsx', voice: '采访录音.m4a', zip: '设计稿.zip', note: '文本_1765360000000.txt' } },
+    en: { ...SHARED.en, title: 'Files', of: (d) => `Files from ${d}`, back: 'Back', all: 'All', media: 'Photos & Videos', docs: 'Documents', other: 'Other', search: 'File or device name', searchOne: 'File name', from: (d) => `From ${d}`,
+          empty: 'No files received yet.', noMatch: 'No matching files', share: 'Share', copyImage: 'Copy Image', done: 'Done',
+          days: ['Today', 'Yesterday', 'December 10', 'November 25'],
+          names: { movie: 'product-meeting.mov', sheet: 'Supplier quotes Q4 2026 incl. tax, version 3, final confirmed copy.xlsx', voice: 'interview.m4a', zip: 'design-files.zip', note: 'text_1765360000000.txt' } }
+  }
+  const pic = (sky, hill) => 'data:image/svg+xml,' + encodeURIComponent(
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120"><rect width="120" height="120" fill="${sky}"/>` +
+    `<circle cx="86" cy="32" r="12" fill="#fff4c2"/><path d="M0 88 L34 56 L62 82 L86 60 L120 90 V120 H0Z" fill="${hill}"/></svg>`)
+  // day: index into days. from: a key of the shared copy, or null for a device that was removed
+  const FILES = [
+    { day: 0, time: '15:20', kind: 'text', name: (c) => c.fileContract, size: '482 KB', from: 'deviceWork' },
+    { day: 0, time: '11:09', kind: 'image', name: () => 'IMG_2041.jpeg', size: '3.1 MB', from: 'deviceLiving', src: pic('#7fb2e5', '#4e6e4c') },
+    { day: 0, time: '09:32', kind: 'video', name: (c) => c.names.movie, size: '1.24 GB', from: 'deviceLiving', src: pic('#c9b6dd', '#54436b') },
+    { day: 1, time: '18:47', kind: 'sheet', name: (c) => c.names.sheet, size: '96 KB', from: 'deviceWork' },
+    { day: 1, time: '18:45', kind: 'archive', name: (c) => c.names.zip, size: '214 MB', from: 'deviceWork' },
+    { day: 2, time: '20:03', kind: 'audio', name: (c) => c.names.voice, size: '28.6 MB', from: null },
+    { day: 2, time: '17:46', kind: 'text', name: (c) => c.names.note, size: '41 KB', from: 'deviceOld' },
+    ...[['#f2b880', '#8a4b3a'], ['#9fd4c8', '#2f6f67'], ['#f3d27a', '#6b6f2d'], ['#a9c4f0', '#37528a'], ['#e7a9b6', '#73364a']].map(([a, b], i) =>
+      ({ day: 3, time: `21:3${5 - i}`, kind: 'image', name: () => `IMG_19${87 - i}.jpeg`, size: `${(2.8 - i * 0.3).toFixed(1)} MB`, from: 'deviceOld', src: pic(a, b) })),
+    { day: 3, time: '21:28', kind: 'file', name: () => 'backup.sketch', size: '12.4 MB', from: 'deviceOld' }
+  ]
+  const KINDS = { media: ['image', 'video'], docs: ['text', 'sheet', 'archive'], other: ['audio', 'file'] }
+  const $ = (id) => document.getElementById(id)
+  const phone = $('phone')
+  let lang = 'zh', state = location.hash === '#device' ? 'device' : 'some', seg = 'all', query = ''
+  const mark = () => document.querySelectorAll('[data-state]').forEach((o) => o.setAttribute('aria-pressed', o.dataset.state === state))
+  mark()
+  $('glass').innerHTML = PhoneIcon('search', 17)
+
+  function splitName(name) {
+    const cut = Math.max(0, name.length - 10)
+    return `<span class="rowName fileName"><span class="a">${name.slice(0, cut)}</span><span class="b">${name.slice(cut)}</span></span>`
+  }
+
+  function render() {
+    const c = COPY[lang]
+    closeMenu()
+    const one = state === 'device'
+    $('head').innerHTML = one
+      ? `<div class="navBar"><button class="round" aria-label="${c.back}" data-goto="ios-client/chat" data-goto-href="../ios-client/prototype-chat.html">${PhoneIcon('back', 24)}</button><span class="title">${c.of(c.deviceLiving)}</span><span></span></div>`
+      : `<div class="topBar"><h2>${c.title}</h2></div>`
+    $('tabs').innerHTML = one ? '' : PhoneTabs('files', lang, 2)
+    $('q').placeholder = one ? c.searchOne : c.search
+    $('tools').style.display = state === 'none' ? 'none' : ''
+    $('segs').innerHTML = ['all', 'media', 'docs', 'other'].map((s) => `<button class="seg" data-seg="${s}" aria-pressed="${s === seg}">${c[s]}</button>`).join('')
+    const q = query.trim().toLowerCase()
+    const shown = state === 'none' ? [] : FILES.filter((f) => (!one || f.from === 'deviceLiving') &&
+      (seg === 'all' || KINDS[seg].includes(f.kind)) &&
+      (!q || f.name(c).toLowerCase().includes(q) || (f.from && c[f.from].toLowerCase().includes(q))))
+    if (!shown.length) {
+      $('list').innerHTML = `<div class="none">${PhoneIcon(state === 'none' ? 'inbox' : 'search', 40)}<span>${state === 'none' ? c.empty : c.noMatch}</span></div>`
+      return
+    }
+    $('list').innerHTML = c.days.map((day, d) => {
+      const items = shown.filter((f) => f.day === d)
+      if (!items.length) return ''
+      const body = seg === 'media'
+        ? `<div class="grid">${items.map((f) => `<button class="cell" data-file="${FILES.indexOf(f)}" aria-label="${f.name(c)}"><img src="${f.src}" alt="">${f.kind === 'video' ? '<span class="play">' + PhoneIcon('video', 18) + '</span>' : ''}</button>`).join('')}</div>`
+        : `<div class="group">${items.map((f) => `<button class="row" data-file="${FILES.indexOf(f)}">${f.kind === 'image' ? `<img class="tile" src="${f.src}" alt="">` : `<span class="tile">${PhoneIcon(f.kind)}</span>`}
+            <span class="rowText">${splitName(f.name(c))}<span class="rowSub"><span>${[f.size, !one && f.from && c.from(c[f.from]), f.time].filter(Boolean).join(' · ')}</span></span></span></button>`).join('')}</div>`
+      return `<div class="sectionHead">${day}</div>${body}`
+    }).join('')
+  }
+
+  // ── The file's menu (long press) and the preview, both iOS's own in the app ──
+  function closeMenu() { phone.querySelector('.menu')?.remove() }
+  function openMenu(f, x, y) {
+    closeMenu()
+    const c = COPY[lang], el = document.createElement('div')
+    el.className = 'menu'
+    el.innerHTML = [f.kind === 'image' && c.copyImage, c.share].filter(Boolean).map((t) => `<button class="menuItem">${t}</button>`).join('')
+    phone.appendChild(el)
+    el.style.left = Math.max(10, Math.min(x, phone.clientWidth - el.offsetWidth - 10)) + 'px'
+    el.style.top = Math.max(50, Math.min(y, phone.clientHeight - el.offsetHeight - 20)) + 'px'
+    el.addEventListener('click', closeMenu)
+  }
+  function openPreview(f) {
+    const c = COPY[lang], el = document.createElement('div')
+    el.className = 'preview'
+    el.innerHTML = `<div class="navBar"><button class="doneBtn">${c.done}</button><span class="title">${f.name(c)}</span><span></span></div>
+      <div class="body">${f.src ? `<img src="${f.src}" alt="">` : PhoneIcon(f.kind, 96)}</div>`
+    el.querySelector('.doneBtn').onclick = () => el.remove()
+    phone.appendChild(el)
+  }
+  const list = $('list')
+  const at = (e) => { const r = phone.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top] }
+  const fileOf = (e) => { const b = e.target.closest('[data-file]'); return b && FILES[b.dataset.file] }
+  let hold = 0, held = false
+  list.addEventListener('pointerdown', (e) => {
+    held = false
+    const f = fileOf(e)
+    if (!f || e.button) return
+    clearTimeout(hold)
+    hold = setTimeout(() => { held = true; openMenu(f, ...at(e)) }, 450)
+  })
+  for (const type of ['pointerup', 'pointercancel', 'pointerleave']) list.addEventListener(type, () => clearTimeout(hold))
+  list.addEventListener('scroll', () => { clearTimeout(hold); closeMenu() })
+  list.addEventListener('contextmenu', (e) => { const f = fileOf(e); if (f) { e.preventDefault(); clearTimeout(hold); openMenu(f, ...at(e)) } })
+  list.addEventListener('click', (e) => {
+    if (held) { held = false; return }
+    if (phone.querySelector('.menu')) return closeMenu()
+    const f = fileOf(e)
+    if (f) openPreview(f)
+  })
+  $('segs').addEventListener('click', (e) => { const b = e.target.closest('[data-seg]'); if (b) { seg = b.dataset.seg; render() } })
+  $('q').addEventListener('input', (e) => { query = e.target.value; render() })
+  document.querySelectorAll('[data-state]').forEach((b) => b.addEventListener('click', () => {
+    state = b.dataset.state
+    mark()
+    render()
+  }))
+  DemoDimensions.on('language', (v) => { lang = v; document.documentElement.lang = v === 'zh' ? 'zh-Hans' : 'en'; render() })
+</script>
+<script>
+  // Cross-prototype navigation: inside the gallery ask the parent page to switch; when opened alone, go to the file directly
+  document.addEventListener('click', (e) => {
+    const el = e.target.closest('[data-goto]');
+    if (!el) return;
+    if (window.parent !== window) parent.postMessage({ type: 'proto-nav', target: el.dataset.goto }, '*');
+    else if (el.dataset.gotoHref) location.href = el.dataset.gotoHref;
+  });
+</script>
+</body>
+</html>
