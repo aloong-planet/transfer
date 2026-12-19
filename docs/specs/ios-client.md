@@ -113,9 +113,19 @@ Conversations are kept in `messages.json` in the app's Application Support folde
 | `partialPath` | string, optional | A received file that stopped: the name of the file holding its kept bytes, in the `Incoming` folder of Application Support | Absent: read as none |
 | `stoppedAt` | number, optional | When the file's transfer stopped, in seconds since 2001-01-01 00:00 UTC | Absent: read as none; at the start a received file with kept bytes and no time takes the time they were last written |
 | `status` | `{"waiting":{}}` | A file waiting for its connection | An earlier version leaves out a message whose status it does not know |
-| `status` | `{"receiveFailed":{"_0":"cancelled"}}` | A received file its sender cancelled | As above |
+| `status` | `{"receiveFailed":{"_0":"cancelled"}}` | A received file cancelled while it waited, by either side | As above |
+| `status` | `{"failed":{"_0":"cancelled"}}` | A sent file cancelled while it waited, by either side | As above |
 
 At the start, files in the `Incoming` folder that no message names are deleted.
+
+The cancels of waiting files (transfer-chat::REQ-012/AC-06) are kept in `cancels.json` in the same folder. It is a JSON array with one object per cancelled file. Entries are kept and dropped as the desktop's table `kept_cancels` says ([transfer-chat](transfer-chat.md), Implementation Decisions). An entry this version cannot read, such as one with another `direction` or a missing field, is left out, and the others are read.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `direction` | string | `sent`: the phone sent the file and tells its receiver. `received`: the phone answers the file's sender 410. |
+| `peer` | string | The other device's fingerprint |
+| `sessionId`, `fileId`, `token` | string | The cancelled upload: what the sender's `DELETE` and the receiver's 410 refer to |
+| `stoppedAt` | number | When the file stopped, in seconds since 2001-01-01 00:00 UTC; its 24 hours (transfer-chat::REQ-012/AC-05) count from here |
 
 ## Out of Scope
 
