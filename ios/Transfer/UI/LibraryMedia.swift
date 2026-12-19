@@ -1,15 +1,11 @@
 import ImageIO
 import UniformTypeIdentifiers
 
-/// Photos and videos picked from the photo library (ios-client::REQ-002/AC-02).
+/// Photos and videos picked from the photo library, which the pickers hand over as the library stores them
+/// (ios-client::REQ-002/AC-02).
 enum LibraryMedia {
-    /// Whether the device gets videos as the library stores them (HEVC included) instead of converted to H.264
-    /// before they are sent. Only a Mac, the `deviceModel` Transfer for macOS states, is sure to play them; every
-    /// other device, or one that states none, gets the converted ones.
-    static func keepsStoredFormat(for model: String?) -> Bool { model == "macOS" }
-
-    /// Copies a picked photo, as a JPEG when it is in a format other than JPEG, PNG or GIF (a HEIC, say), since the
-    /// desktop shows a picture only for those. The EXIF data, its orientation included, goes with it.
+    /// Copies a picked photo, as a JPEG when it is in a format other than JPEG, PNG or GIF (a HEIC, say), so the
+    /// desktop gets a picture in a format it shows. The EXIF data, its orientation included, goes with it.
     static func copyPhoto(_ source: URL) throws -> URL {
         guard let image = CGImageSourceCreateWithURL(source as CFURL, nil),
               let type = CGImageSourceGetType(image).flatMap({ UTType($0 as String) }),

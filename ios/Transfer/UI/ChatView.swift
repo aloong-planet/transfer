@@ -73,7 +73,7 @@ struct ChatView: View {
         }
         .photosPicker(
             isPresented: $picking, selection: $photos, matching: .any(of: [.images, .videos]),
-            preferredItemEncoding: encoding
+            preferredItemEncoding: .current
         )
         .onChange(of: photos) {
             guard !photos.isEmpty else { return }
@@ -131,18 +131,12 @@ struct ChatView: View {
         .background(.appBackground)
     }
 
-    /// Videos as the library stores them to a Mac; to any other device H.264 and JPEG instead of HEVC and HEIC,
-    /// which it may not be able to open (ios-client::REQ-002/AC-02)
-    private var encoding: PhotosPickerItem.EncodingDisambiguationPolicy {
-        LibraryMedia.keepsStoredFormat(for: model.device(peer)?.model) ? .current : .compatible
-    }
-
     /// The system's own picker, so the app needs no access to the photo library
     private var tray: some View {
         VStack(spacing: 12) {
             PhotosPicker(
                 selection: $picked, selectionBehavior: .continuousAndOrdered, matching: .any(of: [.images, .videos]),
-                preferredItemEncoding: encoding
+                preferredItemEncoding: .current
             ) { EmptyView() }
                 .photosPickerStyle(.compact)
                 .photosPickerDisabledCapabilities(.selectionActions)

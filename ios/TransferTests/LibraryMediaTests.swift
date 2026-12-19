@@ -5,14 +5,9 @@ import UIKit
 import UniformTypeIdentifiers
 @testable import Transfer
 
-// Gap: which encoding the photo picker is given for which conversation is not tested, since no test can drive
+// Gap: that the photo pickers hand videos over as the library stores them is not tested, since no test can drive
 // PhotosPicker; it is checked on an iPhone by sending a video to a Mac and to a Windows computer.
 struct LibraryMediaTests {
-    // ios-client::REQ-002/AC-02: only a Mac gets the library's own formats
-    @Test(arguments: [("macOS", true), ("Windows", false), ("Linux", false), (nil, false), ("iPhone 15 Pro", false)] as [(String?, Bool)])
-    func onlyAMacGetsVideosAsStored(_ model: String?, _ keeps: Bool) {
-        #expect(LibraryMedia.keepsStoredFormat(for: model) == keeps)
-    }
 
     private func picture(_ type: UTType, orientation: Int = 1) throws -> URL {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).\(type.preferredFilenameExtension!)")
@@ -30,7 +25,7 @@ struct LibraryMediaTests {
         return url
     }
 
-    // ios-client::REQ-002/AC-02: a photo to a Mac still goes as a JPEG, turned as its EXIF says
+    // ios-client::REQ-002/AC-02: a HEIC photo goes as a JPEG, turned as its EXIF says
     @Test func aHEICPhotoGoesAsAJPEGKeepingItsOrientation() throws {
         let heic = try picture(.heic, orientation: 6)
         let sent = try LibraryMedia.copyPhoto(heic)
