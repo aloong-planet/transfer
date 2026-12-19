@@ -234,14 +234,114 @@ struct SessionTests {
         let kept = URL(fileURLWithPath: "/tmp/kept")
         manager.holdPartial(id, fileId: "a", kept)
         _ = manager.sweep(now: start + 30)
-        let wrong = manager.cancelFile(sessionId: id, fileId: "a", token: tokens["b"]!)
-        let cancelled = manager.cancelFile(sessionId: id, fileId: "a", token: tokens["a"]!)
-        let again = manager.cancelFile(sessionId: id, fileId: "a", token: tokens["a"]!)
+        let wrong = manager.cancelFile(sessionId: id, fileId: "a", token: tokens["b"]!, now: start + 31)
+        let cancelled = manager.cancelFile(sessionId: id, fileId: "a", token: tokens["a"]!, now: start + 31)
+        let again = manager.cancelFile(sessionId: id, fileId: "a", token: tokens["a"]!, now: start + 31)
         let resumed = manager.resumeQuery(sessionId: id, fileId: "b", token: tokens["b"]!, remoteIP: "1", now: start + 31)
         #expect(wrong == nil)
         #expect(cancelled == .some(.some(kept)))
         #expect(again == nil)
         #expect(resumed == .held(resumed: ["b"]))
+    }
+
+    /// The receiver cancels one of its waiting files (transfer-chat::REQ-012/AC-06): its kept bytes go to the caller,
+    /// the sender asking about it with its token learns it with 410, and the transfer's other file goes on with its own
+    /// kept bytes
+    @Test func theReceiverCancelsAWaitingFile() {
+        var manager = SessionManager()
+        let id = manager.open(remoteIP: "1", fingerprint: "f", files: resumable, now: start) ?? ""
+        let tokens = manager.accept(id, now: start) ?? [:]
+        let kept = URL(fileURLWithPath: "/tmp/kept")
+        let keptOther = URL(fileURLWithPath: "/tmp/kept-other")
+        manager.holdPartial(id, fileId: "a", kept)
+        manager.holdPartial(id, fileId: "b", keptOther)
+        _ = manager.sweep(now: start + 30)
+        let cancelled = manager.cancelWaiting(sessionId: id, fileId: "a", now: start + 40)
+        let again = manager.cancelWaiting(sessionId: id, fileId: "a", now: start + 41)
+        let asked = manager.resumeQuery(sessionId: id, fileId: "a", token: tokens["a"]!, remoteIP: "1", now: start + 42)
+        let otherToken = manager.resumeQuery(sessionId: id, fileId: "a", token: tokens["b"]!, remoteIP: "1", now: start + 42)
+        let other = manager.resumeQuery(sessionId: id, fileId: "b", token: tokens["b"]!, remoteIP: "1", now: start + 42)
+        #expect(cancelled == .init(partial: kept, token: tokens["a"]!, stoppedAt: start + 30))
+        #expect(again == nil)
+        #expect(asked == .reject(410))
+        #expect(otherToken == .reject(404))
+        #expect(other == .held(resumed: ["b"]))
+        #expect(manager.partial(id, fileId: "b")?.url == keptOther)
+    }
+
+    /// The sender cancels files of the transfer under way (transfer-chat::REQ-012/AC-06): with a file left the transfer
+    /// goes on and holds the receiver; with none left it ends and frees the receiver
+    @Test func theSenderCancelsFilesOfTheTransferUnderWay() {
+        var manager = SessionManager()
+        let id = manager.open(remoteIP: "1", fingerprint: "f", files: resumable, now: start) ?? ""
+        let tokens = manager.accept(id, now: start) ?? [:]
+        let first = manager.cancelFile(sessionId: id, fileId: "a", token: tokens["a"]!, now: start + 1)
+        let left = manager.resumeQuery(sessionId: id, fileId: "b", token: tokens["b"]!, remoteIP: "1", now: start + 1)
+        let whileBusy = manager.open(remoteIP: "3", fingerprint: "g", files: files, now: start + 1)
+        let last = manager.cancelFile(sessionId: id, fileId: "b", token: tokens["b"]!, now: start + 2)
+        let gone = manager.resumeQuery(sessionId: id, fileId: "b", token: tokens["b"]!, remoteIP: "1", now: start + 2)
+        let another = manager.open(remoteIP: "3", fingerprint: "g", files: files, now: start + 3)
+        #expect(first != nil)
+        #expect(left == .held(resumed: nil))
+        #expect(whileBusy == nil)
+        #expect(last != nil)
+        #expect(gone == .reject(404))
+        #expect(another != nil)
+    }
+
+    /// Only a waiting file can be cancelled by the receiver: a file of the transfer under way goes on
+    @Test func aFileUnderWayIsNotCancelledByTheReceiver() {
+        var manager = SessionManager()
+        let id = manager.open(remoteIP: "1", fingerprint: "f", files: resumable, now: start) ?? ""
+        let tokens = manager.accept(id, now: start) ?? [:]
+        let cancelled = manager.cancelWaiting(sessionId: id, fileId: "a", now: start + 1)
+        let asked = manager.resumeQuery(sessionId: id, fileId: "a", token: tokens["a"]!, remoteIP: "1", now: start + 1)
+        #expect(cancelled == nil)
+        #expect(asked == .held(resumed: nil))
+    }
+
+    /// A cancel the receiver remembers, also one restored after a restart, answers 410 until its 24 hours from the
+    /// file's stop are over (transfer-chat::REQ-012/AC-05, AC-06)
+    @Test(arguments: [(LocalSend.waitLimit - 1, SessionManager.ResumeAnswer.reject(410)), (LocalSend.waitLimit, .reject(404))])
+    func aRememberedCancelAnswersUntilItsTwentyFourHoursAreOver(after: TimeInterval, answer: SessionManager.ResumeAnswer) {
+        var manager = SessionManager()
+        manager.rememberCancel(sessionId: "s", fileId: "f", token: "t", stoppedAt: start)
+        _ = manager.sweep(now: start + after)
+        #expect(manager.resumeQuery(sessionId: "s", fileId: "f", token: "t", remoteIP: "1", now: start + after) == answer)
+    }
+
+    enum Canceller {
+        case sender
+        /// The sender, once its ask about the file resumed the transfer, which is then the receiver's current one
+        case senderAfterResuming
+        case receiver
+    }
+
+    /// transfer-chat section B, the cancelled last waiting file of a transfer in which another file arrived whole:
+    /// that file stays received. Its sender's ask is answered as received and its confirmation is taken, without the
+    /// receiver being taken for it (transfer-chat::REQ-012/AC-04).
+    @Test(arguments: [Canceller.sender, .senderAfterResuming, .receiver])
+    func cancellingTheLastWaitingFileKeepsAFileThatArrivedWhole(by canceller: Canceller) {
+        var manager = SessionManager()
+        let id = manager.open(remoteIP: "1", fingerprint: "f", files: resumable, now: start) ?? ""
+        let tokens = manager.accept(id, now: start) ?? [:]
+        _ = manager.markReceived(id, fileId: "a", now: start)
+        _ = manager.sweep(now: start + 30)
+        switch canceller {
+        case .sender: _ = manager.cancelFile(sessionId: id, fileId: "b", token: tokens["b"]!, now: start + 31)
+        case .senderAfterResuming:
+            let resumed = manager.resumeQuery(sessionId: id, fileId: "b", token: tokens["b"]!, remoteIP: "2", now: start + 31)
+            #expect(resumed == .held(resumed: ["b"]))
+            _ = manager.cancelFile(sessionId: id, fileId: "b", token: tokens["b"]!, now: start + 31)
+        case .receiver: _ = manager.cancelWaiting(sessionId: id, fileId: "b", now: start + 31)
+        }
+        let asked = manager.resumeQuery(sessionId: id, fileId: "a", token: tokens["a"]!, remoteIP: "2", now: start + 32)
+        let confirmed = manager.upload(sessionId: id, fileId: "a", token: tokens["a"]!, remoteIP: "2", now: start + 32)
+        let another = manager.open(remoteIP: "3", fingerprint: "g", files: files, now: start + 33)
+        #expect(asked == .received(size: 1, resumed: nil))
+        guard case .accept(_, let alreadyReceived) = confirmed else { Issue.record("not accepted: \(confirmed)"); return }
+        #expect(alreadyReceived)
+        #expect(another != nil)
     }
 
     enum Meanwhile { case nothing, wentWaiting, startedOver }

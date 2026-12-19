@@ -70,9 +70,20 @@ struct SessionManager {
         case reject(Int)
     }
 
+    /// A waiting file the receiver cancelled (transfer-chat::REQ-012/AC-06)
+    struct OwnCancel: Equatable {
+        /// The bytes held for it, for the caller to delete (transfer-chat::REQ-013/AC-02)
+        let partial: URL?
+        let token: String
+        /// When the file stopped; the cancel is remembered for 24 hours from here (transfer-chat::REQ-012/AC-05)
+        let stoppedAt: Date
+    }
+
     private(set) var session: Session?
     /// Session id -> a waiting transfer. They do not keep the receiver busy (transfer-chat::REQ-012/AC-04).
     private(set) var waiting: [String: Session] = [:]
+    /// "session\nfile" -> a file the receiver cancelled: its token and when it stopped
+    private var cancelled: [String: (token: String, stoppedAt: Date)] = [:]
 
     /// Opens a pending session and returns its id, or nil when another session is in the way. The same device asking
     /// again while its first request is unanswered replaces that request.
@@ -104,6 +115,12 @@ struct SessionManager {
     func resumes(_ id: String) -> Bool { (active(id) ?? waiting[id])?.resumable == true }
 
     mutating func upload(sessionId: String, fileId: String, token: String, remoteIP: String, now: Date) -> UploadDecision {
+        // The upload by which the sender of a waiting transfer confirms a file that arrived whole, taken without the
+        // receiver being taken for it (transfer-chat::REQ-012/AC-04)
+        if let found = waiting[sessionId], found.tokens[fileId] == token, !found.missing.contains(fileId),
+           let meta = found.requested[fileId] {
+            return .accept(meta, alreadyReceived: true)
+        }
         guard let current = active(sessionId), current.remoteIP == remoteIP, current.tokens[fileId] == token,
               let meta = current.requested[fileId]
         else { return .reject }
@@ -194,6 +211,7 @@ struct SessionManager {
     /// holds the receiver (409, transfer-chat::REQ-012/AC-04). A file in progress keeps the rule that the address must
     /// match too.
     mutating func resumeQuery(sessionId: String, fileId: String, token: String, remoteIP: String, now: Date) -> ResumeAnswer {
+        if cancelled[Self.cancelKey(sessionId, fileId)]?.token == token { return .reject(410) }
         let current = active(sessionId)
         guard let found = current ?? waiting[sessionId], let expected = found.tokens[fileId] else { return .reject(404) }
         guard expected == token else { return .reject(403) }
@@ -211,6 +229,8 @@ struct SessionManager {
             }
             return .held(resumed: nil)
         }
+        // Only files that arrived whole are left: confirming them does not take the receiver (transfer-chat::REQ-012/AC-04)
+        if found.missing.isEmpty { return .received(size: size, resumed: nil) }
         // A waiting transfer continues only when the receiver is free
         guard session == nil else { return .reject(409) }
         var resumed = found
@@ -226,7 +246,7 @@ struct SessionManager {
     /// The sender cancelled a file of a transfer (DELETE upload, transfer-chat::REQ-012/AC-06): it ends, and so does the
     /// transfer once no file is left. Nil when no such file is waiting or in progress; otherwise the bytes held for it,
     /// for the caller to delete.
-    mutating func cancelFile(sessionId: String, fileId: String, token: String) -> URL?? {
+    mutating func cancelFile(sessionId: String, fileId: String, token: String, now: Date) -> URL?? {
         let isCurrent = active(sessionId) != nil
         guard var found = isCurrent ? session : waiting[sessionId], found.missing.contains(fileId),
               found.tokens[fileId] == token else { return nil }
@@ -236,10 +256,52 @@ struct SessionManager {
         found.partials[fileId] = nil
         let abort = found.uploads.removeValue(forKey: fileId)
         abort?()
-        let remains: Session? = found.missing.isEmpty ? nil : found
-        if isCurrent { session = remains } else { waiting[sessionId] = remains }
+        afterCancel(found, isCurrent: isCurrent, now: now)
         return .some(partial)
     }
+
+    /// Once a cancel leaves no file of a transfer to resume, the transfer ends, unless a file that arrived whole is
+    /// left: its sender may not have had the answer and confirms it later (transfer-chat::REQ-012/AC-01). The transfer
+    /// then waits, out of the receiver's way, until its 24 hours are over (transfer-chat::REQ-012/AC-04).
+    private mutating func afterCancel(_ transfer: Session, isCurrent: Bool, now: Date) {
+        var remains: Session? = transfer
+        if transfer.missing.isEmpty {
+            if transfer.tokens.isEmpty {
+                remains = nil
+            } else if isCurrent {
+                abortUploads(transfer)
+                remains?.uploads = [:]
+                remains?.stoppedAt = transfer.stoppedAt ?? now
+                session = nil
+                waiting[transfer.id] = remains
+                return
+            }
+        }
+        if isCurrent { session = remains } else { waiting[transfer.id] = remains }
+    }
+
+    /// The receiver cancels one of its waiting files (transfer-chat::REQ-012/AC-06): it ends, and is remembered so that
+    /// its sender asking about it learns it. A file of the transfer under way is not waiting and stays as it is. Nil
+    /// when no such file waits.
+    mutating func cancelWaiting(sessionId: String, fileId: String, now: Date) -> OwnCancel? {
+        guard var found = waiting[sessionId], found.missing.contains(fileId), let token = found.tokens[fileId] else { return nil }
+        let partial = found.partials[fileId]?.url
+        found.missing.remove(fileId)
+        found.tokens[fileId] = nil
+        found.partials[fileId] = nil
+        let stoppedAt = found.stoppedAt ?? now
+        rememberCancel(sessionId: sessionId, fileId: fileId, token: token, stoppedAt: stoppedAt)
+        afterCancel(found, isCurrent: false, now: now)
+        return OwnCancel(partial: partial, token: token, stoppedAt: stoppedAt)
+    }
+
+    /// A file the receiver cancelled: until its 24 hours from `stoppedAt` are over, its sender asking about it is
+    /// answered 410 (transfer-chat::REQ-012/AC-06), also after a restart of the app
+    mutating func rememberCancel(sessionId: String, fileId: String, token: String, stoppedAt: Date) {
+        cancelled[Self.cancelKey(sessionId, fileId)] = (token, stoppedAt)
+    }
+
+    private static func cancelKey(_ sessionId: String, _ fileId: String) -> String { "\(sessionId)\n\(fileId)" }
 
     /// Moves the time on: an idle transfer ends, or waits when its sender resumes (transfer-chat::REQ-012/AC-01), and a
     /// waiting one past the wait limit is gone (transfer-chat::REQ-012/AC-05).
@@ -253,6 +315,7 @@ struct SessionManager {
             waiting[id] = nil
             result.expired.append(Self.stopped(transfer, at: transfer.stoppedAt ?? now))
         }
+        cancelled = cancelled.filter { now.timeIntervalSince($0.value.stoppedAt) < LocalSend.waitLimit }
         return result
     }
 

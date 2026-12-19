@@ -297,7 +297,16 @@ private struct MessageRow: View {
 
     @ViewBuilder
     private var footer: some View {
-        if let status = row.showsDelivered ? "status.delivered" : message.statusText {
+        if message.canBeCancelled {
+            // Only a waiting file can be cancelled, on both sides (transfer-chat::REQ-012/AC-06); its card says it waits
+            Button { model.cancel(message) } label: {
+                // Easier to hit than the text is tall, as 重新发送 / Send again
+                Text("common.cancel").fontWeight(.semibold).padding(12).contentShape(.rect)
+            }
+            .foregroundStyle(.accent).padding(-12)
+            .font(.caption)
+            .padding(.horizontal, 4)
+        } else if let status = row.showsDelivered ? "status.delivered" : message.statusText {
             HStack(spacing: 4) {
                 if row.showsDelivered {
                     IconView(.check, size: 13)

@@ -23,6 +23,10 @@ final class StubReceiver: PeerServerDelegate {
     private(set) var answers: [CheckedContinuation<Bool, Never>] = []
     private(set) var texts: [String] = []
     private(set) var events: [String] = []
+    /// How the files that failed here failed, in order
+    private(set) var failures: [ReceiveFailure] = []
+    /// The cancels of waiting files that reached it (DELETE upload)
+    private(set) var deletes = 0
     private var textWaiters: [() -> Void] = []
     private var server: HTTPServer?
     private let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -39,6 +43,7 @@ final class StubReceiver: PeerServerDelegate {
         let routes = PeerServer(receiveDirectory: folder, partialDirectory: folder.appendingPathComponent("partial"))
         routes.delegate = self
         server = HTTPServer(identity: identity.secIdentity) { [weak self] request in
+            if request.path == LocalSend.upload, request.method == "DELETE" { await self?.countDelete() }
             if request.path == LocalSend.upload { await self?.beforeUpload() }
             return await routes.handle(request)
         }
@@ -87,6 +92,8 @@ final class StubReceiver: PeerServerDelegate {
         heldUploads = []
     }
 
+    private func countDelete() { deletes += 1 }
+
     private func beforeUpload() async {
         if holdsUploads { await withCheckedContinuation { heldUploads.append($0) } }
         guard !holds else { return }
@@ -112,7 +119,7 @@ final class StubReceiver: PeerServerDelegate {
     }
     func fileProgress(session: String, fileId: String, received: Int64, total: Int64) {}
     func fileReceived(session: String, fileId: String, at url: URL) { received.append(url) }
-    func fileFailed(session: String, fileId: String, _ failure: ReceiveFailure) {}
+    func fileFailed(session: String, fileId: String, _ failure: ReceiveFailure) { failures.append(failure) }
     func partialKept(session: String, fileId: String, at url: URL) {}
     func filesWaiting(session: String, fileIds: [String], since: Date) {}
     func filesResumed(session: String, fileIds: [String]) {}
@@ -120,11 +127,13 @@ final class StubReceiver: PeerServerDelegate {
 
 /// The whole app, in front, with a stand-in receiver added as a device
 @MainActor
-func withApp(statesMarker: Bool = true, _ body: (AppModel, StubReceiver, String) async throws -> Void) async throws {
+func withApp(
+    statesMarker: Bool = true, storage: Storage = Storage(), _ body: (AppModel, StubReceiver, String) async throws -> Void
+) async throws {
     let stub = try StubReceiver(statesMarker: statesMarker)
     let port = try await stub.start()
     defer { stub.stop() }
-    let model = AppModel(usesMulticast: false)
+    let model = AppModel(usesMulticast: false, storage: storage)
     model.enterForeground()
     defer { model.enterBackground() }
     try await until("the phone's server") { model.isRunning }

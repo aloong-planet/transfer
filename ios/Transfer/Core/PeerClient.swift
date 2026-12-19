@@ -72,6 +72,19 @@ enum HeldAnswer: Equatable, Sendable {
     }
 }
 
+/// What a receiver answers a sender's cancel of a waiting file (DELETE upload, transfer-chat::REQ-012/AC-06)
+enum CancelAnswer: Equatable, Sendable {
+    case status(Int)
+    /// The receiver could not be reached
+    case unreachable
+
+    /// The receiver knows of the cancel: it took it (204), or no longer knows the file (404). Otherwise it is told
+    /// again on a later round.
+    var isTold: Bool {
+        if case .status(let status) = self { status == 204 || status == 404 } else { false }
+    }
+}
+
 /// Requests to peers. Every request checks the peer's certificate against its fingerprint (ADR-0004); only the first
 /// contact with an address the user typed has none to check, and it reports the certificate it saw.
 final class PeerClient: @unchecked Sendable {
@@ -217,6 +230,17 @@ final class PeerClient: @unchecked Sendable {
               let http = response as? HTTPURLResponse else { return .unreachable }
         if http.statusCode == 204, let text = http.value(forHTTPHeaderField: "Upload-Offset"),
            text.allSatisfy(\.isNumber), let held = Int64(text) { return .held(held) }
+        return .status(http.statusCode)
+    }
+
+    /// Tells the receiver this phone cancelled a waiting file (DELETE upload, transfer-chat::REQ-012/AC-06)
+    func cancel(_ target: Target, fileId: String, token: String) async -> CancelAnswer {
+        let request = request(target.address, LocalSend.upload, query: [
+            "sessionId": target.session, "fileId": fileId, "token": token
+        ], method: "DELETE", timeout: LocalSend.connectTimeout)
+        let pin = CertificatePin(expected: target.fingerprint)
+        guard let (_, response) = try? await session(for: target.fingerprint).data(for: request, delegate: pin),
+              let http = response as? HTTPURLResponse else { return .unreachable }
         return .status(http.statusCode)
     }
 
