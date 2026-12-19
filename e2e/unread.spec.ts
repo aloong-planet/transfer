@@ -20,6 +20,7 @@ import { test, expect, type ElectronApplication, type Page } from '@playwright/t
 import { EVT } from '../src/shared/ipc'
 import type { Message } from '../src/shared/message'
 import { openChatWith } from './helpers/open-chat'
+import { sendToWindow } from './helpers/send-to-window'
 import { launchQuiet } from './helpers/quiet-launch'
 
 const LISTED = { fingerprint: 'constructor', alias: 'Odd-PC' }
@@ -29,16 +30,6 @@ let app: ElectronApplication
 let page: Page
 let userData: string
 
-/** Sends the window what the main process sends it */
-function sendToWindow(channel: string, payload: unknown): Promise<void> {
-  return app.evaluate(
-    ({ BrowserWindow }, [ch, p]) => {
-      const main = BrowserWindow.getAllWindows().find((w) => !w.webContents.getURL().includes('overlay'))!
-      main.webContents.send(ch, p)
-    },
-    [channel, payload] as const
-  )
-}
 
 /** An incoming text from `peerFp`, as the main process sends it when it first stores it */
 function incoming(id: string, peerFp: string): Message {
@@ -88,17 +79,17 @@ test.afterAll(async () => {
 
 test("a device's row counts its own unread messages, the total reaches the main process, and focus on its open chat clears it", async () => {
   await openChatWith(app, page, LISTED)
-  await sendToWindow(EVT.windowFocus, false)
+  await sendToWindow(app, EVT.windowFocus, false)
 
-  await sendToWindow(EVT.messageUpserted, incoming('e2e-unread-1', LISTED.fingerprint))
-  await sendToWindow(EVT.messageUpserted, incoming('e2e-unread-2', UNLISTED))
-  await sendToWindow(EVT.messageUpserted, incoming('e2e-unread-3', LISTED.fingerprint))
+  await sendToWindow(app, EVT.messageUpserted, incoming('e2e-unread-1', LISTED.fingerprint))
+  await sendToWindow(app, EVT.messageUpserted, incoming('e2e-unread-2', UNLISTED))
+  await sendToWindow(app, EVT.messageUpserted, incoming('e2e-unread-3', LISTED.fingerprint))
 
   await expect(badgeOf(LISTED.alias)).toHaveText('2')
   await expect.poll(lastBadgeCount).toBe(3)
 
   // The window already showing that chat gains focus: its count goes to zero, the other sender's stays
-  await sendToWindow(EVT.windowFocus, true)
+  await sendToWindow(app, EVT.windowFocus, true)
   await expect(badgeOf(LISTED.alias)).toHaveCount(0)
   await expect.poll(lastBadgeCount).toBe(1)
 })

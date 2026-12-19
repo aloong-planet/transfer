@@ -12,10 +12,11 @@ import { buildDeviceInfo, type Identity } from '@shared/identity'
 import { MulticastDiscovery } from './discovery/multicast'
 import { DeviceRegistry } from './discovery/device-registry'
 import { SessionManager } from './transfer/session'
-import { createHttpServer } from './transfer/http-server'
-import { sendFiles, sendText, registerTo, type SendTarget } from './transfer/http-client'
+import { createHttpServer, sweepReceiver, type HttpServerDeps } from './transfer/http-server'
+import { queryOffset, sendFiles, sendText, uploadFrom, registerTo, type SendTarget } from './transfer/http-client'
 import { ChatService, type ResolvedPeer } from './chat-service'
 import { isDirWritable } from './receive-dir'
+import { sourceError } from './source-error'
 import type { MessageStore } from './db/messages'
 import type { SettingsStore } from './settings'
 import type { Message } from '@shared/message'
@@ -52,6 +53,8 @@ export interface AppCoreOpts {
   multicastPort?: number
   /** 多播绑定接口:不传=自动选真实局域网接口;''=OS 默认(测试隔离用) */
   interfaceAddr?: string
+  /** The receiver's idle timeout and sweep interval; tests shorten them. Default T_IDLE_MS and T_SWEEP_MS */
+  receiverTiming?: { idleMs: number; sweepMs: number }
   events: AppCoreEvents
 }
 
@@ -62,6 +65,11 @@ export class AppCore {
   private server: FastifyInstance | null = null
   private pruneTimer: NodeJS.Timeout | null = null
   private sweepTimer: NodeJS.Timeout | null = null
+  /** What the receiver reports on files that stop or fail, from a request or from the sweep alike */
+  private readonly receiverEvents: Pick<HttpServerDeps, 'onFileFailed' | 'onFilesWaiting'> = {
+    onFileFailed: (fileId, reason) => this.chat.handleFileFailed(fileId, reason),
+    onFilesWaiting: (fileIds, stoppedAt) => this.chat.handleFilesWaiting(fileIds, stoppedAt)
+  }
   private readonly opts: AppCoreOpts
   /** HTTP 服务端口(= announce.port,对方连接用)。EADDRINUSE 时向上回退,故非 readonly */
   private httpPort: number
@@ -81,7 +89,7 @@ export class AppCore {
       now,
       offlineKeepMs: minutesToKeepMs(opts.settings.getOfflineKeepMinutes())
     })
-    this.sessions = new SessionManager({ now })
+    this.sessions = new SessionManager({ now, idleTimeoutMs: opts.receiverTiming?.idleMs })
 
     // 聊天编排:持久化 + 发送/接收/确认 + 挂起 resolver 表
     this.chat = new ChatService({
@@ -90,7 +98,9 @@ export class AppCore {
       sender: {
         sendFiles: (target, files, onProgress, onAccepted) =>
           sendFiles(target, this.selfInfo(), files, onProgress, onAccepted),
-        sendText: (target, text) => sendText(target, this.selfInfo(), text)
+        sendText: (target, text) => sendText(target, this.selfInfo(), text),
+        queryOffset,
+        uploadFrom
       },
       writeTextFile: opts.writeTextFile,
       resolvePeer: (fp) => this.resolvePeer(fp),
@@ -112,6 +122,7 @@ export class AppCore {
           return false
         }
       },
+      sourceError,
       onMessageUpserted: (msg) => opts.events.onMessageUpserted(msg),
       onProgress: (p) => opts.events.onProgress?.(p)
     })
@@ -208,7 +219,8 @@ export class AppCore {
         onAutoAccept: (files, from) => this.chat.handleAutoAccept(files, from),
         onRegister: (info, address) => this.handleDevice(info, address),
         onFileDone: (i) => this.chat.handleFileDone(i.fileId, i.path),
-        onFileFailed: (fileId, reason) => this.chat.handleFileFailed(fileId, reason),
+        ...this.receiverEvents,
+        onFilesResumed: (fileIds) => this.chat.handleFilesResumed(fileIds),
         onFileProgress: (fileId, received, total) =>
           this.chat.handleReceiveProgress(fileId, received, total)
       })
@@ -225,7 +237,10 @@ export class AppCore {
         const { changed } = this.registry.prune()
         if (changed) this.emitDevices()
       }, 5_000)
-      this.sweepTimer = setInterval(() => this.sessions.sweep(), T_SWEEP_MS)
+      this.sweepTimer = setInterval(
+        () => void sweepReceiver(this.sessions, this.receiverEvents),
+        this.opts.receiverTiming?.sweepMs ?? T_SWEEP_MS
+      )
     } catch (err) {
       await this.stop()
       throw err

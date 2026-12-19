@@ -24,7 +24,9 @@ const FAILED_KEY: Record<ErrorReason, TKey> = {
   'rate-limited': 'chat.failed.rateLimited',
   'peer-error': 'chat.failed.peerError',
   'file-missing': 'chat.failed.fileMissing',
-  'no-permission': 'chat.failed.noPermission'
+  'no-permission': 'chat.failed.noPermission',
+  interrupted: 'chat.failed.interrupted',
+  cancelled: 'chat.failed.cancelled'
 }
 
 /**

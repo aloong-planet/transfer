@@ -42,6 +42,11 @@ export const T_CONNECT_MS = 10_000
  * 等自己超时。这条序关系由 protocol.test.ts 锁住。
  */
 export const T_UPLOAD_IDLE_MS = 45_000
+/** How long a waiting file waits, from when it stopped (transfer-chat::REQ-012/AC-05) */
+export const T_WAIT_MAX_MS = 24 * 60 * 60_000
+/** How often a sender looks again whether the receiver of a waiting file is back (transfer-chat::REQ-012/AC-02) */
+export const T_RESUME_RETRY_MS = 5_000
+
 /**
  * 聊天流内确认超时(DESIGN §11.2.3):用户在聊天流里点接收/拒绝的等待窗口。
  * 同时作为挂起 resolver 超时 + SessionManager pending 超时。比旧的 30s 弹框大得多,

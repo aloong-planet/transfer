@@ -48,7 +48,9 @@ export const MESSAGE_COLUMNS = {
   transfer_id: 'TEXT',
   created_at: 'INTEGER NOT NULL',
   /** 传输总耗时(毫秒)。终态时写入;升级前的老消息为 null */
-  duration_ms: 'INTEGER'
+  duration_ms: 'INTEGER',
+  /** Milliseconds since the epoch when the file's transfer stopped, from which its 24 hours count (transfer-chat::REQ-012/AC-05) */
+  stopped_at: 'INTEGER'
 } as const
 
 /**
@@ -66,7 +68,8 @@ const RECORDS_DURATION: Record<MessageStatus, boolean> = {
   done: true,
   failed: true,
   rejected: false,
-  expired: false
+  expired: false,
+  waiting: false // not over: the time keeps counting until it ends
 }
 
 interface Row {
@@ -238,7 +241,7 @@ export class MessageStore {
   updateStatus(
     id: string,
     status: MessageStatus,
-    extra?: { errorReason?: ErrorReason; filePath?: string }
+    extra?: { errorReason?: ErrorReason; filePath?: string; stoppedAt?: number }
   ): Message | null {
     const cur = this.get(id)
     if (!cur) return null
@@ -263,8 +266,10 @@ export class MessageStore {
     if (TERMINAL_FOR_START.has(status)) this.startedAt.delete(id)
 
     this.db
-      .prepare(`UPDATE messages SET status=?, error_reason=?, file_path=?, duration_ms=? WHERE id=?`)
-      .run(status, errorReason, filePath, durationMs, id)
+      .prepare(
+        `UPDATE messages SET status=?, error_reason=?, file_path=?, duration_ms=?, stopped_at=COALESCE(?, stopped_at) WHERE id=?`
+      )
+      .run(status, errorReason, filePath, durationMs, extra?.stoppedAt ?? null, id)
     return { ...cur, status, errorReason, filePath, durationMs }
   }
 
@@ -287,6 +292,19 @@ export class MessageStore {
       .prepare(`SELECT id FROM messages WHERE status='pending'`)
       .all() as unknown as { id: string }[]
     for (const { id } of rows) this.updateStatus(id, 'expired')
+    return rows.length
+  }
+
+  /**
+   * At start (transfer-chat::REQ-012/AC-07): the files that were waiting or being transferred when the
+   * app closed fail as interrupted. A sent file is `accepted` while it is transferred, so a request
+   * still being asked about (`pending`) is not among them; expireAllPending handles that one.
+   */
+  interruptUnfinished(): number {
+    const rows = this.db
+      .prepare(`SELECT id FROM messages WHERE type='file' AND status IN ('waiting','accepted')`)
+      .all() as unknown as { id: string }[]
+    for (const { id } of rows) this.updateStatus(id, 'failed', { errorReason: 'interrupted' })
     return rows.length
   }
 

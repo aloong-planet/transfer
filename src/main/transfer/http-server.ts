@@ -6,8 +6,15 @@
 import Fastify, { type FastifyInstance } from 'fastify'
 import { EP, isPeerFingerprint } from '@shared/protocol'
 import type { DeviceInfo, PrepareUploadRequest } from '@shared/types'
-import { SessionManager } from './session'
-import { receiveFileToDir } from './receive-file'
+import { SessionManager, type SweepResult } from './session'
+import {
+  appendToPartial,
+  completePartial,
+  discardPartial,
+  heldBytes,
+  ReceiveError,
+  reservePartial
+} from './receive-file'
 import { isTextMessage, extractText } from './text-message'
 
 export interface HttpServerDeps {
@@ -34,7 +41,11 @@ export interface HttpServerDeps {
     peerFp: string
   }) => void
   /** 文件落盘失败回调(③-C):对应消息转 failed */
-  onFileFailed?: (fileId: string, reason: 'enospc' | 'sha256') => void
+  onFileFailed?: (fileId: string, reason: ReceiveFailure) => void
+  /** A resumable transfer stopped: its files not yet received wait (transfer-chat::REQ-012/AC-01) */
+  onFilesWaiting?: (fileIds: string[], stoppedAt: number) => void
+  /** A waiting transfer continues: its files are being received again (transfer-chat::REQ-012/AC-02) */
+  onFilesResumed?: (fileIds: string[]) => void
   /** 接收进度回调(§12.3):fileId + 已接收/总字节 */
   onFileProgress?: (fileId: string, received: number, total: number) => void
   /** 收到自动接收文件请求时(供入库 recv accepted 消息);需在落盘前拿到 alias */
@@ -47,6 +58,35 @@ export interface HttpServerDeps {
   onTextMessage?: (text: string, fromInfo: DeviceInfo) => void
   /** 自动接收判定(DESIGN §11.2):非文本文件是否全部可自动收(需目录可写预检由调用方内含) */
   shouldAutoAcceptFiles?: (files: PrepareUploadRequest['files']) => boolean
+}
+
+/** Why a file being received failed */
+export type ReceiveFailure = 'enospc' | 'sha256' | 'interrupted' | 'cancelled'
+
+/** Query of upload, HEAD upload and DELETE upload */
+function uploadQuery(q: Record<string, string | undefined>): { sessionId: string; fileId: string; token: string } | null {
+  const { sessionId, fileId, token } = q
+  return sessionId && fileId && token ? { sessionId, fileId, token } : null
+}
+
+/**
+ * Advances the receiver's timeouts (AppCore runs it every T_SWEEP_MS): a resumable transfer idle past
+ * the timeout waits (transfer-chat::REQ-012/AC-01); a plain one, and a waiting one past its 24 hours,
+ * fail as interrupted and their bytes are deleted (transfer-chat::REQ-015, transfer-chat::REQ-012/AC-05).
+ */
+export async function sweepReceiver(
+  sessions: SessionManager,
+  deps: Pick<HttpServerDeps, 'onFilesWaiting' | 'onFileFailed'>
+): Promise<SweepResult> {
+  const r = sessions.sweep()
+  if (r.waiting) deps.onFilesWaiting?.(r.waiting.fileIds, r.waiting.stoppedAt)
+  for (const gone of [r.cleared, ...r.waitExpired]) {
+    if (!gone) continue
+    // the bytes go before the file shows as failed
+    await Promise.all(gone.partials.map(discardPartial))
+    for (const id of gone.fileIds) deps.onFileFailed?.(id, 'interrupted')
+  }
+  return r
 }
 
 export function createHttpServer(deps: HttpServerDeps): FastifyInstance {
@@ -150,16 +190,21 @@ export function createHttpServer(deps: HttpServerDeps): FastifyInstance {
       deps.sessions.onCancel(result.sessionId)
       return reply
     }
-    return reply.code(200).send({ sessionId: result.sessionId, files: result.files })
+    // The resume extension (ADR-0028): only for a sender that resumes
+    const answer =
+      result.resume === undefined
+        ? { sessionId: result.sessionId, files: result.files }
+        : { sessionId: result.sessionId, files: result.files, resume: result.resume }
+    return reply.code(200).send(answer)
   })
 
-  // POST /upload?sessionId=&fileId=&token= — 裸二进制
+  // POST /upload?sessionId=&fileId=&token= — 裸二进制;with `Upload-Offset`, the file from that byte on (ADR-0028)
   app.post(EP.upload, async (req, reply) => {
-    const q = req.query as Record<string, string | undefined>
-    const { sessionId, fileId, token } = q
-    if (!sessionId || !fileId || !token) {
+    const q = uploadQuery(req.query as Record<string, string | undefined>)
+    if (!q) {
       return reply.code(400).send({ message: 'Missing query params' })
     }
+    const { sessionId, fileId, token } = q
 
     const decision = deps.sessions.onUpload(sessionId, fileId, token, req.ip)
     if (decision.kind === 'reject') {
@@ -177,13 +222,38 @@ export function createHttpServer(deps: HttpServerDeps): FastifyInstance {
       return reply.code(200).send()
     }
 
+    const rawOffset = req.headers['upload-offset']
+    const wanted = rawOffset === undefined ? 0 : Number(rawOffset)
+    if (rawOffset !== undefined && (typeof rawOffset !== 'string' || !/^\d+$/.test(rawOffset) || !Number.isSafeInteger(wanted))) {
+      return reply.code(400).send({ message: 'Invalid Upload-Offset' })
+    }
+    // One request per file at a time: a second one would write into the same bytes
+    const done = deps.sessions.registerUpload(sessionId, fileId, () => req.raw.destroy())
+    if (!done) {
+      return reply.code(409).header('connection', 'close').send({ message: 'Upload in progress' })
+    }
+
+    let partial = deps.sessions.partialOf(sessionId, fileId)
     try {
-      const total = Number(req.headers['content-length']) || decision.fileMeta.size || 0
-      const res = await receiveFileToDir(
+      if (rawOffset !== undefined) {
+        const held = partial ? await heldBytes(partial) : 0
+        if (held !== wanted) {
+          return reply
+            .code(409)
+            .header('upload-offset', String(held))
+            .header('connection', 'close')
+            .send({ message: 'Upload-Offset differs from the bytes held' })
+        }
+      }
+      if (!partial) {
+        partial = await reservePartial(decision.fileMeta.fileName, deps.receiveDir())
+        deps.sessions.holdPartial(sessionId, fileId, partial)
+      }
+      const total = decision.fileMeta.size || wanted + (Number(req.headers['content-length']) || 0)
+      await appendToPartial(
         req.raw,
-        decision.fileMeta.fileName,
-        deps.receiveDir(),
-        decision.fileMeta.sha256,
+        partial,
+        wanted,
         (received, tot) => {
           // 字节在流动 = 会话不空闲。放在这里而不是 app-core 的进度处理里:
           // 空闲判定属传输层,且这里是唯一能拿到"确实收到了字节"的位置(见 SessionManager.touch)
@@ -192,6 +262,7 @@ export function createHttpServer(deps: HttpServerDeps): FastifyInstance {
         },
         total
       )
+      const res = await completePartial(partial, decision.fileMeta.sha256)
       // S3:落盘期间会话可能已被 cancel。markReceived 校验 sessionId,
       // 会话已不在则 done=false 且不触发 onFileDone(避免 cancel 后误报完成)。
       const { stillActive } = deps.sessions.markReceived(sessionId, fileId)
@@ -205,14 +276,50 @@ export function createHttpServer(deps: HttpServerDeps): FastifyInstance {
         })
       return reply.code(200).send()
     } catch (err) {
-      // S1:落盘/校验失败 → 清理会话,不让 fileId 悬挂到 idle 超时(DESIGN §7)
       req.log.error(err)
-      deps.sessions.onUploadFailed(sessionId)
-      // ③-C:通知对应消息转 failed,不留"已接收"假象。sha256 不符归 sha256,其余归 enospc
-      const reason = String((err as Error)?.message).includes('sha256') ? 'sha256' : 'enospc'
-      deps.onFileFailed?.(fileId, reason)
+      const kind = err instanceof ReceiveError ? err.kind : 'disk'
+      // A broken connection of a transfer that resumes keeps the bytes: the file waits
+      // (transfer-chat::REQ-012/AC-01, REQ-013/AC-01). Also when the transfer went waiting meanwhile.
+      if (kind === 'connection' && deps.sessions.keeps(sessionId, fileId)) return reply
+      if (partial) await discardPartial(partial)
+      deps.sessions.dropPartial(sessionId, fileId)
+      // This file ends alone, at once rather than at the idle timeout; the other files of the transfer go
+      // on (section B, section C). A transfer that is no longer current was ended by whoever ended it (a
+      // cancel, a timeout), which reports its files.
+      if (deps.sessions.onUploadFailed(sessionId, fileId).failed) {
+        // ③-C:通知对应消息转 failed,不留"已接收"假象
+        const reason: ReceiveFailure = kind === 'sha256' ? 'sha256' : kind === 'disk' ? 'enospc' : 'interrupted'
+        deps.onFileFailed?.(fileId, reason)
+      }
       return reply.code(500).send({ message: 'Failed to receive file' })
+    } finally {
+      done()
     }
+  })
+
+  // HEAD /upload?sessionId=&fileId=&token= — how many bytes are held for a file (ADR-0028)
+  app.head(EP.upload, async (req, reply) => {
+    const q = uploadQuery(req.query as Record<string, string | undefined>)
+    if (!q) return reply.code(400).send()
+    const answer = deps.sessions.resumeQuery(q.sessionId, q.fileId, q.token, req.ip)
+    if (answer.kind === 'reject') return reply.code(answer.status).send()
+    if (answer.resumed) deps.onFilesResumed?.(answer.resumed)
+    if (answer.kind === 'received') return reply.code(204).header('upload-offset', String(answer.size)).send()
+    const partial = deps.sessions.partialOf(q.sessionId, q.fileId)
+    const held = partial ? await heldBytes(partial) : 0
+    return reply.code(204).header('upload-offset', String(held)).send()
+  })
+
+  // DELETE /upload?sessionId=&fileId=&token= — the sender cancelled a waiting file (transfer-chat::REQ-012/AC-06)
+  app.delete(EP.upload, async (req, reply) => {
+    const q = uploadQuery(req.query as Record<string, string | undefined>)
+    if (!q) return reply.code(400).send()
+    const r = deps.sessions.cancelFile(q.sessionId, q.fileId, q.token)
+    if (r.kind === 'unknown') return reply.code(404).send()
+    // transfer-chat::REQ-013/AC-02: the bytes held go at once
+    if (r.partial) await discardPartial(r.partial)
+    deps.onFileFailed?.(q.fileId, 'cancelled')
+    return reply.code(204).send()
   })
 
   // POST /cancel?sessionId=

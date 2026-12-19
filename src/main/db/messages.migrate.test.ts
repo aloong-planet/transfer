@@ -51,6 +51,25 @@ const HISTORY_SCHEMAS: Array<{ name: string; ddl: string }> = [
       transfer_id  TEXT,
       created_at   INTEGER NOT NULL
     );`
+  },
+  {
+    name: 'v2 — 14 列,加了 duration_ms(续传之前)',
+    ddl: `CREATE TABLE IF NOT EXISTS messages (
+        id TEXT PRIMARY KEY,
+        type TEXT NOT NULL,
+        direction TEXT NOT NULL,
+        peer_fp TEXT NOT NULL,
+        peer_alias TEXT NOT NULL,
+        content TEXT,
+        file_name TEXT,
+        file_size INTEGER,
+        file_path TEXT,
+        status TEXT NOT NULL,
+        error_reason TEXT,
+        transfer_id TEXT,
+        created_at INTEGER NOT NULL,
+        duration_ms INTEGER
+      );`
   }
 ]
 

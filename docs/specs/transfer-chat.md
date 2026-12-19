@@ -329,6 +329,8 @@ Resuming an interrupted transfer (transfer-chat::REQ-012 to transfer-chat::REQ-0
 | `POST /api/localsend/v2/upload?…` with the header `Upload-Offset: <bytes>` | The body is the file from that byte on. 409 with `Upload-Offset` set to the bytes held when it differs from them. A request without the header is a plain upload from the first byte, and the receiver drops any bytes it held for the file. |
 | `DELETE /api/localsend/v2/upload?sessionId=…&fileId=…&token=…` | The sender cancelled that waiting file (transfer-chat::REQ-012/AC-06); sent once the receiver is reachable again. 204, and 404 when the receiver no longer knows it. |
 
+While a request to upload a file is still in flight, the receiver answers 409 to another request for that file: to `HEAD`, ending the request in flight; to `POST`, with no `Upload-Offset` in the answer.
+
 Two lanes (transfer-chat::REQ-016). Every device info Transfer sends, the announcement and the body and answer of `POST /api/localsend/v2/register`, carries `textsAlongsideFiles: true` ([discovery::REQ-001/AC-02](discovery.md)). A device info without that field, or with any other value, does not state it.
 
 Persisted on the desktop: four nullable columns of the messages table (ADR-0021). A version that does not know `waiting`, `interrupted` or `cancelled` reads them as values outside the union, which section H covers.
@@ -340,7 +342,7 @@ Persisted on the desktop: four nullable columns of the messages table (ADR-0021)
 | `sha256` | TEXT | A received file: the SHA-256 the sender stated, which a resend must match to continue. |
 | `stopped_at` | INTEGER | Milliseconds since the epoch when the file's transfer stopped, from which the 24 hours of transfer-chat::REQ-012/AC-05 and transfer-chat::REQ-013/AC-01 count. |
 
-`status` gains `waiting`, and `error_reason` gains `interrupted` (传输中断 / Transfer interrupted) and `cancelled` (已取消 / Cancelled). At start a `waiting` message turns `failed` with `interrupted`.
+`status` gains `waiting`, and `error_reason` gains `interrupted` (传输中断 / Transfer interrupted) and `cancelled` (已取消 / Cancelled). At start a `waiting` message turns `failed` with `interrupted`. A sent file is stored as `accepted` from the receiver's acceptance while it is transferred, and as `waiting` while it waits; at start a file message stored as `accepted` also turns `failed` with `interrupted`.
 
 ## 测试决策
 

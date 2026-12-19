@@ -30,6 +30,7 @@ import type { TransferApi } from '../src/preload'
 import { EVT } from '../src/shared/ipc'
 import type { RemoteDevice } from '../src/shared/types'
 import { launchQuiet } from './helpers/quiet-launch'
+import { sendToWindow } from './helpers/send-to-window'
 
 let app: ElectronApplication
 let page: Page
@@ -71,13 +72,7 @@ async function showDevice(fingerprint: string, name: string): Promise<void> {
   }
   const row = rowOf(name)
   await expect(async () => {
-    await app.evaluate(
-      ({ BrowserWindow }, [channel, d]) => {
-        const main = BrowserWindow.getAllWindows().find((w) => !w.webContents.getURL().includes('overlay'))!
-        main.webContents.send(channel, [d])
-      },
-      [EVT.devicesUpdated, device] as const
-    )
+    await sendToWindow(app, EVT.devicesUpdated, [device])
     await expect(row).toBeVisible({ timeout: 500 })
     await page.evaluate(() => (window as unknown as { transfer: TransferApi }).transfer.listDevices())
     await expect(row).toBeVisible({ timeout: 500 })

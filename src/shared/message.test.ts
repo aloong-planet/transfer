@@ -17,7 +17,7 @@ import { test, expect, describe } from 'vitest'
 import { isTerminal, isTransferring, canRespond } from './message'
 import type { Direction, MessageStatus } from './message'
 
-/** 七个状态,手写枚举(与 MessageStatus 联合成员一一对应) */
+/** 八个状态,手写枚举(与 MessageStatus 联合成员一一对应) */
 const STATUSES: readonly MessageStatus[] = [
   'pending',
   'accepted',
@@ -25,7 +25,8 @@ const STATUSES: readonly MessageStatus[] = [
   'sent',
   'done',
   'failed',
-  'expired'
+  'expired',
+  'waiting'
 ]
 
 describe('isTerminal', () => {
@@ -37,7 +38,9 @@ describe('isTerminal', () => {
     done: true,
     failed: true,
     rejected: true,
-    expired: true
+    expired: true,
+    // transfer-chat::REQ-012/AC-02: a waiting file still continues, so it is not over
+    waiting: false
   }
 
   for (const s of STATUSES) {
@@ -62,7 +65,9 @@ describe('isTransferring', () => {
     done: false,
     failed: false,
     rejected: false,
-    expired: false
+    expired: false,
+    // transfer-chat::REQ-012/AC-01: a waiting file keeps its progress bar where it stopped
+    waiting: true
   }
 
   for (const s of STATUSES) {
@@ -74,7 +79,7 @@ describe('isTransferring', () => {
 
 describe('canRespond', () => {
   // 改造前:App.tsx 的 canRespond = direction === 'recv' && status === 'pending'
-  // 十四种组合逐条列出,不用"recv 且 pending"的规则反算(那是实现同款算法)。
+  // 十六种组合逐条列出,不用"recv 且 pending"的规则反算(那是实现同款算法)。
   const CASES: ReadonlyArray<[Direction, MessageStatus, boolean]> = [
     ['recv', 'pending', true],
     ['recv', 'accepted', false],
@@ -83,13 +88,15 @@ describe('canRespond', () => {
     ['recv', 'done', false],
     ['recv', 'failed', false],
     ['recv', 'expired', false],
+    ['recv', 'waiting', false],
     ['sent', 'pending', false],
     ['sent', 'accepted', false],
     ['sent', 'rejected', false],
     ['sent', 'sent', false],
     ['sent', 'done', false],
     ['sent', 'failed', false],
-    ['sent', 'expired', false]
+    ['sent', 'expired', false],
+    ['sent', 'waiting', false]
   ]
 
   for (const [direction, status, expected] of CASES) {

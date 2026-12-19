@@ -206,6 +206,10 @@ export const T_IDLE_MS        = 30_000      // 接收方会话空闲超时(收�
 export const T_SWEEP_MS       = 5_000       // 推进会话超时的扫描间隔(判空闲的上界 = T_IDLE + T_SWEEP)
 export const T_UPLOAD_IDLE_MS = 45_000      // 发送方单个 upload 的空闲超时(> 上界 + 余量)
 export const T_CONNECT_MS     = 10_000      // 建连级短超时,握手成功后必须清除
+
+// 续传(ADR-0028):不是传输的超时,而是等待连接的上限与重试周期
+export const T_WAIT_MAX_MS     = 24 * 60 * 60_000  // 一个等待连接的文件,自停下起最多等这么久,到期两端都转失败(传输中断)
+export const T_RESUME_RETRY_MS = 5_000             // 发送方隔多久再看一次等待中文件的接收方回来没有
 ```
 
 ---

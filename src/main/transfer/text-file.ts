@@ -45,7 +45,9 @@ const ENDED_UNDELIVERED: Record<MessageStatus, boolean> = {
   done: false,
   failed: true,
   rejected: true,
-  expired: true
+  expired: true,
+  // still continues (transfer-chat::REQ-012/AC-02)
+  waiting: false
 }
 
 /**

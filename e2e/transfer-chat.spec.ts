@@ -1,7 +1,7 @@
 // e2e: a text over 32 KiB sent as a .txt file (spec transfer-chat, section E, and
-// transfer-chat::REQ-006/AC-03), and which icon a file name gets (transfer-chat::REQ-011/AC-01). The rest of
-// this feature runs without Electron (chat-service, text-file, app-core.e2e); what only the real main
-// process and window show is checked here.
+// transfer-chat::REQ-006/AC-03), which icon a file name gets (transfer-chat::REQ-011/AC-01), and how a waiting
+// file shows (transfer-chat::REQ-012/AC-01). The rest of this feature runs without Electron (chat-service,
+// text-file, app-core.e2e); what only the real main process and window show is checked here.
 //
 // Runs without disturbing the user: each case has its own userData, and TRANSFER_E2E_QUIET is set
 // (see ui-icons.spec.ts).
@@ -11,7 +11,10 @@ import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { test, expect, type Locator, type Page } from '@playwright/test'
 import { MessageStore } from '../src/main/db/messages'
+import { EVT } from '../src/shared/ipc'
+import type { Message } from '../src/shared/message'
 import { openChatWith } from './helpers/open-chat'
+import { sendToWindow } from './helpers/send-to-window'
 import { launchQuiet } from './helpers/quiet-launch'
 
 interface SentMessage {
@@ -284,6 +287,49 @@ test('a file name with no extension gets the plain file icon, in a file bubble a
       await expect(rowOf(name), name).toBeVisible()
       expect.soft(await drawnBy(rowOf(name)), `${name} on the Received Files page`).toBe(icon)
     }
+  } finally {
+    await app.close()
+    rmSync(userData, { recursive: true, force: true })
+  }
+})
+
+// transfer-chat::REQ-012/AC-01: a file whose transfer has stopped keeps its bar where it stopped and says it
+// waits in place of the speed. Which files go waiting is decided in chat-service (chat-service.resume.test.ts);
+// this case holds the window's part: the message events the main process sends reach the bubble, and a waiting
+// file is not treated as finished, so the progress it had is kept.
+test('a sent file that goes waiting keeps its bar where it stopped and says it waits in place of the speed', async () => {
+  const PEER = 'e2e-waiting-peer-fingerprint'
+  const userData = mkdtempSync(join(tmpdir(), 'transfer-waiting-e2e-'))
+  writeFileSync(join(userData, 'settings.json'), JSON.stringify({ language: 'zh' }))
+  const { app, page } = await launchQuiet(userData)
+  const message = (status: Message['status']): Message => ({
+    id: 'e2e-waiting-1',
+    type: 'file',
+    direction: 'sent',
+    peerFp: PEER,
+    peerAlias: 'E2E Waiting Peer',
+    content: null,
+    fileName: 'video.mp4',
+    fileSize: 1000,
+    filePath: '/nowhere/video.mp4',
+    status,
+    errorReason: null,
+    transferId: null,
+    createdAt: Date.now(),
+    durationMs: null
+  })
+  try {
+    await openChatWith(app, page, { fingerprint: PEER, alias: 'E2E Waiting Peer' })
+    const bubble = page.getByTestId('file-bubble').filter({ hasText: 'video.mp4' })
+
+    await sendToWindow(app, EVT.messageUpserted, message('accepted'))
+    await sendToWindow(app, EVT.progress, { messageId: 'e2e-waiting-1', sent: 400, total: 1000, direction: 'send', elapsedMs: 1000 })
+    await expect(bubble.getByText('40%', { exact: true })).toBeVisible()
+    await expect(bubble.getByTestId('file-waiting')).toHaveCount(0)
+
+    await sendToWindow(app, EVT.messageUpserted, message('waiting'))
+    await expect(bubble.getByTestId('file-waiting')).toHaveText('等待连接…')
+    await expect(bubble.getByText('40%', { exact: true })).toBeVisible()
   } finally {
     await app.close()
     rmSync(userData, { recursive: true, force: true })

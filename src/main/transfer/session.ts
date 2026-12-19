@@ -4,10 +4,11 @@
 // 时间通过注入的 now() 获取,超时通过 sweep(now) 主动推进 —— 因此完全可单测。
 
 import type { FileMeta } from '@shared/types'
-import { T_ACCEPT_MS, T_IDLE_MS } from '@shared/protocol'
+import { T_ACCEPT_MS, T_IDLE_MS, T_WAIT_MAX_MS } from '@shared/protocol'
+import type { PartialFile } from './receive-file'
 import { generateSessionId, generateToken } from '@shared/identity'
 
-export type SessionPhase = 'pending' | 'active'
+export type SessionPhase = 'pending' | 'active' | 'waiting'
 
 export interface PendingRequest {
   /** 发送方来源 IP(用于 IP 绑定与重试识别) */
@@ -34,7 +35,41 @@ interface Session {
   pending: Set<string>
   /** 最近一次活动时间(pending 起算弹框超时;active 起算空闲超时) */
   lastActivity: number
+  /** Every requested file carries a resumeKey: the sender resumes (transfer-chat::REQ-015) */
+  resumable: boolean
+  /** fileId → the bytes held for it so far */
+  partials: Map<string, PartialFile>
+  /** fileId → aborts that file's upload request while it is in flight */
+  uploads: Map<string, () => void>
+  /** When the transfer stopped and no byte has flowed since; its 24 hours count from here (transfer-chat::REQ-012/AC-05) */
+  stoppedAt: number | null
 }
+
+/** The files of a transfer that stopped before all of them arrived */
+export interface StoppedFiles {
+  sessionId: string
+  /** The accepted files not yet received */
+  fileIds: string[]
+  stoppedAt: number
+  /** The bytes held for those files */
+  partials: PartialFile[]
+}
+
+export interface SweepResult {
+  expired: 'dialog' | 'idle' | null
+  /** A plain transfer idle past the timeout, cleared (transfer-chat::REQ-015) */
+  cleared?: StoppedFiles
+  /** A resumable transfer idle past the timeout, now waiting (transfer-chat::REQ-012/AC-01) */
+  waiting?: StoppedFiles
+  /** Waiting transfers past their limit, now gone (transfer-chat::REQ-012/AC-05) */
+  waitExpired: StoppedFiles[]
+}
+
+/** The answer to a sender asking how many bytes are held for a file (HEAD upload, ADR-0028) */
+export type ResumeAnswer =
+  | { kind: 'held'; resumed?: string[] } // the bytes held (partialOf); `resumed`: the files of a waiting transfer that continues now
+  | { kind: 'received'; size: number; resumed?: string[] } // the file arrived whole; `resumed` as for held
+  | { kind: 'reject'; status: 403 | 404 | 409 }
 
 // ── prepare-upload 决策结果 ────────────────────────────────
 export type PrepareDecision =
@@ -43,7 +78,13 @@ export type PrepareDecision =
 
 // ── 用户响应结果 ──────────────────────────────────────────
 export type RespondResult =
-  | { kind: 'accepted'; sessionId: string; files: Record<string, string> } // 200 + token map
+  | {
+      kind: 'accepted'
+      sessionId: string
+      files: Record<string, string>
+      /** Only for a sender that resumes: fileId → bytes held (ADR-0028) */
+      resume?: Record<string, number>
+    } // 200 + token map
   | { kind: 'accepted-empty' } // 204:接受但无文件要传(文本消息/接受但选0文件),会话已 clear
   | { kind: 'rejected' } // 403(全拒绝 / 无有效 transferId)
 
@@ -56,6 +97,8 @@ export interface SessionManagerOpts {
   now: () => number
   dialogTimeoutMs?: number
   idleTimeoutMs?: number
+  /** How long a waiting transfer waits (transfer-chat::REQ-012/AC-05) */
+  waitMaxMs?: number
 }
 
 /**
@@ -65,14 +108,21 @@ export class SessionManager {
   private session: Session | null = null
   /** transferId(本地) -> sessionId,弹框响应用;pending 阶段 sessionId 尚未对外暴露 */
   private transferId: string | null = null
+  /**
+   * Waiting transfers, sessionId → session. They are outside the single session: a waiting transfer does
+   * not keep the receiver busy (transfer-chat::REQ-012/AC-04).
+   */
+  private readonly waiting = new Map<string, Session>()
   private readonly now: () => number
   private readonly dialogTimeoutMs: number
   private readonly idleTimeoutMs: number
+  private readonly waitMaxMs: number
 
   constructor(opts: SessionManagerOpts) {
     this.now = opts.now
     this.dialogTimeoutMs = opts.dialogTimeoutMs ?? T_ACCEPT_MS
     this.idleTimeoutMs = opts.idleTimeoutMs ?? T_IDLE_MS
+    this.waitMaxMs = opts.waitMaxMs ?? T_WAIT_MAX_MS
   }
 
   /** 当前会话快照(测试/调试用) */
@@ -99,6 +149,7 @@ export class SessionManager {
 
     const transferId = generateSessionId()
     this.transferId = transferId
+    const metas = Object.values(req.files)
     this.session = {
       phase: 'pending',
       sessionId: generateSessionId(),
@@ -107,7 +158,11 @@ export class SessionManager {
       requested: new Map(Object.entries(req.files)),
       accepted: new Map(),
       pending: new Set(),
-      lastActivity: this.now()
+      lastActivity: this.now(),
+      resumable: metas.length > 0 && metas.every((f) => typeof f?.resumeKey === 'string'),
+      partials: new Map(),
+      uploads: new Map(),
+      stoppedAt: null
     }
     return { kind: 'ask', transferId }
   }
@@ -151,7 +206,10 @@ export class SessionManager {
     const files = Object.fromEntries(s.accepted)
     s.phase = 'active'
     s.lastActivity = this.now()
-    return { kind: 'accepted', sessionId: s.sessionId, files }
+    if (!s.resumable) return { kind: 'accepted', sessionId: s.sessionId, files }
+    // Nothing is held under a new request yet: matching kept bytes to a resend is transfer-chat::REQ-014/AC-04
+    const resume = Object.fromEntries(valid.map((id) => [id, 0]))
+    return { kind: 'accepted', sessionId: s.sessionId, files, resume }
   }
 
   /**
@@ -195,6 +253,114 @@ export class SessionManager {
     const s = this.session
     if (!s || s.sessionId !== sessionId || s.phase !== 'active') return
     s.lastActivity = this.now()
+    s.stoppedAt = null
+  }
+
+  /**
+   * A sender asks how many bytes are held for a file (HEAD upload, ADR-0028). A waiting transfer
+   * continues on this answer, from whatever address presents the file's token (transfer-chat::REQ-012/AC-03),
+   * unless another request holds the receiver (409, transfer-chat::REQ-012/AC-04). A file in progress
+   * keeps the rule that the address must match too.
+   */
+  resumeQuery(sessionId: string, fileId: string, token: string, remoteIp: string): ResumeAnswer {
+    const active = this.session?.sessionId === sessionId && this.session.phase === 'active' ? this.session : null
+    const s = active ?? this.waiting.get(sessionId)
+    if (!s) return { kind: 'reject', status: 404 }
+    const expected = s.accepted.get(fileId)
+    if (expected === undefined) return { kind: 'reject', status: 404 }
+    if (expected !== token) return { kind: 'reject', status: 403 }
+    if (active && active.remoteIp !== remoteIp) return { kind: 'reject', status: 403 }
+    const received = !s.pending.has(fileId)
+    const size = s.requested.get(fileId)?.size ?? 0
+    if (active && received) return { kind: 'received', size }
+    if (active) {
+      // The sender asks again: the request it had in flight for this file is gone on its side. Drop
+      // it here too, so that no late byte lands after the answer; it asks again shortly.
+      const inFlight = active.uploads.get(fileId)
+      if (inFlight) {
+        active.uploads.delete(fileId)
+        inFlight()
+        return { kind: 'reject', status: 409 }
+      }
+      return { kind: 'held' }
+    }
+    // A waiting transfer continues only when the receiver is free, whichever of its files is asked about:
+    // the sender confirms a file that arrived whole with an upload too, which only a current transfer takes
+    if (this.session) return { kind: 'reject', status: 409 }
+    this.waiting.delete(sessionId)
+    s.phase = 'active'
+    s.remoteIp = remoteIp
+    s.lastActivity = this.now()
+    this.session = s
+    this.transferId = null
+    const resumed = [...s.pending]
+    return received ? { kind: 'received', size, resumed } : { kind: 'held', resumed }
+  }
+
+  /** Keeps the bytes received so far for a file of the current transfer */
+  holdPartial(sessionId: string, fileId: string, partial: PartialFile): void {
+    const s = this.activeSession(sessionId)
+    if (s) s.partials.set(fileId, partial)
+  }
+
+  /** The bytes held for a file of the current transfer */
+  partialOf(sessionId: string, fileId: string): PartialFile | undefined {
+    return this.activeSession(sessionId)?.partials.get(fileId)
+  }
+
+  /** Forgets the bytes held for a file of the current transfer (the caller deletes them) */
+  dropPartial(sessionId: string, fileId: string): void {
+    this.activeSession(sessionId)?.partials.delete(fileId)
+  }
+
+  /**
+   * Records a file's upload request as in flight, with how to abort it. Returns the call that ends the
+   * record, or null when that file already has a request in flight (or the transfer is not current).
+   */
+  registerUpload(sessionId: string, fileId: string, abort: () => void): (() => void) | null {
+    const s = this.activeSession(sessionId)
+    if (!s || s.uploads.has(fileId)) return null
+    s.uploads.set(fileId, abort)
+    return () => {
+      if (s.uploads.get(fileId) === abort) s.uploads.delete(fileId)
+    }
+  }
+
+  /**
+   * The sender cancelled a file of a transfer (DELETE upload, transfer-chat::REQ-012/AC-06): it ends, and
+   * so does the transfer once no file is left. Returns its partial for the caller to delete.
+   */
+  cancelFile(sessionId: string, fileId: string, token: string):
+    | { kind: 'cancelled'; partial: PartialFile | undefined }
+    | { kind: 'unknown' } {
+    const s = this.activeSession(sessionId) ?? this.waiting.get(sessionId)
+    if (!s || !s.pending.has(fileId) || s.accepted.get(fileId) !== token) return { kind: 'unknown' }
+    const partial = s.partials.get(fileId)
+    s.pending.delete(fileId)
+    s.accepted.delete(fileId)
+    s.partials.delete(fileId)
+    const abort = s.uploads.get(fileId)
+    s.uploads.delete(fileId)
+    abort?.()
+    if (s.pending.size === 0) {
+      if (this.session === s) this.clear()
+      else this.waiting.delete(sessionId)
+    }
+    return { kind: 'cancelled', partial }
+  }
+
+  /**
+   * Whether the bytes held for a file outlive a broken request: its transfer resumes and is current or
+   * waiting. A plain transfer's bytes never do (transfer-chat::REQ-015).
+   */
+  keeps(sessionId: string, fileId: string): boolean {
+    const s = this.activeSession(sessionId) ?? this.waiting.get(sessionId)
+    return !!s && s.resumable && s.partials.has(fileId)
+  }
+
+  private activeSession(sessionId: string): Session | null {
+    const s = this.session
+    return s && s.sessionId === sessionId && s.phase === 'active' ? s : null
   }
 
   /**
@@ -207,6 +373,8 @@ export class SessionManager {
     const s = this.session
     if (!s || s.sessionId !== sessionId) return { done: false, stillActive: false }
     s.pending.delete(fileId)
+    s.partials.delete(fileId)
+    s.uploads.delete(fileId)
     s.lastActivity = this.now()
     const done = s.pending.size === 0
     if (done) this.clear()
@@ -214,14 +382,20 @@ export class SessionManager {
   }
 
   /**
-   * 某文件落盘失败(S1 修复)。清理会话,不让失败的 fileId 悬挂到 idle 超时。
-   * 发送方的 Promise.all 会因该文件 500 整体 reject,会话已无继续意义。
+   * A file of the current transfer failed to land (its SHA-256, the disk, or its request broke on a
+   * transfer whose bytes do not outlive it). It ends alone: the other files go on (spec transfer-chat,
+   * section B "多个文件同时传" and section C "磁盘写满"), and the transfer ends once no file is left.
+   * `failed` is false when the transfer is no longer current: whoever ended it reports its files.
    */
-  onUploadFailed(sessionId: string): { cleared: boolean } {
+  onUploadFailed(sessionId: string, fileId: string): { failed: boolean } {
     const s = this.session
-    if (!s || s.sessionId !== sessionId) return { cleared: false }
-    this.clear()
-    return { cleared: true }
+    if (!s || s.sessionId !== sessionId || !s.pending.has(fileId)) return { failed: false }
+    s.pending.delete(fileId)
+    s.accepted.delete(fileId)
+    s.partials.delete(fileId)
+    s.uploads.delete(fileId)
+    if (s.pending.size === 0) this.clear()
+    return { failed: true }
   }
 
   /** 发送方 cancel(校验 sessionId)。返回是否确实取消了当前会话。 */
@@ -235,23 +409,61 @@ export class SessionManager {
   /**
    * 主动推进超时。调用方定期(或在收到事件时)调用。
    * 返回被清理的会话类型,便于调用方发对应通知 / resolve 挂起的 403。
+   * An idle transfer whose sender resumes goes waiting instead of being cleared (transfer-chat::REQ-012/AC-01),
+   * and a waiting one past its limit is gone (transfer-chat::REQ-012/AC-05).
    */
-  sweep(): { expired: 'dialog' | 'idle' | null } {
+  sweep(): SweepResult {
+    const result: SweepResult = { expired: null, waitExpired: [] }
+    const now = this.now()
     const s = this.session
-    if (!s) return { expired: null }
-    const elapsed = this.now() - s.lastActivity
-    if (s.phase === 'pending' && elapsed >= this.dialogTimeoutMs) {
-      this.clear()
-      return { expired: 'dialog' }
+    if (s) {
+      const elapsed = now - s.lastActivity
+      if (s.phase === 'pending' && elapsed >= this.dialogTimeoutMs) {
+        this.clear()
+        result.expired = 'dialog'
+      } else if (s.phase === 'active' && elapsed >= this.idleTimeoutMs) {
+        s.stoppedAt ??= now
+        const stopped = this.stoppedFiles(s, s.stoppedAt)
+        if (s.resumable) {
+          this.abortUploads(s)
+          s.phase = 'waiting'
+          this.waiting.set(s.sessionId, s)
+          this.session = null
+          this.transferId = null
+          result.waiting = stopped
+        } else {
+          this.clear()
+          result.expired = 'idle'
+          result.cleared = stopped
+        }
+      }
     }
-    if (s.phase === 'active' && elapsed >= this.idleTimeoutMs) {
-      this.clear()
-      return { expired: 'idle' }
+    for (const w of [...this.waiting.values()]) {
+      if (now - (w.stoppedAt ?? now) < this.waitMaxMs) continue
+      this.waiting.delete(w.sessionId)
+      result.waitExpired.push(this.stoppedFiles(w, w.stoppedAt ?? now))
     }
-    return { expired: null }
+    return result
+  }
+
+  private stoppedFiles(s: Session, stoppedAt: number): StoppedFiles {
+    const fileIds = [...s.pending]
+    const partials = fileIds.flatMap((id) => {
+      const p = s.partials.get(id)
+      return p ? [p] : []
+    })
+    return { sessionId: s.sessionId, fileIds, stoppedAt, partials }
+  }
+
+  private abortUploads(s: Session): void {
+    const aborts = [...s.uploads.values()]
+    s.uploads.clear()
+    for (const abort of aborts) abort()
   }
 
   private clear(): void {
+    // The uploads still in flight belong to a transfer that is over: nothing they write would be used
+    if (this.session) this.abortUploads(this.session)
     this.session = null
     this.transferId = null
   }

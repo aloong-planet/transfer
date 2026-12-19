@@ -7,6 +7,7 @@
 import { expect, type ElectronApplication, type Page } from '@playwright/test'
 import type { TransferApi } from '../../src/preload'
 import { EVT } from '../../src/shared/ipc'
+import { sendToWindow } from './send-to-window'
 
 export async function openChatWith(
   app: ElectronApplication,
@@ -28,14 +29,7 @@ export async function openChatWith(
     status: 'online'
   }
   const row = page.getByText(peer.alias, { exact: true }).first()
-  const announce = (): Promise<void> =>
-    app.evaluate(
-      ({ BrowserWindow }, [channel, d]) => {
-        const main = BrowserWindow.getAllWindows().find((w) => !w.webContents.getURL().includes('overlay'))!
-        main.webContents.send(channel, [d])
-      },
-      [EVT.devicesUpdated, device] as const
-    )
+  const announce = (): Promise<void> => sendToWindow(app, EVT.devicesUpdated, [device])
   // Sent until the row shows: an update sent before the renderer subscribed is lost
   await expect(async () => {
     await announce()

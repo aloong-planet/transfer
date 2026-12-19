@@ -46,6 +46,8 @@ export interface FileMeta {
   fileType: string
   sha256?: string
   preview?: string
+  /** Resume extension (ADR-0028): a random string a Transfer sender made for this file when it was first sent */
+  resumeKey?: string
   metadata?: {
     modified?: string
     accessed?: string
@@ -62,6 +64,8 @@ export interface PrepareUploadResponse {
   sessionId: string
   /** key = fileId(仅含被**接受**的文件,拒绝的省略,见 DESIGN §1.1 部分接受) */
   files: Record<string, string>
+  /** Resume extension (ADR-0028): only from a receiver that resumes, fileId → bytes it holds for that file */
+  resume?: Record<string, number>
 }
 
 /** 发现到的对端设备(在 DeviceInfo 基础上补充连接信息) */
