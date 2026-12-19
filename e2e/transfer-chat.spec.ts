@@ -335,3 +335,56 @@ test('a sent file that goes waiting keeps its bar where it stopped and says it w
     rmSync(userData, { recursive: true, force: true })
   }
 })
+
+// transfer-chat::REQ-014/AC-01, AC-02: which messages have 重新发送 / Resend is a rule held in src/shared/message.test.ts
+// (canResend); this case holds the window's part over seeded messages (see helpers/open-chat.ts): the button shows
+// on a failed text and a failed file and not on a declined text, and pressing it makes the main process remove the
+// failed message and send its text again as a new message at the bottom. The peer is nobody, so the new one fails
+// offline; that it is a new message is what is looked at.
+test('a failed message can be sent again: it leaves the conversation and a new one is added at the bottom', async () => {
+  const PEER = 'e2e-resend-peer-fingerprint'
+  const ALIAS = 'E2E Resend Peer'
+  const userData = mkdtempSync(join(tmpdir(), 'transfer-resend-e2e-'))
+  writeFileSync(join(userData, 'settings.json'), JSON.stringify({ language: 'zh' }))
+  const file = join(userData, 'photo.bin')
+  writeFileSync(file, 'bytes')
+  const base = {
+    direction: 'sent' as const,
+    peerFp: PEER,
+    peerAlias: ALIAS,
+    transferId: null
+  }
+  const store = new MessageStore(join(userData, 'messages.db'))
+  store.insert({ ...base, id: 'e2e-resend-text', type: 'text', content: 'hello again', fileName: null, fileSize: null, filePath: null, status: 'failed', errorReason: 'offline', createdAt: 1_760_000_000_000 })
+  store.insert({ ...base, id: 'e2e-resend-file', type: 'file', content: null, fileName: 'photo.bin', fileSize: 5, filePath: file, status: 'failed', errorReason: 'network', createdAt: 1_760_000_001_000 })
+  store.insert({ ...base, id: 'e2e-resend-declined', type: 'text', content: 'declined one', fileName: null, fileSize: null, filePath: null, status: 'rejected', errorReason: null, createdAt: 1_760_000_002_000 })
+  store.insert({ ...base, id: 'e2e-resend-later', type: 'text', content: 'a later one', fileName: null, fileSize: null, filePath: null, status: 'done', errorReason: null, createdAt: 1_760_000_003_000 })
+  store.close()
+
+  const { app, page } = await launchQuiet(userData)
+  try {
+    await openChatWith(app, page, { fingerprint: PEER, alias: ALIAS })
+    const message = (text: string): Locator => page.getByTestId('message').filter({ hasText: text })
+    const resend = (text: string): Locator => message(text).getByRole('button', { name: '重新发送' })
+
+    await expect(resend('hello again')).toBeVisible()
+    await expect(resend('photo.bin')).toBeVisible()
+    await expect(message('declined one')).toBeVisible()
+    await expect(resend('declined one')).toHaveCount(0)
+    await expect(resend('a later one')).toHaveCount(0)
+
+    await resend('hello again').click()
+    await expect(page.getByTestId('message').last()).toContainText('hello again')
+    await expect(message('hello again')).toHaveCount(1)
+    const ids = await page.evaluate(async () =>
+      (await (window as unknown as { transfer: TransferApi }).transfer.listMessages())
+        .filter((m) => m.type === 'text')
+        .map((m) => m.id)
+    )
+    expect(ids).not.toContain('e2e-resend-text')
+    expect(ids).toHaveLength(3)
+  } finally {
+    await app.close()
+    rmSync(userData, { recursive: true, force: true })
+  }
+})

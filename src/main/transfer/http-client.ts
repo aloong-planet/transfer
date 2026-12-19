@@ -30,6 +30,8 @@ export interface SendTarget {
 export interface SendFile {
   id: string
   path: string
+  /** The file's resumeKey (ADR-0028): a resend carries the failed message's (transfer-chat::REQ-014/AC-04); made anew when absent */
+  resumeKey?: string
 }
 
 /** How one accepted file of a send ended */
@@ -278,8 +280,8 @@ async function buildFileMap(files: SendFile[]): Promise<Record<string, FileMeta>
       size,
       fileType: 'application/octet-stream',
       sha256: await fileSha256(f.path),
-      // The resume extension (ADR-0028): made for this file when it is first sent
-      resumeKey: randomUUID()
+      // The resume extension (ADR-0028): made for this file when it is first sent, and carried by a resend of it
+      resumeKey: f.resumeKey ?? randomUUID()
     }
   }
   return map
@@ -320,7 +322,8 @@ export async function sendFiles(
   const answer = JSON.parse(prepareRes.body) as PrepareUploadResponse
   const { sessionId, files: tokens } = answer
   // A receiver that answers `resume` resumes (ADR-0028); any other one keeps today's behaviour (transfer-chat::REQ-015)
-  const resumable = typeof answer.resume === 'object' && answer.resume !== null
+  const resume = typeof answer.resume === 'object' && answer.resume !== null ? answer.resume : null
+  const resumable = resume !== null
   onAccepted?.()
 
   // 对每个被接受的文件并行 upload(协议允许并行,DESIGN §1.1)
@@ -329,7 +332,10 @@ export async function sendFiles(
   const uploads = Object.entries(tokens).map(async ([fileId, token]): Promise<SentFile | null> => {
     const file = byId.get(fileId)
     if (!file) return null
-    const outcome = await uploadOne(agent, target, uploadPath(sessionId, fileId, token), file.path, resumable, undefined, (sent, t) =>
+    // A resent file continues from the bytes the receiver holds for it (transfer-chat::REQ-014/AC-04)
+    const held = resume !== null && Object.hasOwn(resume, fileId) ? resume[fileId] : 0
+    const offset = Number.isSafeInteger(held) && held > 0 ? held : undefined
+    const outcome = await uploadOne(agent, target, uploadPath(sessionId, fileId, token), file.path, resumable, offset, (sent, t) =>
       onProgress?.(fileId, sent, t)
     )
     if (outcome.kind !== 'done') firstFailure ??= outcome

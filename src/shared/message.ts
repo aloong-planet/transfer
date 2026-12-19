@@ -119,6 +119,18 @@ const AWAITING_DECISION: Record<MessageStatus, boolean> = {
   waiting: false
 }
 
+/** A sent message in this status has 重新发送 / Resend (transfer-chat::REQ-014/AC-01) */
+const RESENDABLE: Record<MessageStatus, boolean> = {
+  pending: false,
+  accepted: false,
+  sent: false,
+  done: false,
+  failed: true,
+  rejected: false,
+  expired: false,
+  waiting: false
+}
+
 // `=== true` 不是多余的:DB 的 status 是无约束 TEXT 列,rowToMessage 用 `as MessageStatus`
 // 强转(db/messages.ts),联合外的值能真的到达这里(如旧版读到新版写入的状态)。
 // 查表会得到 undefined,不收敛成 false 就会让返回类型说谎。
@@ -135,4 +147,9 @@ export function isTransferring(status: MessageStatus): boolean {
 /** 收件方且等待决定时,才允许响应(接收/拒绝)。发件方永远不能响应自己的消息。 */
 export function canRespond(m: { direction: Direction; status: MessageStatus }): boolean {
   return m.direction === 'recv' && AWAITING_DECISION[m.status] === true
+}
+
+/** A sent message that failed can be sent again; a declined one cannot (transfer-chat::REQ-014/AC-01) */
+export function canResend(m: { direction: Direction; status: MessageStatus }): boolean {
+  return m.direction === 'sent' && RESENDABLE[m.status] === true
 }

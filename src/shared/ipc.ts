@@ -15,6 +15,8 @@ export const EVT = {
   devicesUpdated: 'devices:updated',
   /** 单条消息新增/状态变化(带完整 UiMessage) */
   messageUpserted: 'message:upserted',
+  /** A message left the list: a failed one sent again, or a waiting one taken over by its resend (payload: its id) */
+  messageRemoved: 'message:removed',
   /** 传输进度(不落库,§12.3) */
   progress: 'transfer:progress',
   /** 截图:main → overlay,进入会话(带 shotId),overlay 按复位清单复位并拉背景 */
@@ -53,6 +55,8 @@ export const CMD = {
   /** 发送剪贴板/内存里的图片(png buffer):main 落盘持久副本后走 sendFiles 链路 */
   sendImage: 'message:sendImage',
   respond: 'message:respond',
+  /** Send a failed sent message again (transfer-chat::REQ-014): the failed one is removed, a new one is added */
+  resendMessage: 'message:resend',
   listMessages: 'message:list',
   listReceivedFiles: 'message:listReceivedFiles',
   openFile: 'message:openFile',

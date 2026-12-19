@@ -5,7 +5,7 @@
 
 import Fastify, { type FastifyInstance } from 'fastify'
 import { EP, isPeerFingerprint } from '@shared/protocol'
-import type { DeviceInfo, PrepareUploadRequest } from '@shared/types'
+import type { DeviceInfo, FileMeta, PrepareUploadRequest } from '@shared/types'
 import { SessionManager, type SweepResult } from './session'
 import {
   appendToPartial,
@@ -13,8 +13,10 @@ import {
   discardPartial,
   heldBytes,
   ReceiveError,
-  reservePartial
+  reservePartial,
+  type PartialFile
 } from './receive-file'
+import { stat } from 'node:fs/promises'
 import { isTextMessage, extractText } from './text-message'
 
 export interface HttpServerDeps {
@@ -46,6 +48,18 @@ export interface HttpServerDeps {
   onFilesWaiting?: (fileIds: string[], stoppedAt: number) => void
   /** A waiting transfer continues: its files are being received again (transfer-chat::REQ-012/AC-02) */
   onFilesResumed?: (fileIds: string[]) => void
+  /**
+   * A resend took over a waiting file (transfer-chat::REQ-014/AC-05): `waitingFileId` of the waiting transfer
+   * is now `fileId` of the resend
+   */
+  onFileTakenOver?: (waitingFileId: string, fileId: string) => void
+  /**
+   * Where the bytes kept for a file of a transfer that resumes are, from when the file starts
+   * (transfer-chat::REQ-013/AC-01): recorded then, a crash leaves no `.part` the next start cannot find
+   */
+  onPartialReserved?: (fileId: string, partPath: string) => void
+  /** Bytes kept for a failed file that a resend of it continues from (transfer-chat::REQ-014/AC-04), or null */
+  claimKept?: (fingerprint: string, meta: FileMeta) => Promise<PartialFile | null>
   /** 接收进度回调(§12.3):fileId + 已接收/总字节 */
   onFileProgress?: (fileId: string, received: number, total: number) => void
   /** 收到自动接收文件请求时(供入库 recv accepted 消息);需在落盘前拿到 alias */
@@ -67,6 +81,52 @@ export type ReceiveFailure = 'enospc' | 'sha256' | 'interrupted' | 'cancelled'
 function uploadQuery(q: Record<string, string | undefined>): { sessionId: string; fileId: string; token: string } | null {
   const { sessionId, fileId, token } = q
   return sessionId && fileId && token ? { sessionId, fileId, token } : null
+}
+
+/**
+ * The bytes the receiver holds for each accepted file of a request that resumes (ADR-0028 `resume`): a resend
+ * takes over a waiting file of the same sender (transfer-chat::REQ-014/AC-05), or else the kept bytes of a
+ * failed one (transfer-chat::REQ-014/AC-04). Bytes no longer in their folder are dropped and the file starts
+ * from zero in the receive folder in force (transfer-chat::REQ-013/AC-03).
+ */
+async function takeUpKept(
+  deps: HttpServerDeps,
+  sessionId: string,
+  fingerprint: string,
+  files: Record<string, FileMeta>,
+  accepted: string[]
+): Promise<Record<string, number>> {
+  // fileIds are the peer's strings: the answer is built from pairs, never by assigning keys of a plain object
+  const held: Array<[string, number]> = []
+  for (const fileId of accepted) {
+    const meta = Object.hasOwn(files, fileId) ? files[fileId] : undefined
+    let partial: PartialFile | null | undefined = null
+    if (meta) {
+      const taken = deps.sessions.takeOverWaiting(fingerprint, meta)
+      if (taken) {
+        partial = taken.partial
+        deps.onFileTakenOver?.(taken.fileId, fileId)
+      } else {
+        partial = await deps.claimKept?.(fingerprint, meta)
+      }
+    }
+    let bytes = 0
+    if (partial && meta) {
+      bytes = await heldBytes(partial)
+      const there = await stat(partial.partPath).catch(() => null)
+      if (!there || bytes > meta.size) {
+        await discardPartial(partial)
+        partial = null
+        bytes = 0
+      }
+    }
+    if (partial) {
+      deps.sessions.holdPartial(sessionId, fileId, partial)
+      deps.onPartialReserved?.(fileId, partial.partPath)
+    }
+    held.push([fileId, bytes])
+  }
+  return Object.fromEntries(held)
 }
 
 /**
@@ -194,7 +254,11 @@ export function createHttpServer(deps: HttpServerDeps): FastifyInstance {
     const answer =
       result.resume === undefined
         ? { sessionId: result.sessionId, files: result.files }
-        : { sessionId: result.sessionId, files: result.files, resume: result.resume }
+        : {
+            sessionId: result.sessionId,
+            files: result.files,
+            resume: await takeUpKept(deps, result.sessionId, body.info.fingerprint, body.files, Object.keys(result.files))
+          }
     return reply.code(200).send(answer)
   })
 
@@ -248,6 +312,7 @@ export function createHttpServer(deps: HttpServerDeps): FastifyInstance {
       if (!partial) {
         partial = await reservePartial(decision.fileMeta.fileName, deps.receiveDir())
         deps.sessions.holdPartial(sessionId, fileId, partial)
+        if (deps.sessions.keeps(sessionId, fileId)) deps.onPartialReserved?.(fileId, partial.partPath)
       }
       const total = decision.fileMeta.size || wanted + (Number(req.headers['content-length']) || 0)
       await appendToPartial(

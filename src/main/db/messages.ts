@@ -50,7 +50,13 @@ export const MESSAGE_COLUMNS = {
   /** 传输总耗时(毫秒)。终态时写入;升级前的老消息为 null */
   duration_ms: 'INTEGER',
   /** Milliseconds since the epoch when the file's transfer stopped, from which its 24 hours count (transfer-chat::REQ-012/AC-05) */
-  stopped_at: 'INTEGER'
+  stopped_at: 'INTEGER',
+  /** A sent file: the `resumeKey` it carries. A received file: the sender's (transfer-chat::REQ-014/AC-04) */
+  resume_key: 'TEXT',
+  /** A received file that stopped before it was complete: where its kept bytes are, while they are kept (transfer-chat::REQ-013/AC-01) */
+  partial_path: 'TEXT',
+  /** A received file: the SHA-256 the sender stated, which a resend must match to continue */
+  sha256: 'TEXT'
 } as const
 
 /**
@@ -70,6 +76,15 @@ const RECORDS_DURATION: Record<MessageStatus, boolean> = {
   rejected: false,
   expired: false,
   waiting: false // not over: the time keeps counting until it ends
+}
+
+/** A received file whose bytes are kept (transfer-chat::REQ-013/AC-01) */
+export interface KeptRow {
+  id: string
+  /** As stored: may be a value outside the union */
+  status: string
+  partialPath: string
+  stoppedAt: number | null
 }
 
 interface Row {
@@ -198,13 +213,17 @@ export class MessageStore {
    * **durationMs 不在入参里**:它由本类在终态时算出并落库,调用方给不了也不该给 ——
    * 允许外部塞值等于允许伪造耗时。
    */
-  insert(msg: Omit<Message, 'createdAt' | 'durationMs'> & { createdAt?: number }): Message {
+  insert(
+    msg: Omit<Message, 'createdAt' | 'durationMs'> & { createdAt?: number },
+    /** A file's resume fields (transfer-chat::REQ-014/AC-04): kept in the store, not part of the message the UI sees */
+    resume?: { resumeKey?: string; sha256?: string }
+  ): Message {
     const createdAt = msg.createdAt ?? this.now()
     this.db
       .prepare(
         `INSERT INTO messages
-         (id,type,direction,peer_fp,peer_alias,content,file_name,file_size,file_path,status,error_reason,transfer_id,created_at)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`
+         (id,type,direction,peer_fp,peer_alias,content,file_name,file_size,file_path,status,error_reason,transfer_id,created_at,resume_key,sha256)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
       )
       .run(
         msg.id,
@@ -219,7 +238,9 @@ export class MessageStore {
         msg.status,
         msg.errorReason,
         msg.transferId,
-        createdAt
+        createdAt,
+        resume?.resumeKey ?? null,
+        resume?.sha256 ?? null
       )
     // 发送方:点发送即开始计时。接收方此刻还在等用户点接收,起点留到 accepted 时再记。
     if (msg.type === 'file' && msg.direction === 'sent' && !TERMINAL_FOR_START.has(msg.status)) {
@@ -306,6 +327,52 @@ export class MessageStore {
       .all() as unknown as { id: string }[]
     for (const { id } of rows) this.updateStatus(id, 'failed', { errorReason: 'interrupted' })
     return rows.length
+  }
+
+  /** The `resumeKey` a message carries, or null */
+  resumeKeyOf(id: string): string | null {
+    const r = this.db.prepare(`SELECT resume_key FROM messages WHERE id=?`).get(id) as { resume_key: string | null } | undefined
+    return r?.resume_key ?? null
+  }
+
+  /** Records where a received file's kept bytes are, or that none are kept (null) (transfer-chat::REQ-013/AC-01) */
+  setPartialPath(id: string, partialPath: string | null): void {
+    this.db.prepare(`UPDATE messages SET partial_path=? WHERE id=?`).run(partialPath, id)
+  }
+
+  /** Records when a file's transfer stopped, or that it is going on again (null) */
+  setStoppedAt(id: string, stoppedAt: number | null): void {
+    this.db.prepare(`UPDATE messages SET stopped_at=? WHERE id=?`).run(stoppedAt, id)
+  }
+
+  /** The received files whose bytes are kept, with when they stopped (null when that was not recorded) */
+  listKept(): KeptRow[] {
+    const rows = this.db
+      .prepare(`SELECT id, status, partial_path, stopped_at FROM messages WHERE partial_path IS NOT NULL`)
+      .all() as unknown as { id: string; status: string; partial_path: string; stopped_at: number | null }[]
+    return rows.map((r) => ({ id: r.id, status: r.status, partialPath: r.partial_path, stoppedAt: r.stopped_at }))
+  }
+
+  /**
+   * A failed received file from this sender whose kept bytes a resend may continue from: the same
+   * `resumeKey`, size and SHA-256 (transfer-chat::REQ-014/AC-04). The newest when several match.
+   */
+  findKept(peerFp: string, resumeKey: string, sha256: string, size: number): KeptRow | null {
+    const r = this.db
+      .prepare(
+        `SELECT id, status, partial_path, stopped_at FROM messages
+         WHERE direction='recv' AND type='file' AND status='failed' AND partial_path IS NOT NULL
+           AND peer_fp=? AND resume_key=? AND sha256=? AND file_size=?
+         ORDER BY created_at DESC LIMIT 1`
+      )
+      .get(peerFp, resumeKey, sha256, size) as { id: string; status: string; partial_path: string; stopped_at: number | null } | undefined
+    return r ? { id: r.id, status: r.status, partialPath: r.partial_path, stoppedAt: r.stopped_at } : null
+  }
+
+  /** Removes a message (a failed message that is sent again, transfer-chat::REQ-014/AC-02) */
+  delete(id: string): void {
+    this.db.prepare(`DELETE FROM messages WHERE id=?`).run(id)
+    this.startedAt.delete(id)
   }
 
   get(id: string): Message | null {

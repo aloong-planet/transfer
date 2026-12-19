@@ -502,4 +502,49 @@ describe('SessionManager — waiting transfers', () => {
     expect(sm.onUploadFailed(r.sessionId, 'f2')).toEqual({ failed: true })
     expect(sm.current).toBeNull()
   })
+
+  // ── A resend takes over a waiting file (transfer-chat::REQ-014/AC-04, AC-05) ──
+  function resent(id: string, change: Partial<FileMeta> = {}): FileMeta {
+    return { ...meta(id), resumeKey: `key-${id}`, sha256: `sha-${id}`, ...change }
+  }
+
+  function waitingTwo() {
+    const files = { f1: resent('f1'), f2: resent('f2') }
+    const r = accept('1.1.1.1', 'A', files)
+    const partial = { dir: '/d', finalName: 'f1.bin', finalPath: '/d/f1.bin', partPath: '/d/f1.bin.x.part' }
+    sm.holdPartial(r.sessionId, 'f1', partial)
+    clock += IDLE
+    sm.sweep()
+    return { r, partial }
+  }
+
+  test('a resend of a waiting file takes it over with its bytes; the other file of that transfer goes on waiting', () => {
+    const { r, partial } = waitingTwo()
+    expect(sm.takeOverWaiting('A', resent('f1', { id: 'n1' }))).toEqual({ fileId: 'f1', partial })
+    expect(sm.resumeQuery(r.sessionId, 'f1', r.files.f1, '1.1.1.1')).toEqual({ kind: 'reject', status: 404 })
+    clock += LIMIT
+    expect(sm.sweep().waitExpired.map((w) => w.fileIds)).toEqual([['f2']])
+  })
+
+  test('the last waiting file taken over ends its transfer, also when no byte of it was held', () => {
+    const r = accept('1.1.1.1', 'A', { f1: resent('f1') })
+    clock += IDLE
+    sm.sweep()
+    expect(sm.takeOverWaiting('A', resent('f1'))).toEqual({ fileId: 'f1', partial: undefined })
+    clock += LIMIT
+    expect(sm.sweep().waitExpired).toEqual([])
+    expect(sm.resumeQuery(r.sessionId, 'f1', r.files.f1, '1.1.1.1')).toEqual({ kind: 'reject', status: 404 })
+  })
+
+  test.each([
+    ['another sender', 'B', {}],
+    ['another resumeKey', 'A', { resumeKey: 'other' }],
+    ['another size', 'A', { size: 101 }],
+    ['another SHA-256', 'A', { sha256: 'other' }]
+  ])('a resend from %s takes nothing over: the file starts from zero (REQ-014/AC-04)', (_case, fp, change) => {
+    waitingTwo()
+    expect(sm.takeOverWaiting(fp, resent('f1', change))).toBeNull()
+    clock += LIMIT
+    expect(sm.sweep().waitExpired.map((w) => w.fileIds)).toEqual([['f1', 'f2']])
+  })
 })

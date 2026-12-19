@@ -14,7 +14,7 @@
 // chat-service 侧的 isTerminal 调用点有行为覆盖(chat-service.test.ts「失败后同一 fileId 重试(2-C)」)。
 
 import { test, expect, describe } from 'vitest'
-import { isTerminal, isTransferring, canRespond } from './message'
+import { isTerminal, isTransferring, canRespond, canResend } from './message'
 import type { Direction, MessageStatus } from './message'
 
 /** 八个状态,手写枚举(与 MessageStatus 联合成员一一对应) */
@@ -106,6 +106,25 @@ describe('canRespond', () => {
   }
 })
 
+describe('canResend', () => {
+  // transfer-chat::REQ-014/AC-01: only a sent message that failed has 重新发送 / Resend; a declined one has none
+  const CASES: ReadonlyArray<[Direction, MessageStatus, boolean]> = [
+    ['sent', 'failed', true],
+    ['sent', 'pending', false],
+    ['sent', 'accepted', false],
+    ['sent', 'rejected', false],
+    ['sent', 'sent', false],
+    ['sent', 'done', false],
+    ['sent', 'expired', false],
+    ['sent', 'waiting', false],
+    ['recv', 'failed', false]
+  ]
+
+  test.each(CASES)('%s + %s → %s', (direction, status, expected) => {
+    expect(canResend({ direction, status })).toBe(expected)
+  })
+})
+
 describe('联合外的历史值', () => {
   // DB 的 status 是无约束 TEXT 列,rowToMessage 直接 `as MessageStatus` 强转
   // (db/messages.ts),联合外的值确实能到达这里——例如新版写入的状态被旧版读到。
@@ -123,6 +142,10 @@ describe('联合外的历史值', () => {
 
   test('canRespond → false(不是 undefined)', () => {
     expect(canRespond({ direction: 'recv', status: alien })).toBe(false)
+  })
+
+  test('canResend → false(不是 undefined)', () => {
+    expect(canResend({ direction: 'sent', status: alien })).toBe(false)
   })
 })
 

@@ -37,6 +37,11 @@ export function addUnread(counts: ReadonlyMap<string, number>, peer: string): Ma
   return new Map(counts).set(peer, (counts.get(peer) ?? 0) + 1)
 }
 
+/** Counts after an unread message from `peer` left the conversation (a resend took it over); never below zero. unread::REQ-002/AC-01 */
+export function removeUnread(counts: ReadonlyMap<string, number>, peer: string): Map<string, number> {
+  return new Map(counts).set(peer, Math.max(0, (counts.get(peer) ?? 0) - 1))
+}
+
 /** Sum of every peer's unread count. unread::REQ-003/AC-01 */
 export function totalUnread(counts: ReadonlyMap<string, number>): number {
   let total = 0

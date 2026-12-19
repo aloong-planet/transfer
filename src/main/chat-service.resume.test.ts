@@ -2,6 +2,9 @@
 // connection broke waits, is retried by itself every round, and ends by what the receiver answers; a
 // received file follows what the receiver's transfer layer reports. The transfer layer is a fake here;
 // resume.integration.test.ts drives the real one.
+// Gap: a sent file's stopped_at is cleared when it continues, but nothing reads that column of a sent
+// message (only kept bytes of received files are read back), so no case here can see it. Add one when
+// a reader of a sent file's stop exists.
 import { test, expect, describe, beforeEach, afterEach } from 'vitest'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -24,7 +27,11 @@ describe('a sent file that waits (transfer-chat::REQ-012)', () => {
   let log: string[]
   /** what each attachment send gives, in order */
   let sends: Array<SendResult | Promise<SendResult>>
-  let texts: SendTextResult[]
+  let texts: Array<SendTextResult | Promise<SendTextResult>>
+  /** the resumeKey of every file sent, in order */
+  let keys: Array<string | undefined>
+  /** ids of the messages removed from the conversation */
+  let removed: string[]
   let held: Array<HeldResult | Promise<HeldResult>>
   let uploads: Array<FileOutcome | Promise<FileOutcome>>
   let progress: ProgressPayload[]
@@ -53,6 +60,8 @@ describe('a sent file that waits (transfer-chat::REQ-012)', () => {
     log = []
     sends = []
     texts = []
+    keys = []
+    removed = []
     held = []
     uploads = []
     progress = []
@@ -63,6 +72,7 @@ describe('a sent file that waits (transfer-chat::REQ-012)', () => {
       sender: {
         sendFiles: async (_t, files, onProgress, onAccepted) => {
           log.push(`files:${files.map((f) => f.path).join(',')}`)
+          keys.push(...files.map((f) => f.resumeKey))
           onAccepted?.()
           onProgress?.(files[0].id, 400, 1000)
           const next = sends.shift() ?? { kind: 'done', sessionId: 'S', sent: files.map((f) => f.id) }
@@ -96,6 +106,7 @@ describe('a sent file that waits (transfer-chat::REQ-012)', () => {
         throw new Error('unused')
       },
       onMessageUpserted: () => {},
+      onMessageRemoved: (id) => removed.push(id),
       onProgress: (p) => progress.push(p),
       now: () => clock,
       waitMaxMs: LIMIT,
@@ -332,16 +343,84 @@ describe('a sent file that waits (transfer-chat::REQ-012)', () => {
     finish({ kind: 'done', sessionId: 'S', sent: [] })
     await file
   })
+
+  // ── Resending a failed message (transfer-chat::REQ-014) ──
+  test('a failed text sent again is removed, and goes again as a new message after the texts already queued for that device (AC-02)', async () => {
+    texts = [{ kind: 'error', message: 'refused', code: 'ECONNREFUSED' }]
+    const failed = await chat.sendText('P', 'hi')
+    expect(failed.status).toBe('failed')
+    let finish: (r: SendTextResult) => void = () => {}
+    texts = [new Promise<SendTextResult>((r) => (finish = r))]
+    clock += 1
+    const queued = chat.sendText('P', 'queued')
+    await tick()
+    clock += 1
+    const again = chat.resend(failed.id)
+    await tick()
+    expect(store.get(failed.id)).toBeNull()
+    expect(removed).toEqual([failed.id])
+    expect(log).toEqual(['text:hi', 'text:queued'])
+    finish({ kind: 'done' })
+    await queued
+    expect(await again).toMatchObject({ type: 'text', content: 'hi', status: 'done' })
+    expect(log).toEqual(['text:hi', 'text:queued', 'text:hi'])
+    expect(store.list().map((m) => m.content)).toEqual(['queued', 'hi'])
+  })
+
+  test('a failed file sent again carries its resumeKey, after the attachments already queued for that device (AC-02, AC-04)', async () => {
+    sends = [{ kind: 'error', message: 'refused', code: 'ECONNREFUSED' }]
+    const [failed] = await chat.sendFiles('P', ['/a.bin'])
+    expect(failed.status).toBe('failed')
+    let finish: (r: SendResult) => void = () => {}
+    sends = [new Promise<SendResult>((r) => (finish = r))]
+    clock += 1
+    const queued = chat.sendFiles('P', ['/b.bin'])
+    await tick()
+    clock += 1
+    const again = chat.resend(failed.id)
+    await tick()
+    expect(removed).toEqual([failed.id])
+    expect(log).toEqual(['files:/a.bin', 'files:/b.bin'])
+    finish({ kind: 'done', sessionId: 'S', sent: [] })
+    await queued
+    expect(await again).toMatchObject({ type: 'file', fileName: 'a.bin', filePath: '/a.bin', status: 'done' })
+    expect(log).toEqual(['files:/a.bin', 'files:/b.bin', 'files:/a.bin'])
+    expect(keys[2]).toBe(keys[0])
+    expect(keys[1]).not.toBe(keys[0])
+    expect(store.list().map((m) => m.fileName)).toEqual(['b.bin', 'a.bin'])
+  })
+
+  test.each([
+    ['declined', { kind: 'rejected' } as SendResult],
+    ['delivered', { kind: 'done', sessionId: 'S', sent: [] } as SendResult]
+  ])('a %s message is not sent again (AC-01)', async (_case, result) => {
+    sends = [result]
+    const [msg] = await chat.sendFiles('P', ['/a.bin'])
+    expect(await chat.resend(msg.id)).toBeNull()
+    expect(store.get(msg.id)).toMatchObject({ status: msg.status })
+    expect(removed).toEqual([])
+    expect(log).toEqual(['files:/a.bin'])
+  })
+
+  test('sending the same file again is a new send with a resumeKey of its own (AC-06)', async () => {
+    await chat.sendFiles('P', ['/a.bin'])
+    await chat.sendFiles('P', ['/a.bin'])
+    expect(keys).toHaveLength(2)
+    expect(keys.every((k) => typeof k === 'string' && k.length > 0)).toBe(true)
+    expect(keys[1]).not.toBe(keys[0])
+  })
 })
 
 describe('a received file that waits (transfer-chat::REQ-012)', () => {
   let store: MessageStore
   let dir: string
   let chat: ChatService
+  let removed: string[]
 
   beforeEach(() => {
     store = new MessageStore(':memory:')
     dir = mkdtempSync(join(tmpdir(), 'csr-'))
+    removed = []
     chat = new ChatService({
       store,
       settings: new SettingsStore(dir),
@@ -357,6 +436,7 @@ describe('a received file that waits (transfer-chat::REQ-012)', () => {
       sourceError: async () => null,
       writeTextFile: async () => '',
       onMessageUpserted: () => {},
+      onMessageRemoved: (id) => removed.push(id),
       setTimer: () => ({ clear: () => {} })
     })
   })
@@ -382,5 +462,56 @@ describe('a received file that waits (transfer-chat::REQ-012)', () => {
     expect(store.get(a.id)?.status).toBe('accepted')
     chat.handleFileFailed('f2', 'cancelled')
     expect(store.get(b.id)).toMatchObject({ status: 'failed', errorReason: 'cancelled' })
+  })
+
+  const meta = (id: string, key: string) => ({
+    id,
+    fileName: `${id}.bin`,
+    size: 10,
+    fileType: 'application/octet-stream',
+    resumeKey: key,
+    sha256: `sha-${key}`
+  })
+
+  test('a resend that takes over a waiting file replaces its message; the bytes go with the new one (transfer-chat::REQ-014/AC-05)', () => {
+    chat.handleAutoAccept({ f0: meta('f0', 'k') }, { alias: 'Peer', version: '2.0', fingerprint: 'P' })
+    const [old] = store.list()
+    chat.handlePartialReserved('f0', '/in/f0.bin.x.part')
+    chat.handleFilesWaiting(['f0'], 5000)
+    chat.handleAutoAccept({ f1: meta('f1', 'k') }, { alias: 'Peer', version: '2.0', fingerprint: 'P' })
+    chat.handleFileTakenOver('f0')
+    chat.handlePartialReserved('f1', '/in/f0.bin.x.part')
+    const [now] = store.list()
+    expect(store.get(old.id)).toBeNull()
+    expect(removed).toEqual([old.id])
+    expect(store.listKept().map((k) => [k.id, k.partialPath])).toEqual([[now.id, '/in/f0.bin.x.part']])
+    chat.handleFileDone('f1', '/in/f0.bin')
+    expect(store.listKept()).toEqual([])
+  })
+
+  test('a received file keeps the sender\'s resumeKey and SHA-256 with its bytes, so that after a restart a resend finds them (transfer-chat::REQ-014/AC-04)', () => {
+    chat.handleAutoAccept({ f0: meta('f0', 'k') }, { alias: 'Peer', version: '2.0', fingerprint: 'P' })
+    const [m] = store.list()
+    chat.handlePartialReserved('f0', '/in/f0.bin.x.part')
+    store.interruptUnfinished()
+    expect(store.findKept('P', 'k', 'sha-k', 10)).toMatchObject({ id: m.id, partialPath: '/in/f0.bin.x.part' })
+  })
+
+  test('a received file that continues drops its earlier stop, so a quit before it arrives counts its 24 hours from the bytes\' last write (transfer-chat::REQ-013/AC-01)', () => {
+    chat.handleAutoAccept({ f0: meta('f0', 'k') }, { alias: 'Peer', version: '2.0', fingerprint: 'P' })
+    chat.handlePartialReserved('f0', '/in/f0.bin.x.part')
+    chat.handleFilesWaiting(['f0'], 5000)
+    expect(store.findKept('P', 'k', 'sha-k', 10)).toBeNull()
+    chat.handleFilesResumed(['f0'])
+    store.interruptUnfinished()
+    // null: the next start takes the stop from the .part's last write (kept-partials.test.ts)
+    expect(store.findKept('P', 'k', 'sha-k', 10)).toMatchObject({ stoppedAt: null })
+  })
+
+  test('a received file that fails no longer keeps bytes', () => {
+    chat.handleAutoAccept({ f0: meta('f0', 'k') }, { alias: 'Peer', version: '2.0', fingerprint: 'P' })
+    chat.handlePartialReserved('f0', '/in/f0.bin.x.part')
+    chat.handleFileFailed('f0', 'interrupted')
+    expect(store.listKept()).toEqual([])
   })
 })

@@ -45,6 +45,8 @@ const api = {
   /** 发送剪贴板/内存里的图片(png 字节):main 落盘持久副本后走 sendFiles 链路 */
   sendImage: (args: SendImageArgs): Promise<void> => ipcRenderer.invoke(CMD.sendImage, args),
   respond: (args: RespondArgs): Promise<void> => ipcRenderer.invoke(CMD.respond, args),
+  /** Send a failed sent message again: main removes it and sends a new one */
+  resendMessage: (messageId: string): Promise<void> => ipcRenderer.invoke(CMD.resendMessage, messageId),
   listMessages: (args?: ListMessagesArgs): Promise<UiMessage[]> =>
     ipcRenderer.invoke(CMD.listMessages, args),
   listReceivedFiles: (args?: ListMessagesArgs): Promise<UiMessage[]> =>
@@ -96,6 +98,8 @@ const api = {
   // 事件订阅(返回取消函数)
   onDevicesUpdated: (cb: (devices: RemoteDevice[]) => void) => subscribe(EVT.devicesUpdated, cb),
   onMessageUpserted: (cb: (msg: UiMessage) => void) => subscribe(EVT.messageUpserted, cb),
+  /** A message left the list (its id) */
+  onMessageRemoved: (cb: (id: string) => void) => subscribe(EVT.messageRemoved, cb),
   onProgress: (cb: (p: ProgressPayload) => void) => subscribe(EVT.progress, cb),
   /** 主窗聚焦态变化(用于"正在看→不计未读") */
   onWindowFocus: (cb: (focused: boolean) => void) => subscribe(EVT.windowFocus, cb),

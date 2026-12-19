@@ -38,6 +38,15 @@ interface Receiver {
   requests: string[]
   /** fileId → every progress value seen */
   progress: Map<string, number[]>
+  /** [waiting fileId, the resend's fileId] for each waiting file a resend took over */
+  takenOver: Array<[string, string]>
+  /** fileId → the path of the bytes kept for it, as reported when it starts */
+  reserved: Map<string, string>
+  /** `reserved:<id>` and the first `progress:<id>`, in order */
+  events: string[]
+  /** the senders of the requests the user was asked about, in order */
+  asked: string[]
+  setReceiveDir: (dir: string) => void
   close: () => Promise<void>
 }
 
@@ -47,10 +56,17 @@ afterEach(async () => {
 })
 
 async function startReceiver(
-  opts: { waitMaxMs?: number; sessions?: SessionManager; onProgress?: (fileId: string, received: number) => void } = {}
+  opts: {
+    waitMaxMs?: number
+    sessions?: SessionManager
+    onProgress?: (fileId: string, received: number) => void
+    /** Requests are asked about (accepted) rather than accepted without asking */
+    ask?: boolean
+  } = {}
 ): Promise<Receiver> {
   const { tls, fingerprint } = await makeReceiverTls()
   const dir = mkdtempSync(join(tmpdir(), 'transfer-resume-'))
+  let receiveDir = dir
   const sessions = opts.sessions ?? new SessionManager({ now: Date.now, idleTimeoutMs: IDLE_MS, waitMaxMs: opts.waitMaxMs ?? 60_000 })
   const r = {
     dir,
@@ -60,21 +76,38 @@ async function startReceiver(
     waiting: [] as string[],
     resumed: [] as string[],
     requests: [] as string[],
-    progress: new Map<string, number[]>()
+    progress: new Map<string, number[]>(),
+    takenOver: [] as Array<[string, string]>,
+    reserved: new Map<string, string>(),
+    events: [] as string[],
+    asked: [] as string[],
+    setReceiveDir: (d: string) => {
+      receiveDir = d
+    }
   }
   const deps: HttpServerDeps = {
     sessions,
     tls,
     selfInfo: () => selfInfo('Receiver', fingerprint),
-    receiveDir: () => dir,
-    onPrepareAsk: async () => false,
-    shouldAutoAcceptFiles: () => true,
+    receiveDir: () => receiveDir,
+    onPrepareAsk: async (_id, req) => {
+      r.asked.push(req.info.fingerprint)
+      r.requests.push(req.info.fingerprint)
+      return Object.keys(req.files)
+    },
+    shouldAutoAcceptFiles: () => !opts.ask,
+    onFileTakenOver: (waitingId, fileId) => r.takenOver.push([waitingId, fileId]),
+    onPartialReserved: (id, path) => {
+      r.reserved.set(id, path)
+      r.events.push(`reserved:${id}`)
+    },
     onAutoAccept: (_files, from) => r.requests.push(from.fingerprint),
     onFileDone: (i) => r.done.set(i.fileId, i.path),
     onFileFailed: (id, reason) => r.failed.set(id, reason),
     onFilesWaiting: (ids) => r.waiting.push(...ids),
     onFilesResumed: (ids) => r.resumed.push(...ids),
     onFileProgress: (id, received) => {
+      if (!r.progress.has(id)) r.events.push(`progress:${id}`)
       r.progress.set(id, [...(r.progress.get(id) ?? []), received])
       opts.onProgress?.(id, received)
     }
@@ -189,13 +222,14 @@ function uploadPath(sessionId: string, fileId: string, token: string): string {
  * Sends `big` (and `small`, when given, which arrives first) through a proxy that cuts once the receiver
  * holds 300 KB of `big`; resolves once the receiver shows `big` waiting.
  */
-async function sendAndBreak(opts: { waitMaxMs?: number; small?: boolean } = {}) {
+async function sendAndBreak(opts: { waitMaxMs?: number; small?: boolean; ask?: boolean } = {}) {
   const big = randomBytes(8 * 1024 * 1024)
   const bigPath = writeTemp('big.bin', big)
   let proxy: Awaited<ReturnType<typeof startProxy>> | null = null
   let cut = false
   const r = await startReceiver({
     waitMaxMs: opts.waitMaxMs,
+    ask: opts.ask,
     onProgress: (id, received) => {
       if (cut || id !== 'big' || received < 300_000 || (opts.small && !r.done.has('small'))) return
       cut = true
@@ -203,9 +237,9 @@ async function sendAndBreak(opts: { waitMaxMs?: number; small?: boolean } = {}) 
     }
   })
   proxy = await startProxy(r.port)
-  const files = [{ id: 'big', path: bigPath }]
+  const files = [{ id: 'big', path: bigPath, resumeKey: 'key-big' }]
   const small = randomBytes(1024)
-  if (opts.small) files.unshift({ id: 'small', path: writeTemp('small.bin', small) })
+  if (opts.small) files.unshift({ id: 'small', path: writeTemp('small.bin', small), resumeKey: 'key-small' })
   const res = await sendFiles(target('127.0.0.1', proxy.port, r.fingerprint), SENDER, files)
   if (res.kind !== 'stopped') throw new Error(`expected stopped, got ${res.kind}`)
   await waitUntil(() => r.waiting.includes('big'), 3000)
@@ -342,6 +376,78 @@ describe('a broken transfer waits and continues (transfer-chat::REQ-012)', () =>
     expect(r.waiting).toEqual(['big'])
     expect(sha256(readFileSync(r.done.get('big')!))).toBe(sha256(big))
   }, 30_000)
+})
+
+describe('a resend continues from the bytes the receiver holds (transfer-chat::REQ-014)', () => {
+  /** Sends the file at `path` again as a new message carrying the waiting file's resumeKey */
+  function resend(r: Receiver, path: string) {
+    return sendFiles(target('127.0.0.1', r.port, r.fingerprint), SENDER, [{ id: 'again', path, resumeKey: 'key-big' }])
+  }
+
+  test('the path of a file\'s kept bytes is reported as the file starts, before any byte lands (REQ-013/AC-01)', async () => {
+    const { r } = await sendAndBreak()
+    expect(r.events.slice(0, 2)).toEqual(['reserved:big', 'progress:big'])
+    expect(partsIn(r.dir).map((n) => join(r.dir, n))).toEqual([r.reserved.get('big')])
+  })
+
+  test('a resend of the waiting file takes it over and sends only the rest (AC-04, AC-05)', async () => {
+    const { r, big, bigPath, sessionId, token } = await sendAndBreak()
+    const held = r.progress.get('big')!.at(-1)!
+    expect(await resend(r, bigPath)).toMatchObject({ kind: 'done' })
+    expect(sha256(readFileSync(r.done.get('again')!))).toBe(sha256(big))
+    // every byte the receiver took for the resend came after the ones it held
+    expect(Math.min(...r.progress.get('again')!)).toBeGreaterThan(held)
+    expect(r.takenOver).toEqual([['big', 'again']])
+    expect(await queryOffset(target('127.0.0.1', r.port, r.fingerprint), sessionId, 'big', token)).toEqual({ kind: 'status', status: 404 })
+    expect(readdirSync(r.dir)).toEqual(['big.bin'])
+  })
+
+  test('a resend of a file changed meanwhile starts from zero; the waiting file goes on waiting (AC-04)', async () => {
+    const { r, big, bigPath, sessionId, token } = await sendAndBreak()
+    const held = r.progress.get('big')!.at(-1)!
+    const changed = Buffer.from(big.map((b) => b ^ 0xff))
+    writeFileSync(bigPath, changed)
+    expect(await resend(r, bigPath)).toMatchObject({ kind: 'done' })
+    expect(sha256(readFileSync(r.done.get('again')!))).toBe(sha256(changed))
+    expect(Math.min(...r.progress.get('again')!)).toBeLessThan(held)
+    expect(r.takenOver).toEqual([])
+    expect(await queryOffset(target('127.0.0.1', r.port, r.fingerprint), sessionId, 'big', token)).toMatchObject({ kind: 'held' })
+  })
+
+  test('a file whose receive folder changed meanwhile is completed in the folder its bytes are in (REQ-013/AC-03)', async () => {
+    const { r, big, bigPath } = await sendAndBreak()
+    const elsewhere = mkdtempSync(join(tmpdir(), 'transfer-resume-new-'))
+    cleanups.push(() => rmSync(elsewhere, { recursive: true, force: true }))
+    r.setReceiveDir(elsewhere)
+    expect(await resend(r, bigPath)).toMatchObject({ kind: 'done' })
+    expect(r.done.get('again')).toBe(join(r.dir, 'big.bin'))
+    expect(sha256(readFileSync(r.done.get('again')!))).toBe(sha256(big))
+    expect(readdirSync(elsewhere)).toEqual([])
+  })
+
+  test('a file whose folder is gone starts from zero in the receive folder in force (REQ-013/AC-03)', async () => {
+    const { r, big, bigPath } = await sendAndBreak()
+    const elsewhere = mkdtempSync(join(tmpdir(), 'transfer-resume-new-'))
+    cleanups.push(() => rmSync(elsewhere, { recursive: true, force: true }))
+    r.setReceiveDir(elsewhere)
+    rmSync(r.dir, { recursive: true })
+    expect(await resend(r, bigPath)).toMatchObject({ kind: 'done' })
+    expect(r.done.get('again')).toBe(join(elsewhere, 'big.bin'))
+    expect(sha256(readFileSync(r.done.get('again')!))).toBe(sha256(big))
+    expect(r.progress.get('again')![0]).toBeLessThan(r.progress.get('big')!.at(-1)!)
+  })
+
+  test.each([
+    ['accepted without asking when auto-accept takes it', false, 0],
+    ['asked as any send is when auto-accept is off', true, 1]
+  ])('a resend is %s (AC-03)', async (_case, ask, more) => {
+    const { r, bigPath } = await sendAndBreak({ ask })
+    const asked = r.asked.length
+    const held = r.progress.get('big')!.at(-1)!
+    expect(await resend(r, bigPath)).toMatchObject({ kind: 'done' })
+    expect(r.asked.length).toBe(asked + more)
+    expect(Math.min(...r.progress.get('again')!)).toBeGreaterThan(held)
+  })
 })
 
 /** Starts an upload of `size` bytes that the test writes into and ends itself; `result` is its status or error code */

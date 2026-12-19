@@ -15,16 +15,22 @@ import { SessionManager } from './transfer/session'
 import { createHttpServer, sweepReceiver, type HttpServerDeps } from './transfer/http-server'
 import { queryOffset, sendFiles, sendText, uploadFrom, registerTo, type SendTarget } from './transfer/http-client'
 import { ChatService, type ResolvedPeer } from './chat-service'
+import { KeptPartials } from './kept-partials'
 import { isDirWritable } from './receive-dir'
 import { sourceError } from './source-error'
 import type { MessageStore } from './db/messages'
 import type { SettingsStore } from './settings'
 import type { Message } from '@shared/message'
 
+/** How often kept bytes past their 24 hours are looked for while the app runs */
+const KEPT_SWEEP_MS = 60_000
+
 export interface AppCoreEvents {
   onDevicesUpdated: (devices: RemoteDevice[]) => void
   /** 单条消息新增/状态变化,推给 UI */
   onMessageUpserted: (msg: Message) => void
+  /** A message left the conversation (transfer-chat::REQ-014/AC-02, AC-05) */
+  onMessageRemoved?: (id: string) => void
   /** 传输进度(不落库,§12.3),推给 UI */
   onProgress?: (p: { messageId: string; sent: number; total: number; direction: 'send' | 'recv' }) => void
 }
@@ -53,7 +59,7 @@ export interface AppCoreOpts {
   multicastPort?: number
   /** 多播绑定接口:不传=自动选真实局域网接口;''=OS 默认(测试隔离用) */
   interfaceAddr?: string
-  /** The receiver's idle timeout and sweep interval; tests shorten them. Default T_IDLE_MS and T_SWEEP_MS */
+  /** The receiver's idle timeout and sweep interval, also that of kept bytes; tests shorten them. Default T_IDLE_MS, and T_SWEEP_MS and a minute */
   receiverTiming?: { idleMs: number; sweepMs: number }
   events: AppCoreEvents
 }
@@ -65,6 +71,9 @@ export class AppCore {
   private server: FastifyInstance | null = null
   private pruneTimer: NodeJS.Timeout | null = null
   private sweepTimer: NodeJS.Timeout | null = null
+  private keptTimer: NodeJS.Timeout | null = null
+  /** The bytes kept for received files that no transfer holds (transfer-chat::REQ-013/AC-01) */
+  private readonly kept: KeptPartials
   /** What the receiver reports on files that stop or fail, from a request or from the sweep alike */
   private readonly receiverEvents: Pick<HttpServerDeps, 'onFileFailed' | 'onFilesWaiting'> = {
     onFileFailed: (fileId, reason) => this.chat.handleFileFailed(fileId, reason),
@@ -124,8 +133,11 @@ export class AppCore {
       },
       sourceError,
       onMessageUpserted: (msg) => opts.events.onMessageUpserted(msg),
+      onMessageRemoved: (id) => opts.events.onMessageRemoved?.(id),
       onProgress: (p) => opts.events.onProgress?.(p)
     })
+
+    this.kept = new KeptPartials({ store: opts.store, now })
 
     this.discovery = new MulticastDiscovery({
       selfFingerprint: opts.identity.fingerprint,
@@ -208,6 +220,8 @@ export class AppCore {
   async start(): Promise<void> {
     // S6:任一步失败都回滚已分配的资源(HTTP server / socket / 定时器),不泄漏
     try {
+      // Bytes kept from before this start: past their 24 hours they go (transfer-chat::REQ-013/AC-01)
+      await this.kept.startup()
       this.server = createHttpServer({
         sessions: this.sessions,
         tls: { key: this.opts.identity.privateKey, cert: this.opts.identity.cert },
@@ -221,6 +235,9 @@ export class AppCore {
         onFileDone: (i) => this.chat.handleFileDone(i.fileId, i.path),
         ...this.receiverEvents,
         onFilesResumed: (fileIds) => this.chat.handleFilesResumed(fileIds),
+        onFileTakenOver: (waitingFileId) => this.chat.handleFileTakenOver(waitingFileId),
+        onPartialReserved: (fileId, partPath) => this.chat.handlePartialReserved(fileId, partPath),
+        claimKept: (fingerprint, meta) => this.kept.claim(fingerprint, meta),
         onFileProgress: (fileId, received, total) =>
           this.chat.handleReceiveProgress(fileId, received, total)
       })
@@ -241,6 +258,7 @@ export class AppCore {
         () => void sweepReceiver(this.sessions, this.receiverEvents),
         this.opts.receiverTiming?.sweepMs ?? T_SWEEP_MS
       )
+      this.keptTimer = setInterval(() => void this.kept.sweep(), this.opts.receiverTiming?.sweepMs ?? KEPT_SWEEP_MS)
     } catch (err) {
       await this.stop()
       throw err
@@ -355,6 +373,10 @@ export class AppCore {
     if (this.sweepTimer) {
       clearInterval(this.sweepTimer)
       this.sweepTimer = null
+    }
+    if (this.keptTimer) {
+      clearInterval(this.keptTimer)
+      this.keptTimer = null
     }
     this.chat.shutdown() // 挂起 resolver 全部 reject + pending 标 expired(DESIGN §11.2.2)
     this.discovery.stop()
