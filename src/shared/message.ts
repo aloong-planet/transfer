@@ -25,6 +25,8 @@ export type MessageStatus =
   | 'done'
   | 'failed'
   | 'expired'
+  /** A file whose connection broke and that continues by itself once the two apps reach each other again (transfer-chat::REQ-012) */
+  | 'waiting'
 
 export type ErrorReason =
   | 'busy'
@@ -44,6 +46,9 @@ export type ErrorReason =
   // 本地文件层
   | 'file-missing' // ENOENT 选中后文件被删/移动
   | 'no-permission'
+  // 续传(transfer-chat::REQ-012)
+  | 'interrupted' // the transfer could not continue: past its 24 hours, gone on the other side, or the app was closed
+  | 'cancelled' // the other side cancelled a waiting file
 
 /**
  * 一条消息(文本或文件)的完整形状。
@@ -86,7 +91,8 @@ const TERMINAL: Record<MessageStatus, boolean> = {
   done: true,
   failed: true,
   rejected: true,
-  expired: true
+  expired: true,
+  waiting: false
 }
 
 /** 传输中:该显示百分比进度条的状态 */
@@ -97,7 +103,8 @@ const TRANSFERRING: Record<MessageStatus, boolean> = {
   done: false,
   failed: false,
   rejected: false,
-  expired: false
+  expired: false,
+  waiting: true
 }
 
 /** 等待用户决定:收件方需要点接收/拒绝的状态 */
@@ -108,7 +115,8 @@ const AWAITING_DECISION: Record<MessageStatus, boolean> = {
   done: false,
   failed: false,
   rejected: false,
-  expired: false
+  expired: false,
+  waiting: false
 }
 
 // `=== true` 不是多余的:DB 的 status 是无约束 TEXT 列,rowToMessage 用 `as MessageStatus`

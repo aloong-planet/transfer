@@ -262,17 +262,24 @@ describe('SessionManager', () => {
     expect(sm.sweep().expired).toBe('idle')
   })
 
-  // ── S1:落盘失败清理会话 ────────────────────────────────
-  test('onUploadFailed 清理当前会话(S1)', () => {
+  // ── A file that fails to land ends alone (section B, section C) ──────────
+  test('a failed file ends alone: the other file goes on, and the transfer ends once it lands', () => {
     const r = setupActive('1.1.1.1', ['f1', 'f2'])
-    expect(sm.onUploadFailed(r.sessionId).cleared).toBe(true)
+    expect(sm.onUploadFailed(r.sessionId, 'f1')).toEqual({ failed: true })
+    expect(sm.current?.sessionId).toBe(r.sessionId)
+    expect(sm.onUpload(r.sessionId, 'f1', r.files.f1, '1.1.1.1')).toEqual({ kind: 'reject', status: 403 })
+    expect(sm.onUpload(r.sessionId, 'f2', r.files.f2, '1.1.1.1').kind).toBe('accept')
+    expect(sm.markReceived(r.sessionId, 'f2')).toEqual({ done: true, stillActive: true })
     expect(sm.current).toBeNull()
   })
 
-  test('onUploadFailed 错误 sessionId 不影响会话', () => {
-    const r = setupActive()
-    expect(sm.onUploadFailed('nope').cleared).toBe(false)
+  test('a failure of another transfer, or of a file no longer pending, changes nothing', () => {
+    const r = setupActive('1.1.1.1', ['f1', 'f2'])
+    sm.markReceived(r.sessionId, 'f2')
+    expect(sm.onUploadFailed('nope', 'f1')).toEqual({ failed: false })
+    expect(sm.onUploadFailed(r.sessionId, 'f2')).toEqual({ failed: false })
     expect(sm.current?.sessionId).toBe(r.sessionId)
+    expect(sm.onUpload(r.sessionId, 'f1', r.files.f1, '1.1.1.1').kind).toBe('accept')
   })
 
   // ── S3:markReceived 反映会话是否仍存活 ──────────────────
@@ -297,5 +304,202 @@ describe('SessionManager', () => {
     sm.sweep()
     const d = sm.onPrepareUpload({ remoteIp: '2.2.2.2', fingerprint: 'B', files: filesOf('f2') })
     expect(d.kind).toBe('ask')
+  })
+})
+
+// ── Resuming (transfer-chat::REQ-012, REQ-015, ADR-0028) ─────────────────────
+describe('SessionManager — waiting transfers', () => {
+  let clock: number
+  let sm: SessionManager
+  const IDLE = 30_000
+  const LIMIT = 100_000
+
+  /** Files as a Transfer sender offers them: each with a resumeKey */
+  function resumableFiles(...ids: string[]): Record<string, FileMeta> {
+    return Object.fromEntries(ids.map((id) => [id, { ...meta(id), resumeKey: `key-${id}` }]))
+  }
+
+  function accept(ip: string, fp: string, files: Record<string, FileMeta>) {
+    const d = sm.onPrepareUpload({ remoteIp: ip, fingerprint: fp, files })
+    if (d.kind !== 'ask') throw new Error('expected ask')
+    const r = sm.respond(d.transferId, true)
+    if (r.kind !== 'accepted') throw new Error('expected accepted')
+    return r
+  }
+
+  beforeEach(() => {
+    clock = 1000
+    sm = new SessionManager({ now: () => clock, dialogTimeoutMs: IDLE, idleTimeoutMs: IDLE, waitMaxMs: LIMIT })
+  })
+
+  test('a receiver that resumes answers 0 held bytes for every accepted file; a plain request gets no resume', () => {
+    const r = accept('1.1.1.1', 'A', resumableFiles('f1', 'f2'))
+    expect(r.resume).toEqual({ f1: 0, f2: 0 })
+    sm.onCancel(r.sessionId)
+    expect(accept('1.1.1.1', 'A', filesOf('f3')).resume).toBeUndefined()
+  })
+
+  test('a request where one file lacks a resumeKey is plain (transfer-chat::REQ-015)', () => {
+    const files = { ...resumableFiles('f1'), ...filesOf('f2') }
+    expect(accept('1.1.1.1', 'A', files).resume).toBeUndefined()
+  })
+
+  test('a resumable transfer idle past the timeout waits for the files not yet received and frees the receiver (AC-01, AC-04)', () => {
+    const r = accept('1.1.1.1', 'A', resumableFiles('f1', 'f2'))
+    sm.markReceived(r.sessionId, 'f1')
+    clock += IDLE
+    const res = sm.sweep()
+    expect(res.waiting).toEqual({ sessionId: r.sessionId, fileIds: ['f2'], stoppedAt: 1000 + IDLE, partials: [] })
+    expect(res.cleared).toBeUndefined()
+    expect(sm.current).toBeNull()
+    expect(sm.onPrepareUpload({ remoteIp: '2.2.2.2', fingerprint: 'B', files: filesOf('x') }).kind).toBe('ask')
+  })
+
+  test('a plain transfer idle past the timeout is cleared and its files reported (transfer-chat::REQ-015)', () => {
+    const r = accept('1.1.1.1', 'A', filesOf('f1', 'f2'))
+    clock += IDLE
+    const res = sm.sweep()
+    expect(res.expired).toBe('idle')
+    expect(res.cleared).toEqual({ sessionId: r.sessionId, fileIds: ['f1', 'f2'], stoppedAt: 1000 + IDLE, partials: [] })
+    expect(res.waiting).toBeUndefined()
+    expect(sm.resumeQuery(r.sessionId, 'f1', r.files.f1, '1.1.1.1')).toEqual({ kind: 'reject', status: 404 })
+  })
+
+  test('the partial bytes held for a file travel with the stopped files', () => {
+    const r = accept('1.1.1.1', 'A', resumableFiles('f1'))
+    const partial = { dir: '/d', finalName: 'f1.bin', finalPath: '/d/f1.bin', partPath: '/d/f1.bin.x.part' }
+    sm.holdPartial(r.sessionId, 'f1', partial)
+    clock += IDLE
+    expect(sm.sweep().waiting?.partials).toEqual([partial])
+  })
+
+  test('a waiting file asked about with its token from another address continues there (AC-02, AC-03)', () => {
+    const r = accept('1.1.1.1', 'A', resumableFiles('f1'))
+    clock += IDLE
+    sm.sweep()
+    const q = sm.resumeQuery(r.sessionId, 'f1', r.files.f1, '9.9.9.9')
+    expect(q).toEqual({ kind: 'held', resumed: ['f1'] })
+    expect(sm.current).toEqual({ phase: 'active', sessionId: r.sessionId })
+    expect(sm.onUpload(r.sessionId, 'f1', r.files.f1, '9.9.9.9').kind).toBe('accept')
+    expect(sm.onUpload(r.sessionId, 'f1', r.files.f1, '1.1.1.1')).toEqual({ kind: 'reject', status: 403 })
+  })
+
+  test('a file in progress asked about from another address → 403; from its own address → held (AC-03)', () => {
+    const r = accept('1.1.1.1', 'A', resumableFiles('f1'))
+    expect(sm.resumeQuery(r.sessionId, 'f1', r.files.f1, '9.9.9.9')).toEqual({ kind: 'reject', status: 403 })
+    expect(sm.resumeQuery(r.sessionId, 'f1', r.files.f1, '1.1.1.1')).toEqual({ kind: 'held' })
+  })
+
+  test('a waiting file asked about with a wrong token → 403; unknown session or file → 404', () => {
+    const r = accept('1.1.1.1', 'A', resumableFiles('f1'))
+    clock += IDLE
+    sm.sweep()
+    expect(sm.resumeQuery(r.sessionId, 'f1', 'wrong', '1.1.1.1')).toEqual({ kind: 'reject', status: 403 })
+    expect(sm.resumeQuery(r.sessionId, 'nope', r.files.f1, '1.1.1.1')).toEqual({ kind: 'reject', status: 404 })
+    expect(sm.resumeQuery('nope', 'f1', r.files.f1, '1.1.1.1')).toEqual({ kind: 'reject', status: 404 })
+  })
+
+  test('a waiting transfer asked about while another request holds the receiver → 409, and it continues once that one is over (AC-04)', () => {
+    const r = accept('1.1.1.1', 'A', resumableFiles('f1'))
+    clock += IDLE
+    sm.sweep()
+    const other = accept('2.2.2.2', 'B', filesOf('x'))
+    expect(sm.resumeQuery(r.sessionId, 'f1', r.files.f1, '1.1.1.1')).toEqual({ kind: 'reject', status: 409 })
+    sm.markReceived(other.sessionId, 'x')
+    expect(sm.resumeQuery(r.sessionId, 'f1', r.files.f1, '1.1.1.1')).toEqual({ kind: 'held', resumed: ['f1'] })
+  })
+
+  test('a file waits until its limit from when it stopped, then expires with its partial (AC-05)', () => {
+    const r = accept('1.1.1.1', 'A', resumableFiles('f1'))
+    const partial = { dir: '/d', finalName: 'f1.bin', finalPath: '/d/f1.bin', partPath: '/d/f1.bin.x.part' }
+    sm.holdPartial(r.sessionId, 'f1', partial)
+    clock += IDLE
+    sm.sweep()
+    const stoppedAt = clock
+    // reaching it again without bytes flowing does not restart the 24 hours
+    sm.resumeQuery(r.sessionId, 'f1', r.files.f1, '1.1.1.1')
+    clock += IDLE
+    expect(sm.sweep().waiting?.stoppedAt).toBe(stoppedAt)
+    clock = stoppedAt + LIMIT - 1
+    expect(sm.sweep().waitExpired).toEqual([])
+    clock = stoppedAt + LIMIT
+    expect(sm.sweep().waitExpired).toEqual([{ sessionId: r.sessionId, fileIds: ['f1'], stoppedAt, partials: [partial] }])
+    expect(sm.resumeQuery(r.sessionId, 'f1', r.files.f1, '1.1.1.1')).toEqual({ kind: 'reject', status: 404 })
+  })
+
+  test('bytes flowing after it continued count a later stop from then', () => {
+    const r = accept('1.1.1.1', 'A', resumableFiles('f1'))
+    clock += IDLE
+    sm.sweep()
+    sm.resumeQuery(r.sessionId, 'f1', r.files.f1, '1.1.1.1')
+    clock += 5
+    sm.touch(r.sessionId)
+    clock += IDLE
+    expect(sm.sweep().waiting?.stoppedAt).toBe(clock)
+  })
+
+  test('an upload of a file already in flight is refused, and going waiting aborts the uploads in flight', () => {
+    const r = accept('1.1.1.1', 'A', resumableFiles('f1'))
+    const aborted: string[] = []
+    const done = sm.registerUpload(r.sessionId, 'f1', () => aborted.push('f1'))
+    expect(done).not.toBeNull()
+    expect(sm.registerUpload(r.sessionId, 'f1', () => aborted.push('again'))).toBeNull()
+    clock += IDLE
+    sm.sweep()
+    expect(aborted).toEqual(['f1'])
+  })
+
+  test('asking about a file whose upload is still in flight aborts that upload and answers 409', () => {
+    const r = accept('1.1.1.1', 'A', resumableFiles('f1'))
+    const aborted: string[] = []
+    sm.registerUpload(r.sessionId, 'f1', () => aborted.push('f1'))
+    expect(sm.resumeQuery(r.sessionId, 'f1', r.files.f1, '1.1.1.1')).toEqual({ kind: 'reject', status: 409 })
+    expect(aborted).toEqual(['f1'])
+  })
+
+  test('a file already received answers that it is held whole', () => {
+    const r = accept('1.1.1.1', 'A', resumableFiles('f1', 'f2'))
+    sm.markReceived(r.sessionId, 'f1')
+    expect(sm.resumeQuery(r.sessionId, 'f1', r.files.f1, '1.1.1.1')).toEqual({ kind: 'received', size: 100 })
+  })
+
+  test('the sender cancelling a waiting file ends it with its partial; the last one ends the transfer (AC-06)', () => {
+    const r = accept('1.1.1.1', 'A', resumableFiles('f1', 'f2'))
+    const partial = { dir: '/d', finalName: 'f1.bin', finalPath: '/d/f1.bin', partPath: '/d/f1.bin.x.part' }
+    sm.holdPartial(r.sessionId, 'f1', partial)
+    clock += IDLE
+    sm.sweep()
+    expect(sm.cancelFile(r.sessionId, 'f1', 'wrong')).toEqual({ kind: 'unknown' })
+    expect(sm.cancelFile(r.sessionId, 'f1', r.files.f1)).toEqual({ kind: 'cancelled', partial })
+    expect(sm.resumeQuery(r.sessionId, 'f1', r.files.f1, '1.1.1.1')).toEqual({ kind: 'reject', status: 404 })
+    expect(sm.cancelFile(r.sessionId, 'f2', r.files.f2)).toEqual({ kind: 'cancelled', partial: undefined })
+    expect(sm.resumeQuery(r.sessionId, 'f2', r.files.f2, '1.1.1.1')).toEqual({ kind: 'reject', status: 404 })
+    clock += LIMIT
+    expect(sm.sweep().waitExpired).toEqual([])
+  })
+
+  test('whether a file\'s partial is kept: while its transfer is current or waiting, not once it is gone', () => {
+    const r = accept('1.1.1.1', 'A', resumableFiles('f1'))
+    const partial = { dir: '/d', finalName: 'f1.bin', finalPath: '/d/f1.bin', partPath: '/d/f1.bin.x.part' }
+    sm.holdPartial(r.sessionId, 'f1', partial)
+    expect(sm.keeps(r.sessionId, 'f1')).toBe(true)
+    clock += IDLE
+    sm.sweep()
+    expect(sm.keeps(r.sessionId, 'f1')).toBe(true)
+    clock += LIMIT
+    sm.sweep()
+    expect(sm.keeps(r.sessionId, 'f1')).toBe(false)
+    const plain = accept('1.1.1.1', 'A', filesOf('p1'))
+    sm.holdPartial(plain.sessionId, 'p1', partial)
+    expect(sm.keeps(plain.sessionId, 'p1')).toBe(false)
+  })
+
+  test('the transfer ends when its last pending file fails', () => {
+    const r = accept('1.1.1.1', 'A', filesOf('f1', 'f2', 'f3'))
+    sm.markReceived(r.sessionId, 'f3')
+    sm.onUploadFailed(r.sessionId, 'f1')
+    expect(sm.current?.sessionId).toBe(r.sessionId)
+    expect(sm.onUploadFailed(r.sessionId, 'f2')).toEqual({ failed: true })
+    expect(sm.current).toBeNull()
   })
 })

@@ -921,6 +921,7 @@ function FileBubble({
   }, [msg.id, msg.type, msg.direction, msg.status])
   // 传输中(pending/accepted)且有进度 → 百分比进度条(§12.3)
   const transferring = isTransferring(msg.status)
+  const waiting = msg.status === 'waiting'
   const pct = prog && prog.total > 0 ? Math.min(100, Math.round((prog.sent / prog.total) * 100)) : null
   const speed = prog ? fmtSpeed(prog.bps) : null
   // 图片消息(已完成落盘)尝试缩略图;拿不到(GIF/WEBP/失败)由 ImageThumb 回退文件行
@@ -952,15 +953,19 @@ function FileBubble({
           </div>
         </div>
       )}
-      {transferring && pct !== null && (
+      {/* A waiting file keeps its bar where it stopped and says it waits in place of the speed
+          (transfer-chat::REQ-012/AC-01); without a progress frame (after a reload) only the words show */}
+      {transferring && (pct !== null || waiting) && (
         <>
-          <div style={own ? S.progWrapOwn : S.progWrap}>
-            <div style={{ ...(own ? S.progBarOwn : S.progBar), width: `${pct}%` }} />
-          </div>
+          {pct !== null && (
+            <div style={own ? S.progWrapOwn : S.progWrap}>
+              <div style={{ ...(own ? S.progBarOwn : S.progBar), width: `${pct}%` }} />
+            </div>
+          )}
           <div style={S.progRow}>
-            <span>{pct}%</span>
+            <span>{pct !== null ? `${pct}%` : ''}</span>
             {/* 速度算不出来时该位留空(第一帧还没有可比的前帧),不显示 0 MB/s 误导 */}
-            {speed && <span>{speed}</span>}
+            {waiting ? <span data-testid="file-waiting">{t('chat.waiting')}</span> : speed && <span>{speed}</span>}
           </div>
         </>
       )}
@@ -1453,8 +1458,11 @@ function statusLabel(t: TFn<TKey>, m: UiMessage): string {
   switch (m.status) {
     case 'pending':
       return m.direction === 'sent' ? t('chat.status.pendingSent') : t('chat.status.pendingRecv')
+    // A sent file is stored as accepted while it is transferred (so that a restart tells it from one
+    // still being asked, transfer-chat::REQ-012/AC-07); on screen it is still being sent.
     case 'accepted':
-      return t('chat.status.accepting')
+    case 'waiting':
+      return m.direction === 'sent' ? t('chat.status.pendingSent') : t('chat.status.accepting')
     case 'sent':
       return t('chat.status.sent')
     case 'done':

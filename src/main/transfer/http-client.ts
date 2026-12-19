@@ -9,7 +9,7 @@
 
 import { basename } from 'node:path'
 import { statSync, createReadStream } from 'node:fs'
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import https from 'node:https'
 import tls from 'node:tls'
 import { Transform } from 'node:stream'
@@ -32,8 +32,24 @@ export interface SendFile {
   path: string
 }
 
+/** How one accepted file of a send ended */
+export type FileOutcome =
+  | { kind: 'done' }
+  /** Its connection broke and the receiver resumes: it continues later (transfer-chat::REQ-012/AC-01) */
+  | { kind: 'waiting' }
+  | { kind: 'failed'; message: string; status?: number; code?: string }
+
+/** An accepted file of a send to a receiver that resumes, with what it needs to continue */
+export interface SentFile {
+  fileId: string
+  token: string
+  outcome: FileOutcome
+}
+
 export type SendResult =
   | { kind: 'done'; sessionId: string; sent: string[] }
+  /** The receiver resumes and not every file arrived: each accepted file with its outcome (transfer-chat::REQ-012) */
+  | { kind: 'stopped'; sessionId: string; files: SentFile[] }
   | { kind: 'rejected' } // 对方 403
   | { kind: 'busy' } // 对方 409
   | { kind: 'error'; message: string; status?: number; code?: string }
@@ -169,9 +185,12 @@ export function httpsUpload(
   filePath: string,
   total: number,
   idleMs: number,
-  onProgress?: (sent: number, total: number) => void
+  onProgress?: (sent: number, total: number) => void,
+  /** Sends the file from this byte on, with `Upload-Offset` (ADR-0028); progress counts the bytes before it as sent */
+  offset?: number
 ): Promise<HttpsResponse> {
   return new Promise((resolve, reject) => {
+    const from = offset ?? 0
     const req = https.request({
       host: target.address,
       port: target.port,
@@ -180,7 +199,8 @@ export function httpsUpload(
       agent,
       headers: {
         'content-type': 'application/octet-stream',
-        'content-length': String(total) // 必设:否则退化 chunked → 接收方 total=0 进度失真(M3)
+        'content-length': String(Math.max(0, total - from)), // 必设:否则退化 chunked → 接收方 total=0 进度失真(M3)
+        ...(offset === undefined ? {} : { 'upload-offset': String(offset) })
       }
     })
     /**
@@ -211,7 +231,7 @@ export function httpsUpload(
     })
 
     // 计数中间流:_transform 由下游 req.write 背压驱动 → 计的是"已交给传输层"的字节
-    let sent = 0
+    let sent = from
     const counter = new Transform({
       transform(chunk, _enc, cb) {
         sent += chunk.length
@@ -222,11 +242,12 @@ export function httpsUpload(
         cb(null, chunk)
       }
     })
-    const rs = createReadStream(filePath)
+    const rs = createReadStream(filePath, { start: from })
     rs.on('error', (err) => {
       idle.clear()
       req.destroy()
-      reject(err)
+      // A failure to read the file is the sender's own, not the connection's: it never waits
+      reject(Object.assign(err, { fromFile: true }))
     })
     rs.pipe(counter).pipe(req)
   })
@@ -256,7 +277,9 @@ async function buildFileMap(files: SendFile[]): Promise<Record<string, FileMeta>
       fileName: basename(f.path),
       size,
       fileType: 'application/octet-stream',
-      sha256: await fileSha256(f.path)
+      sha256: await fileSha256(f.path),
+      // The resume extension (ADR-0028): made for this file when it is first sent
+      resumeKey: randomUUID()
     }
   }
   return map
@@ -294,35 +317,134 @@ export async function sendFiles(
     return { kind: 'error', message: `prepare-upload status ${prepareRes.status}`, status: prepareRes.status }
   }
 
-  const { sessionId, files: tokens } = JSON.parse(prepareRes.body) as PrepareUploadResponse
+  const answer = JSON.parse(prepareRes.body) as PrepareUploadResponse
+  const { sessionId, files: tokens } = answer
+  // A receiver that answers `resume` resumes (ADR-0028); any other one keeps today's behaviour (transfer-chat::REQ-015)
+  const resumable = typeof answer.resume === 'object' && answer.resume !== null
   onAccepted?.()
 
   // 对每个被接受的文件并行 upload(协议允许并行,DESIGN §1.1)
   const byId = new Map(files.map((f) => [f.id, f]))
-  const uploads = Object.entries(tokens).map(async ([fileId, token]) => {
+  let firstFailure: FileOutcome | null = null
+  const uploads = Object.entries(tokens).map(async ([fileId, token]): Promise<SentFile | null> => {
     const file = byId.get(fileId)
-    if (!file) return
-    const total = statSync(file.path).size
-    const path =
-      `${EP.upload}` +
-      `?sessionId=${encodeURIComponent(sessionId)}` +
-      `&fileId=${encodeURIComponent(fileId)}` +
-      `&token=${encodeURIComponent(token)}`
-
-    const res = await httpsUpload(agent, target, path, file.path, total, T_UPLOAD_IDLE_MS, (sent, t) =>
+    if (!file) return null
+    const outcome = await uploadOne(agent, target, uploadPath(sessionId, fileId, token), file.path, resumable, undefined, (sent, t) =>
       onProgress?.(fileId, sent, t)
     )
-    if (res.status < 200 || res.status >= 300) throw new Error(`upload ${fileId} status ${res.status}`)
-    onProgress?.(fileId, total, total) // 补终态 100%
+    if (outcome.kind !== 'done') firstFailure ??= outcome
+    return { fileId, token, outcome }
   })
+  const sent = (await Promise.all(uploads)).filter((f): f is SentFile => f !== null)
 
+  const failure = firstFailure as FileOutcome | null
+  if (!failure) return { kind: 'done', sessionId, sent: Object.keys(tokens) }
+  if (resumable) return { kind: 'stopped', sessionId, files: sent }
+  // A receiver that does not resume: the send fails as a whole, as before (transfer-chat::REQ-015)
+  if (failure.kind === 'failed') return { kind: 'error', message: failure.message, status: failure.status, code: failure.code }
+  return { kind: 'error', message: 'upload failed' }
+}
+
+function uploadPath(sessionId: string, fileId: string, token: string): string {
+  return (
+    `${EP.upload}` +
+    `?sessionId=${encodeURIComponent(sessionId)}` +
+    `&fileId=${encodeURIComponent(fileId)}` +
+    `&token=${encodeURIComponent(token)}`
+  )
+}
+
+/**
+ * Uploads one file, from `offset` when given. A connection that breaks (a network error, the idle
+ * timeout, the receiver asking for another offset) makes a file of a receiver that resumes wait; a
+ * failure to read the file, or an answer that refuses it, fails it.
+ */
+async function uploadOne(
+  agent: https.Agent,
+  target: SendTarget,
+  path: string,
+  filePath: string,
+  resumable: boolean,
+  offset: number | undefined,
+  onProgress: (sent: number, total: number) => void
+): Promise<FileOutcome> {
+  let total: number
   try {
-    await Promise.all(uploads)
+    total = statSync(filePath).size
   } catch (err) {
-    return { kind: 'error', message: (err as Error).message, code: (err as NodeJS.ErrnoException).code }
+    return { kind: 'failed', message: (err as Error).message, code: (err as NodeJS.ErrnoException).code }
   }
+  let res: HttpsResponse
+  try {
+    res = await httpsUpload(agent, target, path, filePath, total, T_UPLOAD_IDLE_MS, onProgress, offset)
+  } catch (err) {
+    const e = err as NodeJS.ErrnoException & { fromFile?: boolean }
+    if (resumable && !e.fromFile) return { kind: 'waiting' }
+    return { kind: 'failed', message: e.message, code: e.code }
+  }
+  // 409 to an offset: the receiver holds other bytes than asked; asking again tells which
+  if (resumable && offset !== undefined && res.status === 409) return { kind: 'waiting' }
+  if (res.status < 200 || res.status >= 300) {
+    return { kind: 'failed', message: `upload status ${res.status}`, status: res.status }
+  }
+  onProgress(total, total) // 补终态 100%
+  return { kind: 'done' }
+}
 
-  return { kind: 'done', sessionId, sent: Object.keys(tokens) }
+/** What a receiver answers when asked how many bytes it holds for a file (HEAD upload, ADR-0028) */
+export type HeldResult =
+  | { kind: 'held'; offset: number }
+  /** 409 busy, 410 cancelled, 404 gone, 403 refused, or another status */
+  | { kind: 'status'; status: number }
+  /** The receiver could not be reached */
+  | { kind: 'unreachable'; message: string; code?: string }
+
+/** Asks the receiver how many bytes it holds for a waiting file (transfer-chat::REQ-012/AC-02) */
+export async function queryOffset(
+  target: SendTarget,
+  sessionId: string,
+  fileId: string,
+  token: string
+): Promise<HeldResult> {
+  return new Promise((resolve) => {
+    const req = https.request(
+      { host: target.address, port: target.port, path: uploadPath(sessionId, fileId, token), method: 'HEAD', agent: pinnedAgent(target) },
+      (res) => {
+        res.resume()
+        const status = res.statusCode ?? 0
+        const raw = res.headers['upload-offset']
+        const offset = typeof raw === 'string' && /^\d+$/.test(raw) ? Number(raw) : NaN
+        if (status === 204 && Number.isSafeInteger(offset)) resolve({ kind: 'held', offset })
+        else resolve({ kind: 'status', status })
+      }
+    )
+    const timer = setTimeout(() => req.destroy(new Error('request timeout')), T_SENDER_MS)
+    req.on('error', (err: NodeJS.ErrnoException) => {
+      clearTimeout(timer)
+      resolve({ kind: 'unreachable', message: err.message, code: err.code })
+    })
+    req.on('close', () => clearTimeout(timer))
+    req.end()
+  })
+}
+
+/**
+ * Sends a waiting file from the bytes the receiver holds (transfer-chat::REQ-012/AC-02). The file's size
+ * is read again: a file changed meanwhile goes as it is now, and the receiver's hash check fails it
+ * (transfer-chat::REQ-013/AC-02).
+ */
+export async function uploadFrom(
+  target: SendTarget,
+  sessionId: string,
+  fileId: string,
+  token: string,
+  filePath: string,
+  offset: number,
+  onProgress?: (sent: number, total: number) => void
+): Promise<FileOutcome> {
+  return uploadOne(pinnedAgent(target), target, uploadPath(sessionId, fileId, token), filePath, true, offset, (sent, t) =>
+    onProgress?.(sent, t)
+  )
 }
 
 export type SendTextResult =

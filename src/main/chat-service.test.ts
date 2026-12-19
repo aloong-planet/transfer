@@ -83,6 +83,8 @@ describe('ChatService', () => {
       store,
       settings,
       sender: {
+        queryOffset: async () => ({ kind: 'unreachable', message: 'unused' }),
+        uploadFrom: async () => ({ kind: 'failed', message: 'unused' }),
         sendFiles: async (_t, files) => {
           senderCalls++
           sentPaths = files.map((f) => f.path)
@@ -107,6 +109,7 @@ describe('ChatService', () => {
       isReceiveDirWritable: () => dirWritable,
       // 假 fs:路径含 folder 即视为目录(真实实现用 statSync().isDirectory())
       isDirectory: (p) => p.includes('folder'),
+      sourceError: async () => null,
       onMessageUpserted: (m) => upserted.push(m),
       setTimer: (fn) => timers.set(fn),
       acceptTimeoutMs: 1000
@@ -470,6 +473,8 @@ describe('ChatService', () => {
       store,
       settings,
       sender: {
+        queryOffset: async () => ({ kind: 'unreachable', message: 'unused' }),
+        uploadFrom: async () => ({ kind: 'failed', message: 'unused' }),
         sendText: async (_t, text) => {
           if (text === 'first') await gate
           order.push(text)
@@ -481,6 +486,7 @@ describe('ChatService', () => {
       resolvePeer: () => ({ target: {} as SendTarget, alias: 'P', textsAlongsideFiles: true }),
       isReceiveDirWritable: () => true,
       isDirectory: () => false,
+      sourceError: async () => null,
       onMessageUpserted: () => {},
       setTimer: (fn) => timers.set(fn)
     })
@@ -526,6 +532,8 @@ describe('ChatService 进度', () => {
       store,
       settings,
       sender: {
+        queryOffset: async () => ({ kind: 'unreachable', message: 'unused' }),
+        uploadFrom: async () => ({ kind: 'failed', message: 'unused' }),
         // sender 在 upload 期间用 fileId(=msgId)驱动进度回调
         sendFiles: async (_t, files, onProgress) => {
           if (sendProgressDriver && onProgress) {
@@ -539,6 +547,7 @@ describe('ChatService 进度', () => {
       resolvePeer: () => ({ target: { address: '1.1.1.1', port: 1, protocol: 'https', fingerprint: 'fp' } as SendTarget, alias: 'P', textsAlongsideFiles: true }),
       isReceiveDirWritable: () => true,
       isDirectory: () => false,
+      sourceError: async () => null,
       fileSize: () => 1000,
       onMessageUpserted: () => {},
       onProgress: (p) => progress.push(p),
@@ -664,6 +673,8 @@ describe('ChatService lanes', () => {
       store,
       settings,
       sender: {
+        queryOffset: async () => ({ kind: 'unreachable', message: 'unused' }),
+        uploadFrom: async () => ({ kind: 'failed', message: 'unused' }),
         sendFiles: (_t, files, _onProgress, onAccepted) => {
           const paths = files.map((f) => f.path)
           log.push(`files:${paths.join(',')}`)
@@ -693,6 +704,7 @@ describe('ChatService lanes', () => {
       }),
       isReceiveDirWritable: () => true,
       isDirectory: () => false,
+      sourceError: async () => null,
       onMessageUpserted: () => {},
       setTimer: () => ({ clear: () => {} })
     })

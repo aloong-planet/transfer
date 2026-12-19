@@ -1,0 +1,514 @@
+// Resuming a broken transfer between two Transfer apps (transfer-chat::REQ-012, REQ-013, REQ-015, ADR-0028):
+// a real HTTPS receiver and the real sender client, joined through a TCP proxy that can cut the connection
+// and refuse new ones until it is restored. The receiver listens on `::`, so the sender can come back from
+// another source address (::1 instead of 127.0.0.1).
+//
+// Not driven here: the sender's own waiting and retrying (ChatService, chat-service.resume.test.ts) and
+// its 24 hours (the same file, with an injected clock).
+//
+// Gap: a disk that fails after a file's bytes have started landing (a full disk mid-file), whose bytes the
+// receiver must delete, is not driven through the upload route here; a folder that refuses the file is. The
+// deletion itself is driven in receive-file.test.ts. Closable with a test filesystem that fills up on demand.
+import { test, expect, describe, afterEach } from 'vitest'
+import net from 'node:net'
+import https from 'node:https'
+import { chmodSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { randomBytes } from 'node:crypto'
+import type { FastifyInstance } from 'fastify'
+import { createHttpServer, sweepReceiver, type HttpServerDeps, type ReceiveFailure } from './http-server'
+import { queryOffset, sendFiles, uploadFrom, type SendTarget, type SentFile } from './http-client'
+import { SessionManager } from './session'
+import { EP } from '@shared/protocol'
+import { httpsPostJson, makeReceiverTls, selfInfo, sha256, waitUntil } from './testing/peers'
+
+const IDLE_MS = 300
+const SENDER = selfInfo('Sender', 'FP-SENDER')
+
+interface Receiver {
+  port: number
+  fingerprint: string
+  dir: string
+  done: Map<string, string>
+  failed: Map<string, ReceiveFailure>
+  waiting: string[]
+  resumed: string[]
+  /** fingerprints whose file requests were taken, in order */
+  requests: string[]
+  /** fileId → every progress value seen */
+  progress: Map<string, number[]>
+  close: () => Promise<void>
+}
+
+const cleanups: Array<() => Promise<void> | void> = []
+afterEach(async () => {
+  for (const c of cleanups.splice(0).reverse()) await c()
+})
+
+async function startReceiver(
+  opts: { waitMaxMs?: number; sessions?: SessionManager; onProgress?: (fileId: string, received: number) => void } = {}
+): Promise<Receiver> {
+  const { tls, fingerprint } = await makeReceiverTls()
+  const dir = mkdtempSync(join(tmpdir(), 'transfer-resume-'))
+  const sessions = opts.sessions ?? new SessionManager({ now: Date.now, idleTimeoutMs: IDLE_MS, waitMaxMs: opts.waitMaxMs ?? 60_000 })
+  const r = {
+    dir,
+    fingerprint,
+    done: new Map<string, string>(),
+    failed: new Map<string, ReceiveFailure>(),
+    waiting: [] as string[],
+    resumed: [] as string[],
+    requests: [] as string[],
+    progress: new Map<string, number[]>()
+  }
+  const deps: HttpServerDeps = {
+    sessions,
+    tls,
+    selfInfo: () => selfInfo('Receiver', fingerprint),
+    receiveDir: () => dir,
+    onPrepareAsk: async () => false,
+    shouldAutoAcceptFiles: () => true,
+    onAutoAccept: (_files, from) => r.requests.push(from.fingerprint),
+    onFileDone: (i) => r.done.set(i.fileId, i.path),
+    onFileFailed: (id, reason) => r.failed.set(id, reason),
+    onFilesWaiting: (ids) => r.waiting.push(...ids),
+    onFilesResumed: (ids) => r.resumed.push(...ids),
+    onFileProgress: (id, received) => {
+      r.progress.set(id, [...(r.progress.get(id) ?? []), received])
+      opts.onProgress?.(id, received)
+    }
+  }
+  const app: FastifyInstance = createHttpServer(deps)
+  await app.listen({ host: '::', port: 0 })
+  const port = (app.server.address() as net.AddressInfo).port
+  const sweeper = setInterval(() => void sweepReceiver(sessions, deps), 50)
+  const close = async (): Promise<void> => {
+    clearInterval(sweeper)
+    await app.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+  cleanups.push(close)
+  return { ...r, port, close }
+}
+
+/** A TCP proxy from 127.0.0.1 to the receiver that can cut every connection and refuse new ones */
+async function startProxy(toPort: number): Promise<{ port: number; cut: () => void; restore: () => void; slow: (ms: number) => void }> {
+  let refusing = false
+  let delayMs = 0
+  const sockets = new Set<net.Socket>()
+  const server = net.createServer((client) => {
+    if (refusing) return void client.destroy()
+    const upstream = net.connect(toPort, '127.0.0.1')
+    for (const s of [client, upstream]) {
+      sockets.add(s)
+      s.on('error', () => {})
+      s.on('close', () => {
+        sockets.delete(s)
+        client.destroy()
+        upstream.destroy()
+      })
+    }
+    client.on('data', (chunk) => {
+      if (delayMs === 0) return void upstream.write(chunk)
+      client.pause()
+      setTimeout(() => {
+        upstream.write(chunk)
+        client.resume()
+      }, delayMs)
+    })
+    upstream.pipe(client)
+  })
+  await new Promise<void>((res) => server.listen(0, '127.0.0.1', res))
+  cleanups.push(() => {
+    for (const s of sockets) s.destroy()
+    return new Promise<void>((res) => server.close(() => res()))
+  })
+  return {
+    port: (server.address() as net.AddressInfo).port,
+    cut: () => {
+      refusing = true
+      for (const s of sockets) s.destroy()
+    },
+    restore: () => {
+      refusing = false
+    },
+    slow: (ms) => {
+      delayMs = ms
+    }
+  }
+}
+
+function target(address: string, port: number, fingerprint: string): SendTarget {
+  return { address, port, protocol: 'https', fingerprint }
+}
+
+function writeTemp(name: string, content: Buffer): string {
+  const dir = mkdtempSync(join(tmpdir(), 'transfer-resume-src-'))
+  cleanups.push(() => rmSync(dir, { recursive: true, force: true }))
+  const path = join(dir, name)
+  writeFileSync(path, content)
+  return path
+}
+
+function partsIn(dir: string): string[] {
+  return readdirSync(dir).filter((n) => n.endsWith('.part'))
+}
+
+/** A request over https (self-signed accepted) with any method, body and headers */
+function rawRequest(
+  port: number,
+  method: string,
+  path: string,
+  headers: Record<string, string> = {},
+  body?: Buffer
+): Promise<{ status: number; headers: Record<string, unknown> }> {
+  return new Promise((resolve, reject) => {
+    let answered = false
+    const req = https.request(
+      { host: '127.0.0.1', port, path, method, rejectUnauthorized: false, headers: { ...headers, ...(body ? { 'content-length': String(body.length) } : {}) } },
+      (res) => {
+        answered = true
+        res.resume()
+        resolve({ status: res.statusCode ?? 0, headers: res.headers })
+      }
+    )
+    // an answer that closes the connection before the whole body went (409) ends the write with EPIPE
+    req.on('error', (err) => {
+      if (!answered) reject(err)
+    })
+    req.end(body)
+  })
+}
+
+function uploadPath(sessionId: string, fileId: string, token: string): string {
+  return `${EP.upload}?sessionId=${encodeURIComponent(sessionId)}&fileId=${encodeURIComponent(fileId)}&token=${encodeURIComponent(token)}`
+}
+
+/**
+ * Sends `big` (and `small`, when given, which arrives first) through a proxy that cuts once the receiver
+ * holds 300 KB of `big`; resolves once the receiver shows `big` waiting.
+ */
+async function sendAndBreak(opts: { waitMaxMs?: number; small?: boolean } = {}) {
+  const big = randomBytes(8 * 1024 * 1024)
+  const bigPath = writeTemp('big.bin', big)
+  let proxy: Awaited<ReturnType<typeof startProxy>> | null = null
+  let cut = false
+  const r = await startReceiver({
+    waitMaxMs: opts.waitMaxMs,
+    onProgress: (id, received) => {
+      if (cut || id !== 'big' || received < 300_000 || (opts.small && !r.done.has('small'))) return
+      cut = true
+      proxy!.cut()
+    }
+  })
+  proxy = await startProxy(r.port)
+  const files = [{ id: 'big', path: bigPath }]
+  const small = randomBytes(1024)
+  if (opts.small) files.unshift({ id: 'small', path: writeTemp('small.bin', small) })
+  const res = await sendFiles(target('127.0.0.1', proxy.port, r.fingerprint), SENDER, files)
+  if (res.kind !== 'stopped') throw new Error(`expected stopped, got ${res.kind}`)
+  await waitUntil(() => r.waiting.includes('big'), 3000)
+  const bigFile = res.files.find((f) => f.fileId === 'big') as SentFile
+  return { r, proxy, res, big, bigPath, small, token: bigFile.token, sessionId: res.sessionId }
+}
+
+describe('a broken transfer waits and continues (transfer-chat::REQ-012)', () => {
+  test('both sides wait for the file not yet received; the received one stays; the bytes stay as a .part (AC-01, REQ-013/AC-01)', async () => {
+    const { r, res, small } = await sendAndBreak({ small: true })
+    expect(Object.fromEntries(res.files.map((f) => [f.fileId, f.outcome.kind]))).toEqual({ small: 'done', big: 'waiting' })
+    expect(r.waiting).toEqual(['big'])
+    expect(readFileSync(r.done.get('small')!)).toEqual(small)
+    expect(r.failed.size).toBe(0)
+    expect(partsIn(r.dir)).toHaveLength(1)
+  })
+
+  test('meanwhile another device is accepted and the waiting file is refused as busy; once that is over it continues from the bytes held, unasked (AC-02, AC-04)', async () => {
+    const { r, proxy, big, bigPath, sessionId, token } = await sendAndBreak()
+    const other = await httpsPostJson(`https://127.0.0.1:${r.port}${EP.prepareUpload}`, {
+      info: selfInfo('Other', 'FP-OTHER'),
+      files: { x: { id: 'x', fileName: 'x.bin', size: 3, fileType: 'application/octet-stream' } }
+    })
+    expect(other.status).toBe(200)
+    proxy.restore()
+    const t = target('127.0.0.1', proxy.port, r.fingerprint)
+    expect(await queryOffset(t, sessionId, 'big', token)).toEqual({ kind: 'status', status: 409 })
+    const otherSession = (await other.json()).sessionId as string
+    expect((await rawRequest(r.port, 'POST', `${EP.cancel}?sessionId=${encodeURIComponent(otherSession)}`)).status).toBe(200)
+
+    const held = await queryOffset(t, sessionId, 'big', token)
+    if (held.kind !== 'held') throw new Error(`expected held, got ${JSON.stringify(held)}`)
+    const before = r.progress.get('big')!.at(-1)!
+    expect(held.offset).toBe(before)
+    expect(held.offset).toBeGreaterThan(0)
+    expect(held.offset).toBeLessThan(big.length)
+
+    expect(await uploadFrom(t, sessionId, 'big', token, bigPath, held.offset)).toEqual({ kind: 'done' })
+    expect(sha256(readFileSync(r.done.get('big')!))).toBe(sha256(big))
+    // the bytes after resuming were the rest of the file only: the receiver's count went on from where it stopped
+    const after = r.progress.get('big')!.filter((_v, i, all) => i > all.indexOf(before))
+    expect(after[0]).toBeGreaterThan(held.offset)
+    expect(r.resumed).toEqual(['big'])
+    expect(r.requests).toEqual(['FP-SENDER', 'FP-OTHER'])
+    expect(partsIn(r.dir)).toEqual([])
+  })
+
+  test('the sender may come back from another address with the token; a file in progress may not (AC-03)', async () => {
+    const { r, big, bigPath, sessionId, token } = await sendAndBreak()
+    const elsewhere = target('::1', r.port, r.fingerprint)
+    const held = await queryOffset(elsewhere, sessionId, 'big', token)
+    if (held.kind !== 'held') throw new Error(`expected held, got ${JSON.stringify(held)}`)
+    expect(await uploadFrom(elsewhere, sessionId, 'big', token, bigPath, held.offset)).toEqual({ kind: 'done' })
+    expect(sha256(readFileSync(r.done.get('big')!))).toBe(sha256(big))
+
+    const fresh = await httpsPostJson(`https://127.0.0.1:${r.port}${EP.prepareUpload}`, {
+      info: SENDER,
+      files: { y: { id: 'y', fileName: 'y.bin', size: 3, fileType: 'application/octet-stream', resumeKey: 'k' } }
+    })
+    const body = await fresh.json()
+    const yToken = (body.files as Record<string, string>).y
+    expect(await queryOffset(elsewhere, body.sessionId as string, 'y', yToken)).toEqual({ kind: 'status', status: 403 })
+    expect(await queryOffset(target('127.0.0.1', r.port, r.fingerprint), body.sessionId as string, 'y', yToken)).toEqual({
+      kind: 'held',
+      offset: 0
+    })
+  })
+
+  test('a file waiting past its limit fails as interrupted and its bytes are deleted (AC-05)', async () => {
+    const { r } = await sendAndBreak({ waitMaxMs: 400 })
+    await waitUntil(() => r.failed.get('big') === 'interrupted', 3000)
+    expect(readdirSync(r.dir)).toEqual([])
+  })
+
+  test('the sender cancelling a waiting file fails it as cancelled and deletes its bytes (AC-06, REQ-013/AC-02)', async () => {
+    const { r, sessionId, token } = await sendAndBreak()
+    expect((await rawRequest(r.port, 'DELETE', uploadPath(sessionId, 'big', token))).status).toBe(204)
+    expect(r.failed.get('big')).toBe('cancelled')
+    expect(readdirSync(r.dir)).toEqual([])
+    expect((await rawRequest(r.port, 'DELETE', uploadPath(sessionId, 'big', token))).status).toBe(404)
+  })
+
+  test('a receiver that no longer knows the transfer answers 404 (AC-07)', async () => {
+    const r = await startReceiver()
+    expect(await queryOffset(target('127.0.0.1', r.port, r.fingerprint), 'gone', 'big', 'token')).toEqual({ kind: 'status', status: 404 })
+  })
+
+  test('a source changed while waiting completes, fails its SHA-256 check, and the bytes are deleted (REQ-013/AC-02)', async () => {
+    const { r, proxy, big, bigPath, sessionId, token } = await sendAndBreak()
+    writeFileSync(bigPath, Buffer.from(big.map((b) => b ^ 0xff)))
+    proxy.restore()
+    const t = target('127.0.0.1', proxy.port, r.fingerprint)
+    const held = await queryOffset(t, sessionId, 'big', token)
+    if (held.kind !== 'held') throw new Error('expected held')
+    expect(await uploadFrom(t, sessionId, 'big', token, bigPath, held.offset)).toMatchObject({ kind: 'failed', status: 500 })
+    expect(r.failed.get('big')).toBe('sha256')
+    expect(readdirSync(r.dir)).toEqual([])
+  })
+
+  test('a file the receiver already holds whole waits as busy like the others while another request holds the receiver, then is confirmed without its bytes', async () => {
+    const { r, proxy, small, sessionId, res } = await sendAndBreak({ small: true })
+    const smallToken = res.files.find((f) => f.fileId === 'small')!.token
+    const other = await httpsPostJson(`https://127.0.0.1:${r.port}${EP.prepareUpload}`, {
+      info: selfInfo('Other', 'FP-OTHER'),
+      files: { x: { id: 'x', fileName: 'x.bin', size: 3, fileType: 'application/octet-stream' } }
+    })
+    proxy.restore()
+    const t = target('127.0.0.1', proxy.port, r.fingerprint)
+    expect(await queryOffset(t, sessionId, 'small', smallToken)).toEqual({ kind: 'status', status: 409 })
+    const otherSession = (await other.json()).sessionId as string
+    expect((await rawRequest(r.port, 'POST', `${EP.cancel}?sessionId=${encodeURIComponent(otherSession)}`)).status).toBe(200)
+
+    expect(await queryOffset(t, sessionId, 'small', smallToken)).toEqual({ kind: 'held', offset: small.length })
+    // the transfer is current again: its waiting file shows receiving
+    expect(r.resumed).toEqual(['big'])
+    expect(await uploadFrom(t, sessionId, 'small', smallToken, writeTemp('small.bin', small), small.length)).toEqual({ kind: 'done' })
+    expect(readFileSync(r.done.get('small')!)).toEqual(small)
+    // no second copy of it: big.bin is the name held for the waiting file
+    expect(readdirSync(r.dir).filter((n) => !n.endsWith('.part')).sort()).toEqual(['big.bin', 'small.bin'])
+  })
+
+  test('a slow resumed upload longer than the idle timeout is not stopped (ADR-0020)', async () => {
+    const { r, proxy, big, bigPath, sessionId, token } = await sendAndBreak()
+    proxy.restore()
+    proxy.slow(40)
+    const t = target('127.0.0.1', proxy.port, r.fingerprint)
+    const held = await queryOffset(t, sessionId, 'big', token)
+    if (held.kind !== 'held') throw new Error('expected held')
+    // the rest of the file through the slowed proxy, at least IDLE_MS several times over
+    writeFileSync(bigPath, big)
+    const started = Date.now()
+    expect(await uploadFrom(t, sessionId, 'big', token, bigPath, held.offset)).toEqual({ kind: 'done' })
+    expect(Date.now() - started).toBeGreaterThan(IDLE_MS * 3)
+    expect(r.waiting).toEqual(['big'])
+    expect(sha256(readFileSync(r.done.get('big')!))).toBe(sha256(big))
+  }, 30_000)
+})
+
+/** Starts an upload of `size` bytes that the test writes into and ends itself; `result` is its status or error code */
+function streamUpload(port: number, path: string, size: number): { req: ReturnType<typeof https.request>; result: Promise<string> } {
+  const req = https.request({
+    host: '127.0.0.1',
+    port,
+    path,
+    method: 'POST',
+    rejectUnauthorized: false,
+    headers: { 'content-type': 'application/octet-stream', 'content-length': String(size) }
+  })
+  const result = new Promise<string>((resolve) => {
+    req.on('response', (res) => {
+      res.resume()
+      resolve(`status ${res.statusCode}`)
+    })
+    req.on('error', (err) => resolve(`error ${(err as NodeJS.ErrnoException).code ?? err.message}`))
+  })
+  return { req, result }
+}
+
+/** Asks a resumable transfer of `files` (id → content, and the SHA-256 to state when it is not the content's) */
+async function askResumable(r: Receiver, files: Record<string, { content: Buffer; statedSha?: string }>) {
+  const res = await httpsPostJson(`https://127.0.0.1:${r.port}${EP.prepareUpload}`, {
+    info: SENDER,
+    files: Object.fromEntries(
+      Object.entries(files).map(([id, f]) => [
+        id,
+        { id, fileName: `${id}.bin`, size: f.content.length, fileType: 'application/octet-stream', sha256: f.statedSha ?? sha256(f.content), resumeKey: `k-${id}` }
+      ])
+    )
+  })
+  const body = await res.json()
+  expect(body.resume).toBeDefined()
+  return { sessionId: body.sessionId as string, tokens: body.files as Record<string, string> }
+}
+
+describe('one file failing ends alone (spec transfer-chat, section B "多个文件同时传", section C)', () => {
+  test('a file failing its SHA-256 check fails alone; the file being received meanwhile arrives', async () => {
+    const r = await startReceiver()
+    const good = randomBytes(1_000_000)
+    const bad = Buffer.from('0123456789')
+    const { sessionId, tokens } = await askResumable(r, { good: { content: good }, bad: { content: bad, statedSha: sha256(Buffer.from('else')) } })
+    const g = streamUpload(r.port, uploadPath(sessionId, 'good', tokens.good), good.length)
+    g.req.write(good.subarray(0, 200_000))
+    await waitUntil(() => (r.progress.get('good')?.at(-1) ?? 0) > 0)
+
+    expect((await rawRequest(r.port, 'POST', uploadPath(sessionId, 'bad', tokens.bad), {}, bad)).status).toBe(500)
+    g.req.end(good.subarray(200_000))
+    expect(await g.result).toBe('status 200')
+    expect(Object.fromEntries(r.failed)).toEqual({ bad: 'sha256' })
+    expect(sha256(readFileSync(r.done.get('good')!))).toBe(sha256(good))
+    expect(readdirSync(r.dir)).toEqual(['good.bin'])
+  })
+
+  test('a file the disk refuses fails as enospc alone; the file being received meanwhile arrives', async () => {
+    const r = await startReceiver()
+    const a = randomBytes(1_000_000)
+    const b = Buffer.from('0123456789')
+    const { sessionId, tokens } = await askResumable(r, { a: { content: a }, b: { content: b } })
+    const upload = streamUpload(r.port, uploadPath(sessionId, 'a', tokens.a), a.length)
+    upload.req.write(a.subarray(0, 200_000))
+    await waitUntil(() => (r.progress.get('a')?.at(-1) ?? 0) > 0)
+
+    // the folder refuses new files: b cannot be written; a writes into the file it already has
+    chmodSync(r.dir, 0o500)
+    cleanups.push(() => chmodSync(r.dir, 0o700))
+    expect((await rawRequest(r.port, 'POST', uploadPath(sessionId, 'b', tokens.b), {}, b)).status).toBe(500)
+    expect(Object.fromEntries(r.failed)).toEqual({ b: 'enospc' })
+    chmodSync(r.dir, 0o700)
+    upload.req.end(a.subarray(200_000))
+    expect(await upload.result).toBe('status 200')
+    expect(sha256(readFileSync(r.done.get('a')!))).toBe(sha256(a))
+    expect(readdirSync(r.dir)).toEqual(['a.bin'])
+  })
+})
+
+describe('the resume contract (ADR-0028)', () => {
+  test('an offset other than the bytes held → 409 with the bytes held; an upload without one starts from the first byte', async () => {
+    const { r, big, sessionId, token } = await sendAndBreak()
+    const held = await queryOffset(target('127.0.0.1', r.port, r.fingerprint), sessionId, 'big', token)
+    if (held.kind !== 'held') throw new Error('expected held')
+    const wrong = await rawRequest(r.port, 'POST', uploadPath(sessionId, 'big', token), {
+      'content-type': 'application/octet-stream',
+      'upload-offset': String(held.offset + 1)
+    }, Buffer.from('x'))
+    expect(wrong.status).toBe(409)
+    expect(wrong.headers['upload-offset']).toBe(String(held.offset))
+
+    const whole = await rawRequest(r.port, 'POST', uploadPath(sessionId, 'big', token), { 'content-type': 'application/octet-stream' }, big)
+    expect(whole.status).toBe(200)
+    expect(sha256(readFileSync(r.done.get('big')!))).toBe(sha256(big))
+  })
+
+  test('a peer presenting another certificate is refused for HEAD and the offset POST', async () => {
+    const { r, bigPath, sessionId, token } = await sendAndBreak()
+    const impostor = target('127.0.0.1', r.port, 'AA:BB')
+    expect(await queryOffset(impostor, sessionId, 'big', token)).toMatchObject({ kind: 'unreachable', code: 'ECERT' })
+    expect(await uploadFrom(impostor, sessionId, 'big', token, bigPath, 300_000)).toEqual({ kind: 'waiting' })
+    expect(r.resumed).toEqual([])
+    expect(r.done.has('big')).toBe(false)
+  })
+
+  test('a resumeKey of __proto__ resumes like any other', async () => {
+    const r = await startReceiver()
+    const content = Buffer.from('proto file')
+    const res = await httpsPostJson(`https://127.0.0.1:${r.port}${EP.prepareUpload}`, {
+      info: SENDER,
+      files: { f: { id: 'f', fileName: 'f.bin', size: content.length, fileType: 'application/octet-stream', sha256: sha256(content), resumeKey: '__proto__' } }
+    })
+    const body = await res.json()
+    expect(body.resume).toEqual({ f: 0 })
+    const t = target('127.0.0.1', r.port, r.fingerprint)
+    const token = (body.files as Record<string, string>).f
+    expect(await queryOffset(t, body.sessionId as string, 'f', token)).toEqual({ kind: 'held', offset: 0 })
+    expect(await uploadFrom(t, body.sessionId as string, 'f', token, writeTemp('f.bin', content), 0)).toEqual({ kind: 'done' })
+  })
+})
+
+describe('with a peer that does not resume (transfer-chat::REQ-015)', () => {
+  test('a plain transfer whose connection breaks fails as interrupted and its temporary file is deleted', async () => {
+    const r = await startReceiver()
+    const res = await httpsPostJson(`https://127.0.0.1:${r.port}${EP.prepareUpload}`, {
+      info: selfInfo('LocalSend', 'FP-LS'),
+      files: { p: { id: 'p', fileName: 'p.bin', size: 1_000_000, fileType: 'application/octet-stream' } }
+    })
+    const body = await res.json()
+    expect(body.resume).toBeUndefined()
+    const req = https.request({
+      host: '127.0.0.1',
+      port: r.port,
+      path: uploadPath(body.sessionId as string, 'p', (body.files as Record<string, string>).p),
+      method: 'POST',
+      rejectUnauthorized: false,
+      headers: { 'content-type': 'application/octet-stream', 'content-length': '1000000' }
+    })
+    req.on('error', () => {})
+    req.write(randomBytes(200_000))
+    await waitUntil(() => (r.progress.get('p')?.at(-1) ?? 0) > 0)
+    req.destroy()
+    await waitUntil(() => r.failed.get('p') === 'interrupted')
+    await waitUntil(() => readdirSync(r.dir).length === 0)
+  })
+
+  test('a sender that finds no resume in the answer fails the send as before', async () => {
+    class PlainReceiver extends SessionManager {
+      respond(...args: Parameters<SessionManager['respond']>): ReturnType<SessionManager['respond']> {
+        const res = super.respond(...args)
+        if (res.kind === 'accepted') delete res.resume
+        return res
+      }
+    }
+    const big = randomBytes(8 * 1024 * 1024)
+    let proxy: Awaited<ReturnType<typeof startProxy>> | null = null
+    let cut = false
+    const r = await startReceiver({
+      sessions: new PlainReceiver({ now: Date.now, idleTimeoutMs: IDLE_MS }),
+      onProgress: (_id, received) => {
+        if (!cut && received >= 300_000) {
+          cut = true
+          proxy!.cut()
+        }
+      }
+    })
+    proxy = await startProxy(r.port)
+    const res = await sendFiles(target('127.0.0.1', proxy.port, r.fingerprint), SENDER, [{ id: 'big', path: writeTemp('big.bin', big) }])
+    expect(res.kind).toBe('error')
+  })
+})

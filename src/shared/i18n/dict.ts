@@ -55,6 +55,8 @@ const zh = {
   'chat.status.received': '已接收',
   'chat.status.rejected': '被拒绝',
   'chat.status.expired': '已过期',
+  // in place of the speed under a waiting file's progress bar (transfer-chat::REQ-012/AC-01)
+  'chat.waiting': '等待连接…',
 
   // chat.failed:failedLabel 参数化(errorReason 枚举)
   'chat.failed.busy': '对方正忙',
@@ -73,6 +75,8 @@ const zh = {
   'chat.failed.peerError': '对方处理时出错',
   'chat.failed.fileMissing': '文件已不存在或被移动',
   'chat.failed.noPermission': '没有读取该文件的权限',
+  'chat.failed.interrupted': '传输中断',
+  'chat.failed.cancelled': '已取消',
   'chat.failed.default': '失败',
 
   // downloads:已接收文件页
@@ -236,6 +240,7 @@ const en: Record<TKey, string> = {
   'chat.status.received': 'Received',
   'chat.status.rejected': 'Declined',
   'chat.status.expired': 'Expired',
+  'chat.waiting': 'Waiting for connection…',
 
   'chat.failed.busy': 'Recipient is busy',
   'chat.failed.offline': 'Recipient is offline',
@@ -252,6 +257,8 @@ const en: Record<TKey, string> = {
   'chat.failed.peerError': 'The other device hit an error',
   'chat.failed.fileMissing': 'The file no longer exists or was moved',
   'chat.failed.noPermission': 'No permission to read this file',
+  'chat.failed.interrupted': 'Transfer interrupted',
+  'chat.failed.cancelled': 'Cancelled',
   'chat.failed.default': 'Failed',
 
   'downloads.title': 'Received Files',

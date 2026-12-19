@@ -43,6 +43,26 @@ function msg(over: Partial<Message>): Omit<Message, 'createdAt' | 'durationMs'> 
 }
 
 describe('传输总耗时', () => {
+  // spec transfer-chat, section F "终态的用时": a file that waits and continues counts the whole time,
+  // from the same start as one that never stopped (transfer-chat::REQ-012)
+  test.each([
+    { direction: 'sent' as const, before: 0, expected: 76_000 },
+    { direction: 'recv' as const, before: 120_000, expected: 75_000 }
+  ])('$direction: a file that waited and continued counts from its first start to its end', ({ direction, before, expected }) => {
+    const { store, tick } = makeStore()
+    store.insert(msg({ id: 'm1', direction, status: 'pending' }))
+    tick(before)
+    if (direction === 'sent') tick(1_000)
+    store.updateStatus('m1', 'accepted')
+    tick(5_000)
+    expect(store.updateStatus('m1', 'waiting', { stoppedAt: 1 })!.durationMs).toBeNull()
+    tick(60_000)
+    store.updateStatus('m1', 'accepted')
+    tick(10_000)
+    expect(store.updateStatus('m1', 'done', { filePath: '/tmp/a.bin' })!.durationMs).toBe(expected)
+    store.close()
+  })
+
   test('发送方:起点是消息创建时刻(点发送即开始)', () => {
     const { store, tick } = makeStore()
     store.insert(msg({ id: 'm1', direction: 'sent', status: 'pending' }))

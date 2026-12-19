@@ -12,7 +12,9 @@ import { SettingsStore } from './settings'
 import { certFingerprint } from '@shared/identity'
 import type { DeviceInfo, RemoteDevice } from '@shared/types'
 import { createHttpServer } from './transfer/http-server'
-import { registerTo } from './transfer/http-client'
+import { queryOffset, registerTo } from './transfer/http-client'
+import { httpsPostJson, selfInfo, sha256, waitUntil } from './transfer/testing/peers'
+import { EP } from '@shared/protocol'
 import { SessionManager } from './transfer/session'
 
 /** GET 一个 https URL 并解析 JSON,接受自签名证书(测试用) */
@@ -89,7 +91,12 @@ describe('AppCore 端到端(聊天)', () => {
     dirs.length = 0
   })
 
-  async function mkCore(alias: string, httpPort: number, autoAccept: boolean): Promise<Inst> {
+  async function mkCore(
+    alias: string,
+    httpPort: number,
+    autoAccept: boolean,
+    receiverTiming?: { idleMs: number; sweepMs: number }
+  ): Promise<Inst> {
     const identity = await makeIdentity(alias)
     const recvDir = mkdtempSync(join(tmpdir(), `core-${alias}-`))
     const settingsDir = mkdtempSync(join(tmpdir(), `set-${alias}-`))
@@ -109,6 +116,7 @@ describe('AppCore 端到端(聊天)', () => {
       multicastPort: 56000,
       interfaceAddr: '', // 测试用 OS 默认接口,隔离本机代理网卡
       httpPort,
+      receiverTiming,
       store,
       settings,
       writeTextFile: (text) => writeTextFile(sentTextsDir, 'text', text),
@@ -171,8 +179,8 @@ describe('AppCore 端到端(聊天)', () => {
     expect(bRecv?.filePath).toContain('payload.bin')
     // 验证状态流转(不只终态):自动接收路径应是 accepted→done(不经 pending)
     expect(b.statusSeq(bRecv!.id)).toEqual(['accepted', 'done'])
-    // A 侧 sent 流转:pending→done
-    expect(a.statusSeq(aSent!.id)).toEqual(['pending', 'done'])
+    // A 侧 sent 流转:pending→accepted(对方接受,开始传)→done
+    expect(a.statusSeq(aSent!.id)).toEqual(['pending', 'accepted', 'done'])
 
     // ── 真实字节进度(§12.3)──
     const sendProg = a.progress('send')
@@ -256,7 +264,7 @@ describe('AppCore 端到端(聊天)', () => {
       fileSize: bytes.length
     })
     expect(sent.fileName).toMatch(/^text_\d+_[0-9a-f]{8}\.txt$/)
-    expect(a.statusSeq(sent.id)).toEqual(['pending', 'done'])
+    expect(a.statusSeq(sent.id)).toEqual(['pending', 'accepted', 'done'])
     // The file is still there after the send (the file message's filePath must stay valid),
     // in a folder that did not exist before
     expect(dirname(sent.filePath!)).toBe(a.sentTextsDir)
@@ -396,6 +404,47 @@ describe('AppCore 端到端(聊天)', () => {
     } finally {
       await server.close()
     }
+  }, 30_000)
+
+  // transfer-chat::REQ-012/AC-01, AC-02 on the receiving side: AppCore's sweep reports a transfer that
+  // stopped as waiting, and a HEAD that takes it back as resumed, to the conversation
+  test('B shows the files of a transfer whose upload broke as waiting, and as receiving again once the sender asks for one', async () => {
+    const b = await mkCore('B9', 56333, true, { idleMs: 300, sweepMs: 50 })
+    await b.core.start()
+    const content = randomBytes(1_000_000)
+    const prep = await httpsPostJson(`https://127.0.0.1:56333${EP.prepareUpload}`, {
+      info: selfInfo('Sender', 'FP-RAW-SENDER'),
+      files: {
+        f: { id: 'f', fileName: 'f.bin', size: content.length, fileType: 'application/octet-stream', sha256: sha256(content), resumeKey: 'kf' },
+        g: { id: 'g', fileName: 'g.bin', size: 10, fileType: 'application/octet-stream', sha256: sha256(Buffer.alloc(10)), resumeKey: 'kg' }
+      }
+    })
+    const body = await prep.json()
+    const sessionId = body.sessionId as string
+    const token = (body.files as Record<string, string>).f
+    const https = await import('node:https')
+    const upload = https.request({
+      host: '127.0.0.1',
+      port: 56333,
+      path: `${EP.upload}?sessionId=${encodeURIComponent(sessionId)}&fileId=f&token=${encodeURIComponent(token)}`,
+      method: 'POST',
+      rejectUnauthorized: false,
+      headers: { 'content-type': 'application/octet-stream', 'content-length': String(content.length) }
+    })
+    upload.on('error', () => {})
+    upload.write(content.subarray(0, 200_000))
+    await waitUntil(() => b.progress('recv').length > 0, 3000)
+    upload.destroy()
+
+    // both files of the transfer, the one whose upload broke and the one not begun
+    const ids = await waitFor(() => {
+      const recv = b.messages().filter((m) => m.direction === 'recv' && m.type === 'file')
+      return recv.length === 2 ? recv.map((m) => m.id) : undefined
+    })
+    await waitUntil(() => ids.every((id) => b.statusSeq(id).at(-1) === 'waiting'), 3000)
+    const held = await queryOffset({ address: '127.0.0.1', port: 56333, protocol: 'https', fingerprint: b.fp }, sessionId, 'f', token)
+    expect(held.kind).toBe('held')
+    for (const id of ids) expect(b.statusSeq(id)).toEqual(['accepted', 'waiting', 'accepted'])
   }, 30_000)
 
   test('离线对端:发送失败标 failed(offline)', async () => {

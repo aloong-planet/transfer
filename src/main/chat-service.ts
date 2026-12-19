@@ -5,13 +5,13 @@
 
 import { randomUUID } from 'node:crypto'
 import type { DeviceInfo, PrepareUploadRequest } from '@shared/types'
-import { T_ACCEPT_MS } from '@shared/protocol'
+import { T_ACCEPT_MS, T_RESUME_RETRY_MS, T_WAIT_MAX_MS } from '@shared/protocol'
 import type { ProgressPayload } from '@shared/ipc'
 import { MessageStore } from './db/messages'
 import { isTerminal, type ErrorReason, type Message } from '@shared/message'
 import { SettingsStore } from './settings'
 import { isTextMessage, isTextTooLarge } from './transfer/text-message'
-import type { SendTarget, SendResult, SendTextResult } from './transfer/http-client'
+import type { FileOutcome, HeldResult, SendTarget, SendResult, SendTextResult } from './transfer/http-client'
 
 export interface ChatSender {
   sendFiles: (
@@ -22,6 +22,18 @@ export interface ChatSender {
     onAccepted?: () => void
   ) => Promise<SendResult>
   sendText: (target: SendTarget, text: string) => Promise<SendTextResult>
+  /** Asks the receiver how many bytes it holds for a waiting file (transfer-chat::REQ-012/AC-02) */
+  queryOffset: (target: SendTarget, sessionId: string, fileId: string, token: string) => Promise<HeldResult>
+  /** Sends a waiting file from the bytes the receiver holds (transfer-chat::REQ-012/AC-02) */
+  uploadFrom: (
+    target: SendTarget,
+    sessionId: string,
+    fileId: string,
+    token: string,
+    path: string,
+    offset: number,
+    onProgress?: (sent: number, total: number) => void
+  ) => Promise<FileOutcome>
 }
 
 export interface ChatServiceDeps {
@@ -45,6 +57,12 @@ export interface ChatServiceDeps {
    *  **Required**, for the same reason as `isDirectory`: optional would turn a forgotten
    *  wiring into long texts that silently cannot be sent. */
   writeTextFile: (text: string) => Promise<string>
+  /** The error code that keeps a file from being read (`ENOENT`, `EACCES`, …), or null when it can be.
+   *  A waiting file is checked before its receiver is asked about it, so a file that can no longer
+   *  be sent does not take the receiver back (spec transfer-chat, section B, "A waiting file whose
+   *  original the sender deleted or moved meanwhile").
+   *  **Required**, for the same reason as `isDirectory`. */
+  sourceError: (path: string) => Promise<string | null>
   /** 单条消息新增/更新时通知 UI */
   onMessageUpserted: (msg: Message) => void
   /** 传输进度通知 UI(不落库,§12.3):messageId + 已传/总字节 + 方向 */
@@ -57,6 +75,22 @@ export interface ChatServiceDeps {
   acceptTimeoutMs?: number
   /** 定时器工厂(测试可注入 fake) */
   setTimer?: (fn: () => void, ms: number) => { clear: () => void }
+  /** How long a sent file waits (default T_WAIT_MAX_MS, transfer-chat::REQ-012/AC-05) */
+  waitMaxMs?: number
+  /** How often a waiting file looks again for its receiver (default T_RESUME_RETRY_MS) */
+  resumeRetryMs?: number
+}
+
+/** A sent file waiting to continue (transfer-chat::REQ-012) */
+interface WaitingFile {
+  msgId: string
+  peerFp: string
+  sessionId: string
+  fileId: string
+  token: string
+  path: string
+  /** When it stopped; its 24 hours count from here */
+  stoppedAt: number
 }
 
 export interface ResolvedPeer {
@@ -175,9 +209,22 @@ export class ChatService {
   private readonly attachmentLanes = new Map<string, Promise<unknown>>()
   /** peerFp → this device's attachment send to it, while one is in progress (at most one: its lane is serial) */
   private readonly attachments = new Map<string, AttachmentInProgress>()
+  /** msgId → a sent file waiting to continue (transfer-chat::REQ-012) */
+  private readonly waitingFiles = new Map<string, WaitingFile>()
+  /** Devices whose waiting files are being continued now, in their attachment lane */
+  private readonly resuming = new Set<string>()
+  /** Waiting files whose receiver holds their transfer again: their 24 hours stop counting meanwhile */
+  private readonly flowing = new Set<string>()
+  private resumeTimer: { clear: () => void } | null = null
+  /** Set by shutdown: no retry round starts, and a resume that ends later writes nothing */
+  private stopped = false
+  private readonly waitMaxMs: number
+  private readonly resumeRetryMs: number
 
   constructor(deps: ChatServiceDeps) {
     this.d = deps
+    this.waitMaxMs = deps.waitMaxMs ?? T_WAIT_MAX_MS
+    this.resumeRetryMs = deps.resumeRetryMs ?? T_RESUME_RETRY_MS
     this.acceptTimeoutMs = deps.acceptTimeoutMs ?? T_ACCEPT_MS
     this.nowMs = deps.now ?? Date.now
     this.setTimer =
@@ -188,8 +235,12 @@ export class ChatService {
       })
   }
 
-  /** App 启动:把遗留 pending 消息标 expired(挂起会话已随上次进程消失) */
+  /**
+   * App 启动:files that were waiting or being transferred fail as interrupted (transfer-chat::REQ-012/AC-07);
+   * 把遗留 pending 消息标 expired(挂起会话已随上次进程消失)
+   */
   onStartup(): void {
+    this.d.store.interruptUnfinished()
     const n = this.d.store.expireAllPending()
     if (n > 0) {
       // 不逐条推 UI(启动时 UI 会全量拉);仅确保 DB 状态正确
@@ -346,6 +397,26 @@ export class ChatService {
     if (m) this.upsert(m)
   }
 
+  /** The receiver's transfer stopped: its files not yet received wait (transfer-chat::REQ-012/AC-01) */
+  handleFilesWaiting(fileIds: string[], stoppedAt: number): void {
+    for (const fileId of fileIds) {
+      const msgId = this.recvFileMsg.get(fileId)
+      if (!msgId) continue
+      const m = this.d.store.updateStatus(msgId, 'waiting', { stoppedAt })
+      if (m) this.upsert(m)
+    }
+  }
+
+  /** A waiting transfer continues: its files are being received again (transfer-chat::REQ-012/AC-02) */
+  handleFilesResumed(fileIds: string[]): void {
+    for (const fileId of fileIds) {
+      const msgId = this.recvFileMsg.get(fileId)
+      if (!msgId) continue
+      const m = this.d.store.updateStatus(msgId, 'accepted')
+      if (m) this.upsert(m)
+    }
+  }
+
   /** 接收进度(http-server onFileProgress):按 fileId 找 recv 消息 id,节流推 UI(§12.3)。 */
   handleReceiveProgress(fileId: string, received: number, total: number): void {
     const msgId = this.recvFileMsg.get(fileId)
@@ -378,6 +449,9 @@ export class ChatService {
 
   /** App 退出:所有挂起 reject(403)+ pending 消息标 expired */
   shutdown(): void {
+    this.stopped = true
+    this.resumeTimer?.clear()
+    this.resumeTimer = null
     for (const [transferId] of [...this.pending]) {
       this.finishPending(transferId, 'expired')
     }
@@ -517,6 +591,15 @@ export class ChatService {
       over: new Promise<void>((r) => (markOver = r))
     }
     this.attachments.set(peerFp, inProgress)
+    // Accepted: the files are transferred from here on. Stored as such, so that a restart tells them from a
+    // request still being asked about (transfer-chat::REQ-012/AC-07).
+    const onAccepted = (): void => {
+      markAnswered()
+      for (const { msg } of sendable) {
+        const m = this.d.store.updateStatus(msg.id, 'accepted')
+        if (m) this.upsert(m)
+      }
+    }
     let res: SendResult
     try {
       // 发送进度:fileId === 发送方 msgId,直接推 UI(§12.3)
@@ -524,12 +607,33 @@ export class ChatService {
         peer.target,
         files,
         (fileId, sent, total) => this.emitProgress(fileId, sent, total, 'send'),
-        markAnswered
+        onAccepted
       )
     } finally {
       if (this.attachments.get(peerFp) === inProgress) this.attachments.delete(peerFp)
       markAnswered()
       markOver()
+    }
+    if (res.kind === 'stopped') {
+      // The receiver resumes and not every file arrived (transfer-chat::REQ-012): each file by its own outcome
+      const outcomes = new Map(res.files.map((f) => [f.fileId, f]))
+      for (const { msg, path } of sendable) {
+        const f = outcomes.get(msg.id)
+        const updated = f
+          ? this.applyOutcome(msg.id, f.outcome, () => ({
+              msgId: msg.id,
+              peerFp,
+              sessionId: res.sessionId,
+              fileId: f.fileId,
+              token: f.token,
+              path,
+              stoppedAt: this.nowMs()
+            }))
+          : this.upsertStatus(msg.id, 'rejected')
+        done.set(msg.id, updated)
+      }
+      this.scheduleResume()
+      return msgs.map((m) => done.get(m.id)!)
     }
     const status =
       res.kind === 'done'
@@ -548,6 +652,127 @@ export class ChatService {
     })
     // 按原始入参顺序返回,调用方不感知内部分流
     return msgs.map((m) => done.get(m.id)!)
+  }
+
+  /**
+   * Ends a sent file as its outcome says; a waiting one is kept for the retry rounds, with the
+   * WaitingFile `waiting` gives (transfer-chat::REQ-012).
+   */
+  private applyOutcome(msgId: string, outcome: FileOutcome, waiting: () => WaitingFile): Message {
+    if (outcome.kind === 'done') {
+      this.waitingFiles.delete(msgId)
+      return this.upsertStatus(msgId, 'done')
+    }
+    if (outcome.kind === 'failed') {
+      this.waitingFiles.delete(msgId)
+      return this.fail(msgId, classifySendError(outcome))
+    }
+    const w = waiting()
+    this.waitingFiles.set(msgId, w)
+    const m = this.d.store.updateStatus(msgId, 'waiting', { stoppedAt: w.stoppedAt })!
+    this.upsert(m)
+    return m
+  }
+
+  private upsertStatus(msgId: string, status: 'done' | 'rejected' | 'accepted'): Message {
+    const m = this.d.store.updateStatus(msgId, status)!
+    this.upsert(m)
+    return m
+  }
+
+  /** Arms the next retry round while files wait */
+  private scheduleResume(): void {
+    if (this.stopped || this.resumeTimer || this.waitingFiles.size === 0) return
+    this.resumeTimer = this.setTimer(() => {
+      this.resumeTimer = null
+      this.resumeRound()
+    }, this.resumeRetryMs)
+  }
+
+  /**
+   * One retry round (transfer-chat::REQ-012/AC-02, AC-05): a file past its 24 hours fails as interrupted;
+   * the waiting files of each device that is online are continued in that device's attachment lane, so
+   * they do not run into an attachment send of this device to it.
+   */
+  private resumeRound(): void {
+    const now = this.nowMs()
+    const byPeer = new Map<string, WaitingFile[]>()
+    for (const w of [...this.waitingFiles.values()]) {
+      // a file whose transfer goes on again has not stopped: its upload is not cut short by the limit
+      if (this.flowing.has(w.msgId)) continue
+      if (now - w.stoppedAt >= this.waitMaxMs) {
+        this.waitingFiles.delete(w.msgId)
+        this.fail(w.msgId, 'interrupted')
+        continue
+      }
+      byPeer.set(w.peerFp, [...(byPeer.get(w.peerFp) ?? []), w])
+    }
+    for (const [peerFp, files] of byPeer) {
+      if (this.resuming.has(peerFp)) continue
+      const peer = this.d.resolvePeer(peerFp)
+      if (!peer) continue
+      this.resuming.add(peerFp)
+      void this.enqueue(this.attachmentLanes, peerFp, () => this.resumeFiles(peerFp, peer.target, files)).finally(() => {
+        this.resuming.delete(peerFp)
+        this.scheduleResume()
+      })
+    }
+    this.scheduleResume()
+  }
+
+  /** Continues the waiting files of one device, each from the bytes its receiver holds. Runs in that device's attachment lane. */
+  private async resumeFiles(peerFp: string, target: SendTarget, files: WaitingFile[]): Promise<void> {
+    // While they go out, texts to this device that the receiver refuses as busy wait for them (transfer-chat::REQ-016/AC-04)
+    let markOver = (): void => {}
+    const inProgress: AttachmentInProgress = { answered: Promise.resolve(), over: new Promise<void>((r) => (markOver = r)) }
+    this.attachments.set(peerFp, inProgress)
+    try {
+      await Promise.all(files.map((w) => this.resumeOne(target, w)))
+    } finally {
+      if (this.attachments.get(peerFp) === inProgress) this.attachments.delete(peerFp)
+      markOver()
+    }
+  }
+
+  private async resumeOne(target: SendTarget, w: WaitingFile): Promise<void> {
+    if (this.waitingFiles.get(w.msgId) !== w) return
+    // A file that can no longer be read fails here, as a file sent new would (section D), before its
+    // receiver is asked: asking would take the receiver back for a transfer that cannot go on
+    const unreadable = await this.d.sourceError(w.path)
+    // meanwhile the app may have quit, or a round may have ended the file (its 24 hours)
+    if (this.stopped || this.waitingFiles.get(w.msgId) !== w) return
+    if (unreadable) {
+      this.waitingFiles.delete(w.msgId)
+      this.fail(w.msgId, classifySendError({ message: unreadable, code: unreadable }))
+      return
+    }
+    const held = await this.d.sender.queryOffset(target, w.sessionId, w.fileId, w.token)
+    if (this.stopped || this.waitingFiles.get(w.msgId) !== w) return
+    if (held.kind !== 'held') {
+      // 410: the receiver cancelled it (AC-06); 404: the receiver no longer knows it (AC-07).
+      // Anything else (unreachable, busy, another address refused) waits for the next round.
+      const reason: ErrorReason | null = held.kind === 'status' && held.status === 410 ? 'cancelled' : held.kind === 'status' && held.status === 404 ? 'interrupted' : null
+      if (reason) {
+        this.waitingFiles.delete(w.msgId)
+        this.fail(w.msgId, reason)
+      }
+      return
+    }
+    this.upsertStatus(w.msgId, 'accepted')
+    let moved = false
+    this.flowing.add(w.msgId)
+    let outcome: FileOutcome
+    try {
+      outcome = await this.d.sender.uploadFrom(target, w.sessionId, w.fileId, w.token, w.path, held.offset, (sent, total) => {
+        if (sent > held.offset) moved = true
+        this.emitProgress(w.msgId, sent, total, 'send')
+      })
+    } finally {
+      this.flowing.delete(w.msgId)
+    }
+    if (this.stopped) return
+    // bytes flowed: a later stop counts its 24 hours from then
+    this.applyOutcome(w.msgId, outcome, () => ({ ...w, stoppedAt: moved ? this.nowMs() : w.stoppedAt }))
   }
 
   /** Queues a send at the end of one lane of the peer: sends in a lane go out one after another */

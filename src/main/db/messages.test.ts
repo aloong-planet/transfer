@@ -82,6 +82,23 @@ describe('MessageStore', () => {
     expect(store.get('m3')?.status).toBe('expired')
   })
 
+  // transfer-chat::REQ-012/AC-07: at start, the files that were waiting or being transferred when the
+  // app closed show as interrupted; a request still being asked about expires as before.
+  test('interruptUnfinished: waiting and accepted files fail as interrupted, nothing else changes', () => {
+    store.insert(baseMsg({ id: 'w', type: 'file', direction: 'sent', status: 'waiting' }))
+    store.insert(baseMsg({ id: 'ws', type: 'file', direction: 'recv', status: 'waiting' }))
+    store.insert(baseMsg({ id: 'a', type: 'file', direction: 'sent', status: 'accepted' }))
+    store.insert(baseMsg({ id: 'ar', type: 'file', direction: 'recv', status: 'accepted' }))
+    store.insert(baseMsg({ id: 'p', type: 'file', direction: 'sent', status: 'pending' }))
+    store.insert(baseMsg({ id: 'd', type: 'file', direction: 'recv', status: 'done' }))
+    expect(store.interruptUnfinished()).toBe(4)
+    for (const id of ['w', 'ws', 'a', 'ar']) {
+      expect(store.get(id), id).toMatchObject({ status: 'failed', errorReason: 'interrupted' })
+    }
+    expect(store.get('p')?.status).toBe('pending')
+    expect(store.get('d')?.status).toBe('done')
+  })
+
   describe('list 分页', () => {
     beforeEach(() => {
       // 插入 5 条,created_at 100..500
