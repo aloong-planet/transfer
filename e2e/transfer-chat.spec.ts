@@ -3,6 +3,11 @@
 // file shows (transfer-chat::REQ-012/AC-01). The rest of this feature runs without Electron (chat-service,
 // text-file, app-core.e2e); what only the real main process and window show is checked here.
 //
+// Gap: the main process's handler of CMD.cancelFile reaching ChatService.cancelFile (src/main/index.ts) has
+// no case. The case for Cancel replaces that handler, and a waiting file the case could cancel for real needs
+// a transfer that stopped in this instance's memory; it can be covered once a quiet instance can be made to
+// hold one (transfer-chat::REQ-012/AC-06).
+//
 // Runs without disturbing the user: each case has its own userData, and TRANSFER_E2E_QUIET is set
 // (see ui-icons.spec.ts).
 import { execFileSync } from 'node:child_process'
@@ -330,6 +335,61 @@ test('a sent file that goes waiting keeps its bar where it stopped and says it w
     await sendToWindow(app, EVT.messageUpserted, message('waiting'))
     await expect(bubble.getByTestId('file-waiting')).toHaveText('等待连接…')
     await expect(bubble.getByText('40%', { exact: true })).toBeVisible()
+  } finally {
+    await app.close()
+    rmSync(userData, { recursive: true, force: true })
+  }
+})
+
+// transfer-chat::REQ-012/AC-06 and Out of Scope (cancelling while transferred): only a waiting file, sent or
+// received, has 取消, and pressing it asks the main process to cancel that message. What the cancel then does is
+// held by chat-service.resume.test.ts, resume.integration.test.ts and app-core.e2e.test.ts, from ChatService
+// on; the handler between the two is the gap named at the top of this file.
+test('a waiting file has Cancel on both sides, a file in progress has none, and Cancel asks to cancel that message', async () => {
+  const PEER = 'e2e-cancel-peer-fingerprint'
+  const userData = mkdtempSync(join(tmpdir(), 'transfer-cancel-e2e-'))
+  writeFileSync(join(userData, 'settings.json'), JSON.stringify({ language: 'zh' }))
+  const { app, page } = await launchQuiet(userData)
+  const message = (id: string, direction: Message['direction'], fileName: string, status: Message['status']): Message => ({
+    id,
+    type: 'file',
+    direction,
+    peerFp: PEER,
+    peerAlias: 'E2E Cancel Peer',
+    content: null,
+    fileName,
+    fileSize: 1000,
+    filePath: direction === 'sent' ? `/nowhere/${fileName}` : null,
+    status,
+    errorReason: null,
+    transferId: null,
+    createdAt: Date.now(),
+    durationMs: null
+  })
+  try {
+    await openChatWith(app, page, { fingerprint: PEER, alias: 'E2E Cancel Peer' })
+    // The channel of CMD.cancelFile (src/shared/ipc.ts); launchQuiet returned after firstWindow()
+    await app.evaluate(({ ipcMain }) => {
+      const g = globalThis as { cancelAsked?: string[] }
+      g.cancelAsked = []
+      ipcMain.removeHandler('message:cancelFile')
+      ipcMain.handle('message:cancelFile', (_e, id: string) => void g.cancelAsked!.push(id))
+    })
+    const bubble = (name: string) => page.getByTestId('file-bubble').filter({ hasText: name })
+    await sendToWindow(app, EVT.messageUpserted, message('e2e-cancel-sent', 'sent', 'sent.bin', 'waiting'))
+    await sendToWindow(app, EVT.messageUpserted, message('e2e-cancel-recv', 'recv', 'recv.bin', 'waiting'))
+    await sendToWindow(app, EVT.messageUpserted, message('e2e-cancel-busy', 'sent', 'busy.bin', 'accepted'))
+
+    await expect(bubble('sent.bin').getByRole('button', { name: '取消' })).toBeVisible()
+    await expect(bubble('recv.bin').getByRole('button', { name: '取消' })).toBeVisible()
+    await expect(bubble('busy.bin')).toBeVisible()
+    await expect(bubble('busy.bin').getByRole('button', { name: '取消' })).toHaveCount(0)
+
+    await bubble('recv.bin').getByRole('button', { name: '取消' }).click()
+    await bubble('sent.bin').getByRole('button', { name: '取消' }).click()
+    await expect
+      .poll(() => app.evaluate(() => (globalThis as { cancelAsked?: string[] }).cancelAsked))
+      .toEqual(['e2e-cancel-recv', 'e2e-cancel-sent'])
   } finally {
     await app.close()
     rmSync(userData, { recursive: true, force: true })

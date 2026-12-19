@@ -55,6 +55,8 @@ export const CMD = {
   /** 发送剪贴板/内存里的图片(png buffer):main 落盘持久副本后走 sendFiles 链路 */
   sendImage: 'message:sendImage',
   respond: 'message:respond',
+  /** Cancel a waiting file (transfer-chat::REQ-012/AC-06); a message that is not waiting is left as it is */
+  cancelFile: 'message:cancelFile',
   /** Send a failed sent message again (transfer-chat::REQ-014): the failed one is removed, a new one is added */
   resendMessage: 'message:resend',
   listMessages: 'message:list',

@@ -478,6 +478,87 @@ describe('SessionManager — waiting transfers', () => {
     expect(sm.sweep().waitExpired).toEqual([])
   })
 
+  test('the receiver cancelling a waiting file ends it with its partial and answers the sender 410; the other file still waits (AC-06)', () => {
+    const r = accept('1.1.1.1', 'A', resumableFiles('f1', 'f2'))
+    const p1 = { dir: '/d', finalName: 'f1.bin', finalPath: '/d/f1.bin', partPath: '/d/f1.bin.x.part' }
+    const p2 = { dir: '/d', finalName: 'f2.bin', finalPath: '/d/f2.bin', partPath: '/d/f2.bin.y.part' }
+    sm.holdPartial(r.sessionId, 'f1', p1)
+    sm.holdPartial(r.sessionId, 'f2', p2)
+    clock += IDLE
+    sm.sweep()
+    // the transfer stopped at the sweep that found it idle: the cancel names its upload and that stop
+    expect(sm.cancelWaiting('f1')).toEqual({ kind: 'cancelled', partial: p1, sessionId: r.sessionId, token: r.files.f1, stoppedAt: clock })
+    expect(sm.resumeQuery(r.sessionId, 'f1', r.files.f1, '1.1.1.1')).toEqual({ kind: 'reject', status: 410 })
+    // a wrong token learns nothing about the file
+    expect(sm.resumeQuery(r.sessionId, 'f1', 'wrong', '1.1.1.1')).toEqual({ kind: 'reject', status: 404 })
+    expect(sm.cancelWaiting('f1')).toEqual({ kind: 'not-waiting' })
+    expect(sm.resumeQuery(r.sessionId, 'f2', r.files.f2, '1.1.1.1')).toEqual({ kind: 'held', resumed: ['f2'] })
+    expect(sm.partialOf(r.sessionId, 'f2')).toEqual(p2)
+  })
+
+  // f2 landed whole, but the sender did not get its answer: it asks about f2 again later and confirms it
+  // with an upload from its end. Cancelling the last file still pending must neither lose f2 nor keep the
+  // receiver busy (AC-01, AC-04, AC-06).
+  function receivedOneOfTwo() {
+    const r = accept('1.1.1.1', 'A', resumableFiles('f1', 'f2'))
+    sm.markReceived(r.sessionId, 'f2')
+    clock += IDLE
+    sm.sweep()
+    return r
+  }
+
+  function expectF2ConfirmedAndReceiverFree(r: { sessionId: string; files: Record<string, string> }) {
+    expect(sm.onUpload(r.sessionId, 'f2', r.files.f2, '1.1.1.1')).toMatchObject({ kind: 'accept', alreadyReceived: true })
+    expect(sm.current).toBeNull()
+    expect(sm.onPrepareUpload({ remoteIp: '2.2.2.2', fingerprint: 'B', files: filesOf('g') }).kind).toBe('ask')
+  }
+
+  test.each([
+    ['the receiver', (_r: { sessionId: string; files: Record<string, string> }) => sm.cancelWaiting('f1').kind],
+    ['the sender', (r: { sessionId: string; files: Record<string, string> }) => sm.cancelFile(r.sessionId, 'f1', r.files.f1).kind]
+  ])('%s cancelling the last waiting file leaves a file that arrived whole to confirm, without taking the receiver', (_who, cancel) => {
+    const r = receivedOneOfTwo()
+    expect(cancel(r)).toBe('cancelled')
+    expect(sm.resumeQuery(r.sessionId, 'f2', r.files.f2, '1.1.1.1')).toEqual({ kind: 'received', size: 100, resumed: [] })
+    expect(sm.current).toBeNull()
+    expectF2ConfirmedAndReceiverFree(r)
+  })
+
+  test('the sender cancelling the only file of the current transfer ends it and frees the receiver', () => {
+    const r = accept('1.1.1.1', 'A', resumableFiles('f1'))
+    expect(sm.cancelFile(r.sessionId, 'f1', r.files.f1).kind).toBe('cancelled')
+    expect(sm.current).toBeNull()
+    clock += LIMIT
+    expect(sm.sweep().waitExpired).toEqual([])
+  })
+
+  test('the sender cancelling the last pending file after asking about a whole one lets that one be confirmed, without taking the receiver', () => {
+    const r = receivedOneOfTwo()
+    expect(sm.resumeQuery(r.sessionId, 'f2', r.files.f2, '1.1.1.1')).toEqual({ kind: 'received', size: 100, resumed: ['f1'] })
+    expect(sm.cancelFile(r.sessionId, 'f1', r.files.f1).kind).toBe('cancelled')
+    expectF2ConfirmedAndReceiverFree(r)
+  })
+
+  test('a file of the current transfer cannot be cancelled by the receiver (Out of Scope: cancelling while transferred)', () => {
+    const r = accept('1.1.1.1', 'A', resumableFiles('f1'))
+    expect(sm.cancelWaiting('f1')).toEqual({ kind: 'not-waiting' })
+    expect(sm.resumeQuery(r.sessionId, 'f1', r.files.f1, '1.1.1.1')).toEqual({ kind: 'held' })
+  })
+
+  test('a file the receiver cancelled answers 410 until its transfer\'s 24 hours from the stop are over, then 404 (AC-05, AC-06)', () => {
+    const r = accept('1.1.1.1', 'A', resumableFiles('f1', 'f2'))
+    clock += IDLE
+    sm.sweep()
+    sm.cancelWaiting('f1')
+    sm.cancelWaiting('f2')
+    clock += LIMIT - 1
+    sm.sweep()
+    expect(sm.resumeQuery(r.sessionId, 'f1', r.files.f1, '1.1.1.1')).toEqual({ kind: 'reject', status: 410 })
+    clock += 1
+    sm.sweep()
+    expect(sm.resumeQuery(r.sessionId, 'f1', r.files.f1, '1.1.1.1')).toEqual({ kind: 'reject', status: 404 })
+  })
+
   test('whether a file\'s partial is kept: while its transfer is current or waiting, not once it is gone', () => {
     const r = accept('1.1.1.1', 'A', resumableFiles('f1'))
     const partial = { dir: '/d', finalName: 'f1.bin', finalPath: '/d/f1.bin', partPath: '/d/f1.bin.x.part' }

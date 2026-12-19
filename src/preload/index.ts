@@ -52,6 +52,8 @@ const api = {
   listReceivedFiles: (args?: ListMessagesArgs): Promise<UiMessage[]> =>
     ipcRenderer.invoke(CMD.listReceivedFiles, args),
   openFile: (messageId: string): Promise<void> => ipcRenderer.invoke(CMD.openFile, messageId),
+  /** Cancel a waiting file; the message's new state arrives as an update */
+  cancelFile: (messageId: string): Promise<void> => ipcRenderer.invoke(CMD.cancelFile, messageId),
   /** 取图片消息缩略图 dataURL(拿不到返回 null,UI 回退文件图标) */
   getThumbnail: (messageId: string): Promise<string | null> =>
     ipcRenderer.invoke(CMD.getThumbnail, messageId),

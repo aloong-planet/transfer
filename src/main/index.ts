@@ -398,6 +398,10 @@ function registerIpc(): void {
   handle(CMD.respond, (_e, args: RespondArgs) => {
     core?.chat.respond(args.transferId, args.accept)
   })
+  // The result reaches the window as the message's own update
+  handle(CMD.cancelFile, async (_e, messageId: string): Promise<void> => {
+    await core?.chat.cancelFile(messageId)
+  })
   handle(CMD.resendMessage, async (_e, messageId: string) => {
     if (typeof messageId !== 'string') return
     await core?.chat.resend(messageId)

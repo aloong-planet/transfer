@@ -149,6 +149,24 @@ export async function sweepReceiver(
   return r
 }
 
+/**
+ * The receiver's user cancels a waiting file (transfer-chat::REQ-012/AC-06): its bytes go at once
+ * (transfer-chat::REQ-013/AC-02). Gives the cancelled upload and when the file stopped, or null when the
+ * file is not waiting.
+ */
+export async function cancelReceivedFile(sessions: SessionManager, fileId: string): Promise<ReceivedCancel | null> {
+  const r = sessions.cancelWaiting(fileId)
+  if (r.kind !== 'cancelled') return null
+  if (r.partial) await discardPartial(r.partial)
+  return { upload: { sessionId: r.sessionId, fileId, token: r.token }, stoppedAt: r.stoppedAt }
+}
+
+/** A received file's cancel: the upload it names, and when the file stopped */
+export interface ReceivedCancel {
+  upload: { sessionId: string; fileId: string; token: string }
+  stoppedAt: number
+}
+
 export function createHttpServer(deps: HttpServerDeps): FastifyInstance {
   // HTTPS:自签名证书(PEM 字符串直传,免写盘)。https 字段透传给 Node tls.createServer。
   const app = Fastify({

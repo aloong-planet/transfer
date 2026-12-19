@@ -60,6 +60,23 @@ export const MESSAGE_COLUMNS = {
 } as const
 
 /**
+ * The cancels kept (transfer-chat::REQ-012/AC-06): one row per cancelled upload, apart from the messages,
+ * so that a message removed or sent again takes no cancel with it. A sent file's row stays until its
+ * receiver is told; a received file's, until its 24 hours from `stopped_at` are over. Columns are added
+ * the same way as `MESSAGE_COLUMNS` (ADR-0021): one added later must be nullable.
+ */
+export const CANCEL_COLUMNS = {
+  session_id: 'TEXT NOT NULL',
+  file_id: 'TEXT NOT NULL',
+  token: 'TEXT NOT NULL',
+  /** 'sent': this device sent the file and tells its receiver; 'recv': this device answers its sender 410 */
+  direction: 'TEXT NOT NULL',
+  peer_fp: 'TEXT NOT NULL',
+  /** When the file stopped, from which its 24 hours count (transfer-chat::REQ-012/AC-05) */
+  stopped_at: 'INTEGER NOT NULL'
+} as const
+
+/**
  * 哪些终态该定格耗时。**与 message.ts 的 TERMINAL 不是一回事**:
  * 那张表答的是"还会不会有进度帧"(用于清理节流状态),这张答的是"传输真的发生过吗"。
  * 拒绝与过期都是终态,但一个字节都没传过,给它们一个耗时是在编造。
@@ -76,6 +93,22 @@ const RECORDS_DURATION: Record<MessageStatus, boolean> = {
   rejected: false,
   expired: false,
   waiting: false // not over: the time keeps counting until it ends
+}
+
+/** The upload a cancel names: what the sender's DELETE and the receiver's 410 refer to */
+export interface CancelledUpload {
+  sessionId: string
+  fileId: string
+  token: string
+}
+
+/** A cancel kept until the other side has it, or until its file's 24 hours are over */
+export interface KeptCancel {
+  direction: 'sent' | 'recv'
+  peerFp: string
+  /** When the file stopped; its 24 hours count from here */
+  stoppedAt: number
+  upload: CancelledUpload
 }
 
 /** A received file whose bytes are kept (transfer-chat::REQ-013/AC-01) */
@@ -191,20 +224,34 @@ export class MessageStore {
       CREATE INDEX IF NOT EXISTS idx_messages_created_at ON messages(created_at);
     `)
 
+    const cancelDefs = Object.entries(CANCEL_COLUMNS)
+      .map(([name, type]) => `${name} ${type}`)
+      .join(',\n        ')
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS kept_cancels (
+        ${cancelDefs},
+        PRIMARY KEY (session_id, file_id)
+      );
+    `)
+    this.addMissingColumns('messages', MESSAGE_COLUMNS)
+    this.addMissingColumns('kept_cancels', CANCEL_COLUMNS)
+  }
+
+  private addMissingColumns(table: string, columns: Record<string, string>): void {
     const existing = new Set(
       (
-        this.db.prepare(`SELECT name FROM pragma_table_info('messages')`).all() as unknown as {
+        this.db.prepare(`SELECT name FROM pragma_table_info('${table}')`).all() as unknown as {
           name: string
         }[]
       ).map((r) => r.name)
     )
-    for (const [name, type] of Object.entries(MESSAGE_COLUMNS)) {
+    for (const [name, type] of Object.entries(columns)) {
       if (existing.has(name)) continue
       // ⚠️ 实测:ADD COLUMN 写成"NOT NULL 且无默认值"时,**空表能加、有数据的表会拒绝**
       // (Cannot add a NOT NULL column with default value NULL)。也就是说这道约束
       // **只在真实老库上生效** —— 开发时用的新建空库照样通过,又是一条只在升级路径上
       // 暴露的坑。别指望它替你把关,规矩写在 MESSAGE_COLUMNS 的注释里。
-      this.db.exec(`ALTER TABLE messages ADD COLUMN ${name} ${type}`)
+      this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`)
     }
   }
 
@@ -367,6 +414,32 @@ export class MessageStore {
       )
       .get(peerFp, resumeKey, sha256, size) as { id: string; status: string; partial_path: string; stopped_at: number | null } | undefined
     return r ? { id: r.id, status: r.status, partialPath: r.partial_path, stoppedAt: r.stopped_at } : null
+  }
+
+  /** Keeps the cancel of a file the user cancelled while it waited */
+  keepCancel(c: KeptCancel): void {
+    this.db
+      .prepare(
+        `INSERT OR REPLACE INTO kept_cancels (session_id, file_id, token, direction, peer_fp, stopped_at) VALUES (?,?,?,?,?,?)`
+      )
+      .run(c.upload.sessionId, c.upload.fileId, c.upload.token, c.direction, c.peerFp, c.stoppedAt)
+  }
+
+  /** The cancel of this upload no longer has to be kept */
+  dropCancel(upload: CancelledUpload): void {
+    this.db.prepare(`DELETE FROM kept_cancels WHERE session_id=? AND file_id=?`).run(upload.sessionId, upload.fileId)
+  }
+
+  /** The cancels kept. A direction this version does not know counts as none */
+  listCancels(): KeptCancel[] {
+    const rows = this.db
+      .prepare(`SELECT session_id, file_id, token, direction, peer_fp, stopped_at FROM kept_cancels`)
+      .all() as unknown as { session_id: string; file_id: string; token: string; direction: string; peer_fp: string; stopped_at: number }[]
+    return rows.flatMap((r) =>
+      r.direction === 'sent' || r.direction === 'recv'
+        ? [{ direction: r.direction, peerFp: r.peer_fp, stoppedAt: r.stopped_at, upload: { sessionId: r.session_id, fileId: r.file_id, token: r.token } }]
+        : []
+    )
   }
 
   /** Removes a message (a failed message that is sent again, transfer-chat::REQ-014/AC-02) */

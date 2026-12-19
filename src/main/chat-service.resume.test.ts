@@ -13,7 +13,7 @@ import { ChatService } from './chat-service'
 import { MessageStore } from './db/messages'
 import { SettingsStore } from './settings'
 import type { ProgressPayload } from '@shared/ipc'
-import type { FileOutcome, HeldResult, SendResult, SendTarget, SendTextResult } from './transfer/http-client'
+import type { CancelResult, FileOutcome, HeldResult, SendResult, SendTarget, SendTextResult } from './transfer/http-client'
 
 const LIMIT = 24 * 60 * 60_000
 
@@ -34,6 +34,8 @@ describe('a sent file that waits (transfer-chat::REQ-012)', () => {
   let removed: string[]
   let held: Array<HeldResult | Promise<HeldResult>>
   let uploads: Array<FileOutcome | Promise<FileOutcome>>
+  /** what the receiver answers each DELETE upload */
+  let cancels: Array<CancelResult | Promise<CancelResult>>
   let progress: ProgressPayload[]
   /** what the check of a file's original answers */
   let unreadable: string | null | Promise<string | null>
@@ -64,9 +66,15 @@ describe('a sent file that waits (transfer-chat::REQ-012)', () => {
     removed = []
     held = []
     uploads = []
+    cancels = []
     progress = []
     unreadable = null
-    chat = new ChatService({
+    chat = mkChat()
+  })
+
+  /** A ChatService over this test's store and fakes: a second one is the app started again */
+  function mkChat(): ChatService {
+    return new ChatService({
       store,
       settings: new SettingsStore(dir),
       sender: {
@@ -93,8 +101,14 @@ describe('a sent file that waits (transfer-chat::REQ-012)', () => {
           log.push(`upload:${path}@${offset}`)
           onProgress?.(offset + 100, 1000)
           return uploads.shift() ?? { kind: 'done' }
+        },
+        cancelUpload: async (_t, sessionId, fileId, token) => {
+          log.push(`delete:${sessionId}:${fileId}:${token}`)
+          return cancels.shift() ?? { kind: 'unreachable', message: 'ECONNREFUSED' }
         }
       },
+      cancelReceived: async () => null,
+      rememberCancel: () => {},
       resolvePeer: (fp) =>
         online
           ? { target: { address: '1.1.1.1', port: 1, protocol: 'https', fingerprint: fp } as SendTarget, alias: `Dev-${fp}`, textsAlongsideFiles: true }
@@ -120,7 +134,7 @@ describe('a sent file that waits (transfer-chat::REQ-012)', () => {
         }
       }
     })
-  })
+  }
 
   afterEach(() => {
     store.close()
@@ -344,6 +358,199 @@ describe('a sent file that waits (transfer-chat::REQ-012)', () => {
     await file
   })
 
+  test.each([204, 404])(
+    'a file the user cancels while it waits ends as cancelled at once; the receiver is told once it is reachable, until it answers %i (AC-06)',
+    async (status) => {
+      sends = [stopped('x')]
+      const [msg] = await chat.sendFiles('P', ['/a.bin'])
+      online = false
+      expect(await chat.cancelFile(msg.id)).toMatchObject({ status: 'failed', errorReason: 'cancelled' })
+      expect(store.get(msg.id)).toMatchObject({ status: 'failed', errorReason: 'cancelled' })
+      await round()
+      expect(log).toEqual(['files:/a.bin'])
+      online = true
+      cancels = [{ kind: 'unreachable', message: 'ECONNREFUSED' }, { kind: 'status', status: 409 }, { kind: 'status', status }]
+      await round()
+      await round()
+      await round()
+      await round()
+      expect(log).toEqual(['files:/a.bin', `delete:S1:${msg.id}:T1`, `delete:S1:${msg.id}:T1`, `delete:S1:${msg.id}:T1`])
+      expect(timers).toEqual([])
+      expect(store.get(msg.id)).toMatchObject({ status: 'failed', errorReason: 'cancelled' })
+    }
+  )
+
+  test('a file being uploaded again has no cancel: it goes on and is delivered (Out of Scope: cancelling while transferred)', async () => {
+    sends = [stopped('x')]
+    const [msg] = await chat.sendFiles('P', ['/a.bin'])
+    let finish: (o: FileOutcome) => void = () => {}
+    held = [{ kind: 'held', offset: 400 }]
+    uploads = [new Promise<FileOutcome>((r) => (finish = r))]
+    await round()
+    expect(store.get(msg.id)?.status).toBe('accepted')
+    expect(await chat.cancelFile(msg.id)).toBeNull()
+    finish({ kind: 'done' })
+    for (let i = 0; i < 5; i++) await tick()
+    expect(store.get(msg.id)?.status).toBe('done')
+    await round()
+    expect(log.filter((l) => l.startsWith('delete:'))).toEqual([])
+  })
+
+  test.each(['checking its original', 'asking its receiver'])(
+    'a file cancelled while its resume is still %s is not uploaded, and its receiver is told (AC-06)',
+    async (step) => {
+      sends = [stopped('x')]
+      const [msg] = await chat.sendFiles('P', ['/a.bin'])
+      let finish: () => void = () => {}
+      if (step === 'checking its original') unreadable = new Promise((r) => (finish = () => r(null)))
+      held = [
+        step === 'asking its receiver'
+          ? new Promise<HeldResult>((r) => (finish = () => r({ kind: 'held', offset: 400 })))
+          : { kind: 'held', offset: 400 }
+      ]
+      await round()
+      await chat.cancelFile(msg.id)
+      finish()
+      for (let i = 0; i < 5; i++) await tick()
+      expect(store.get(msg.id)).toMatchObject({ status: 'failed', errorReason: 'cancelled' })
+      cancels = [{ kind: 'status', status: 204 }]
+      await round()
+      expect(log.filter((l) => l.startsWith('upload:'))).toEqual([])
+      expect(log.filter((l) => l.startsWith('delete:'))).toEqual([`delete:S1:${msg.id}:T1`])
+    }
+  )
+
+  test('telling the receiver of a cancel stops once the file\'s 24 hours from its stop are over (AC-05)', async () => {
+    sends = [stopped('x')]
+    const [msg] = await chat.sendFiles('P', ['/a.bin'])
+    online = false
+    await chat.cancelFile(msg.id)
+    clock += LIMIT - 1
+    await round()
+    expect(timers).toHaveLength(1)
+    clock += 1
+    await round()
+    expect(timers).toEqual([])
+  })
+
+  test.each([
+    [LIMIT - 1, true],
+    [LIMIT, false]
+  ])(
+    'a cancel its receiver is yet to be told is kept across a restart of this app: %i ms after the stop it is told, once (AC-06, AC-05)',
+    async (elapsed, told) => {
+      sends = [stopped('x')]
+      const [msg] = await chat.sendFiles('P', ['/a.bin'])
+      online = false
+      await chat.cancelFile(msg.id)
+      const restart = (): void => {
+        chat.shutdown()
+        timers = []
+        chat = mkChat()
+        chat.onStartup()
+      }
+      clock += elapsed
+      restart()
+      online = true
+      cancels = [{ kind: 'status', status: 204 }]
+      await round()
+      const deletes = told ? [`delete:S1:${msg.id}:T1`] : []
+      expect(log.filter((l) => l.startsWith('delete:'))).toEqual(deletes)
+      // a cancel the receiver has, or past its 24 hours, is not told after the next start
+      restart()
+      await round()
+      expect(log.filter((l) => l.startsWith('delete:'))).toEqual(deletes)
+      expect(store.get(msg.id)).toMatchObject({ status: 'failed', errorReason: 'cancelled' })
+    }
+  )
+
+  test.each([
+    [LIMIT - 1, true],
+    [LIMIT, false]
+  ])(
+    'a cancelled file sent again while its device is offline still has its receiver told after a restart, %i ms after its stop (AC-06, AC-05)',
+    async (elapsed, told) => {
+      sends = [stopped('x')]
+      const [msg] = await chat.sendFiles('P', ['/a.bin'])
+      online = false
+      await chat.cancelFile(msg.id)
+      clock += 1000
+      expect(await chat.resend(msg.id)).toMatchObject({ status: 'failed', errorReason: 'offline' })
+      const restart = (): void => {
+        chat.shutdown()
+        timers = []
+        chat = mkChat()
+        chat.onStartup()
+      }
+      clock += elapsed - 1000
+      restart()
+      online = true
+      cancels = [{ kind: 'status', status: 204 }]
+      await round()
+      const deletes = told ? [`delete:S1:${msg.id}:T1`] : []
+      expect(log.filter((l) => l.startsWith('delete:'))).toEqual(deletes)
+      // told: not again after the next start
+      restart()
+      await round()
+      expect(log.filter((l) => l.startsWith('delete:'))).toEqual(deletes)
+    }
+  )
+
+  test('a cancelled file sent again, which waits and is cancelled too, has both its receivers told after a restart (AC-06)', async () => {
+    sends = [stopped('x')]
+    const [msg] = await chat.sendFiles('P', ['/a.bin'])
+    online = false
+    await chat.cancelFile(msg.id)
+    online = true
+    sends = [stopped('y')]
+    const again = await chat.resend(msg.id)
+    expect(again).toMatchObject({ status: 'waiting' })
+    await chat.cancelFile(again!.id)
+    chat.shutdown()
+    timers = []
+    chat = mkChat()
+    chat.onStartup()
+    cancels = [{ kind: 'status', status: 204 }, { kind: 'status', status: 204 }]
+    await round()
+    expect(log.filter((l) => l.startsWith('delete:')).sort()).toEqual([`delete:S1:${msg.id}:T1`, `delete:S1:${again!.id}:T1`].sort())
+  })
+
+  test('a cancelled file sent again while another attachment to its device is still going keeps its cancel through a quit (AC-06)', async () => {
+    sends = [stopped('x')]
+    const [msg] = await chat.sendFiles('P', ['/a.bin'])
+    online = false
+    await chat.cancelFile(msg.id)
+    online = true
+    sends = [new Promise<SendResult>(() => {})]
+    void chat.sendFiles('P', ['/b.bin'])
+    await tick()
+    void chat.resend(msg.id)
+    await tick()
+    chat.shutdown()
+    timers = []
+    chat = mkChat()
+    chat.onStartup()
+    cancels = [{ kind: 'status', status: 204 }]
+    await round()
+    expect(log.filter((l) => l.startsWith('delete:'))).toEqual([`delete:S1:${msg.id}:T1`])
+  })
+
+  test('the answer to telling a cancel that comes after the app quit writes nothing: the cancel is still kept', async () => {
+    sends = [stopped('x')]
+    const [msg] = await chat.sendFiles('P', ['/a.bin'])
+    online = false
+    await chat.cancelFile(msg.id)
+    online = true
+    let answer: (r: CancelResult) => void = () => {}
+    cancels = [new Promise<CancelResult>((r) => (answer = r))]
+    await round()
+    expect(log.filter((l) => l.startsWith('delete:'))).toEqual([`delete:S1:${msg.id}:T1`])
+    chat.shutdown()
+    answer({ kind: 'status', status: 204 })
+    for (let i = 0; i < 5; i++) await tick()
+    expect(store.listCancels().map((c) => c.upload.fileId)).toEqual([msg.id])
+  })
+
   // ── Resending a failed message (transfer-chat::REQ-014) ──
   test('a failed text sent again is removed, and goes again as a new message after the texts already queued for that device (AC-02)', async () => {
     texts = [{ kind: 'error', message: 'refused', code: 'ECONNREFUSED' }]
@@ -415,21 +622,44 @@ describe('a received file that waits (transfer-chat::REQ-012)', () => {
   let store: MessageStore
   let dir: string
   let chat: ChatService
+  /** the fileIds the receiver's transfer layer was asked to cancel, and what it answers */
+  let cancelledHere: string[]
+  let layerCancels: boolean
   let removed: string[]
+  let clock: number
+  /** the cancels handed to the transfer layer to answer 410 for, at start */
+  let remembered: Array<{ sessionId: string; fileId: string; token: string; stoppedAt: number }>
 
   beforeEach(() => {
     store = new MessageStore(':memory:')
     dir = mkdtempSync(join(tmpdir(), 'csr-'))
+    cancelledHere = []
+    layerCancels = true
+    clock = 1_000_000
+    remembered = []
     removed = []
-    chat = new ChatService({
+    chat = mkChat()
+  })
+
+  /** A ChatService over this test's store and fakes: a second one is the app started again */
+  function mkChat(): ChatService {
+    return new ChatService({
       store,
       settings: new SettingsStore(dir),
       sender: {
         sendFiles: async () => ({ kind: 'busy' }),
         sendText: async () => ({ kind: 'busy' }),
         queryOffset: async () => ({ kind: 'unreachable', message: 'unused' }),
-        uploadFrom: async () => ({ kind: 'failed', message: 'unused' })
+        uploadFrom: async () => ({ kind: 'failed', message: 'unused' }),
+        cancelUpload: async () => ({ kind: 'unreachable', message: 'unused' })
       },
+      cancelReceived: async (fileId) => {
+        cancelledHere.push(fileId)
+        return layerCancels ? { upload: { sessionId: 'S9', fileId, token: `T-${fileId}` }, stoppedAt: clock } : null
+      },
+      rememberCancel: (upload, stoppedAt) => remembered.push({ ...upload, stoppedAt }),
+      now: () => clock,
+      waitMaxMs: LIMIT,
       resolvePeer: () => null,
       isReceiveDirWritable: () => true,
       isDirectory: () => false,
@@ -439,7 +669,7 @@ describe('a received file that waits (transfer-chat::REQ-012)', () => {
       onMessageRemoved: (id) => removed.push(id),
       setTimer: () => ({ clear: () => {} })
     })
-  })
+  }
 
   afterEach(() => {
     store.close()
@@ -463,6 +693,62 @@ describe('a received file that waits (transfer-chat::REQ-012)', () => {
     chat.handleFileFailed('f2', 'cancelled')
     expect(store.get(b.id)).toMatchObject({ status: 'failed', errorReason: 'cancelled' })
   })
+  test('the user cancelling a waiting file ends it as cancelled once the transfer layer dropped it; a file not waiting is left alone (AC-06)', async () => {
+    chat.handleAutoAccept(
+      {
+        f1: { id: 'f1', fileName: 'a.bin', size: 10, fileType: 'application/octet-stream' },
+        f2: { id: 'f2', fileName: 'b.bin', size: 10, fileType: 'application/octet-stream' },
+        f3: { id: 'f3', fileName: 'c.bin', size: 10, fileType: 'application/octet-stream' }
+      },
+      { alias: 'Peer', version: '2.0', fingerprint: 'P' }
+    )
+    const byName = (n: string) => store.list().find((m) => m.fileName === n)!
+    const [a, b, c] = [byName('a.bin'), byName('b.bin'), byName('c.bin')]
+    chat.handleFilesWaiting(['f1', 'f3'], 5000)
+    expect(await chat.cancelFile(a.id)).toMatchObject({ status: 'failed', errorReason: 'cancelled' })
+    expect(cancelledHere).toEqual(['f1'])
+    expect(await chat.cancelFile(b.id)).toBeNull()
+    expect(store.get(b.id)?.status).toBe('accepted')
+    // the transfer layer found it no longer waiting (its transfer continued meanwhile)
+    layerCancels = false
+    expect(await chat.cancelFile(c.id)).toBeNull()
+    expect(cancelledHere).toEqual(['f1', 'f3'])
+    expect(store.get(c.id)?.status).toBe('waiting')
+  })
+
+  test('a received file the user cancels no longer keeps bytes (transfer-chat::REQ-013/AC-02)', async () => {
+    chat.handleAutoAccept(
+      { f1: { id: 'f1', fileName: 'a.bin', size: 10, fileType: 'application/octet-stream' } },
+      { alias: 'Peer', version: '2.0', fingerprint: 'P' }
+    )
+    const [a] = store.list()
+    chat.handlePartialReserved('f1', '/in/a.bin.x.part')
+    chat.handleFilesWaiting(['f1'], 5000)
+    expect(await chat.cancelFile(a.id)).toMatchObject({ status: 'failed', errorReason: 'cancelled' })
+    expect(store.listKept()).toEqual([])
+  })
+
+  test.each([
+    [LIMIT - 1, true],
+    [LIMIT, false]
+  ])(
+    'a received file the user cancelled is still answered as cancelled after a restart of this app: %i ms after the stop (AC-06, AC-05)',
+    async (elapsed, kept) => {
+      chat.handleAutoAccept(
+        { f1: { id: 'f1', fileName: 'a.bin', size: 10, fileType: 'application/octet-stream' } },
+        { alias: 'Peer', version: '2.0', fingerprint: 'P' }
+      )
+      const [a] = store.list()
+      chat.handleFilesWaiting(['f1'], 5000)
+      await chat.cancelFile(a.id)
+      chat.shutdown()
+      clock += elapsed
+      chat = mkChat()
+      chat.onStartup()
+      expect(remembered).toEqual(kept ? [{ sessionId: 'S9', fileId: 'f1', token: 'T-f1', stoppedAt: 1_000_000 }] : [])
+      expect(store.get(a.id)).toMatchObject({ status: 'failed', errorReason: 'cancelled' })
+    }
+  )
 
   const meta = (id: string, key: string) => ({
     id,

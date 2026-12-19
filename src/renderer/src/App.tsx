@@ -1018,6 +1018,12 @@ function FileBubble({
           </button>
         </div>
       )}
+      {/* Only a waiting file can be cancelled, on both sides (transfer-chat::REQ-012/AC-06) */}
+      {waiting && (
+        <button className="tf-btn" style={S.openBtn} onClick={() => void window.transfer.cancelFile(msg.id)}>
+          {t('common.cancel')}
+        </button>
+      )}
       {(canOpen || unfinishedTextFile) && !showThumb && (
         <button
           className="tf-btn"
