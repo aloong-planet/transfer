@@ -9,12 +9,14 @@
 // ⚠️ **下次改表结构时**:①往 `MESSAGE_COLUMNS` 加/改列(建表与补列都从它派生,不必另写 ALTER);
 // ②把改动前的建表语句作为新的一条追加进下面的 `HISTORY_SCHEMAS`。漏了 ② 不会有任何东西报错,
 // 但从那个版本升级的路径就此失去覆盖。
+// 取消表 `kept_cancels` 同理:加列改 `CANCEL_COLUMNS`,新列必须可空;它的首版列写在
+// `CANCEL_FIRST_COLUMNS`,降级用例按它写入。
 import { test, expect, describe, afterEach } from 'vitest'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createRequire } from 'node:module'
-import { MessageStore, MESSAGE_COLUMNS } from './messages'
+import { MessageStore, MESSAGE_COLUMNS, CANCEL_COLUMNS } from './messages'
 
 // 与生产代码同一手法:静态 import 'node:sqlite' 会被打包器把前缀剥成 'sqlite' 当本地模块找
 const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite') as typeof import('node:sqlite')
@@ -202,4 +204,22 @@ describe('schema 迁移', () => {
     expect(insert, '旧版不带新列的写入不得失败 —— 新列必须可空').not.toThrow()
     db.close()
   })
+
+  test('降级安全:取消表只带首版列的 INSERT 必须成功 (transfer-chat data table, kept_cancels)', () => {
+    const p = tmpDb()
+    new MessageStore(p).close()
+    expect(
+      CANCEL_FIRST_COLUMNS.filter((c) => !Object.keys(CANCEL_COLUMNS).includes(c)),
+      '首版的列必须全部仍在当前结构中'
+    ).toEqual([])
+    const db = new DatabaseSync(p)
+    const insert = (): void => {
+      db.prepare(`INSERT INTO kept_cancels (${CANCEL_FIRST_COLUMNS.join(',')}) VALUES (?,?,?,?,?,?)`).run('S', 'F', 'T', 'sent', 'FP', 5)
+    }
+    expect(insert, '只带首版列的写入不得失败 —— 后加的列必须可空').not.toThrow()
+    db.close()
+  })
 })
+
+/** The columns of `kept_cancels` as first shipped */
+const CANCEL_FIRST_COLUMNS = ['session_id', 'file_id', 'token', 'direction', 'peer_fp', 'stopped_at']
