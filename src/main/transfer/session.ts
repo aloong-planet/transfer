@@ -212,7 +212,7 @@ export class SessionManager {
     s.phase = 'active'
     s.lastActivity = this.now()
     if (!s.resumable) return { kind: 'accepted', sessionId: s.sessionId, files }
-    // Nothing is held under a new request yet: matching kept bytes to a resend is transfer-chat::REQ-014/AC-04
+    // Nothing is held under a new request yet; the caller matches kept bytes to a resend (transfer-chat::REQ-014/AC-04)
     const resume = Object.fromEntries(valid.map((id) => [id, 0]))
     return { kind: 'accepted', sessionId: s.sessionId, files, resume }
   }
@@ -399,6 +399,30 @@ export class SessionManager {
     this.waiting.set(s.sessionId, s)
     this.session = null
     this.transferId = null
+  }
+
+  /**
+   * A resend of a file that a waiting transfer still holds takes that file over (transfer-chat::REQ-014/AC-04,
+   * AC-05): same sender, same resumeKey, size and SHA-256. The file leaves its waiting transfer, which ends
+   * once no file is left, and its bytes (if any) go to the caller for the resend. Null when no waiting file
+   * matches: the resend starts from zero.
+   */
+  takeOverWaiting(fingerprint: string, meta: FileMeta): { fileId: string; partial: PartialFile | undefined } | null {
+    if (typeof meta.resumeKey !== 'string' || typeof meta.sha256 !== 'string') return null
+    for (const w of this.waiting.values()) {
+      if (w.fingerprint !== fingerprint) continue
+      for (const fileId of w.pending) {
+        const m = w.requested.get(fileId)
+        if (!m || m.resumeKey !== meta.resumeKey || m.size !== meta.size || m.sha256 !== meta.sha256) continue
+        const partial = w.partials.get(fileId)
+        w.pending.delete(fileId)
+        w.accepted.delete(fileId)
+        w.partials.delete(fileId)
+        if (w.pending.size === 0) this.waiting.delete(w.sessionId)
+        return { fileId, partial }
+      }
+    }
+    return null
   }
 
   /**

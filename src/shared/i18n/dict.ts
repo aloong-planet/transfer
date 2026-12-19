@@ -57,6 +57,7 @@ const zh = {
   'chat.status.expired': '已过期',
   // in place of the speed under a waiting file's progress bar (transfer-chat::REQ-012/AC-01)
   'chat.waiting': '等待连接…',
+  'chat.resend': '重新发送',
 
   // chat.failed:failedLabel 参数化(errorReason 枚举)
   'chat.failed.busy': '对方正忙',
@@ -241,6 +242,7 @@ const en: Record<TKey, string> = {
   'chat.status.rejected': 'Declined',
   'chat.status.expired': 'Expired',
   'chat.waiting': 'Waiting for connection…',
+  'chat.resend': 'Resend',
 
   'chat.failed.busy': 'Recipient is busy',
   'chat.failed.offline': 'Recipient is offline',

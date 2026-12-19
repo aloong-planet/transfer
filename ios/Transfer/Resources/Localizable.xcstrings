@@ -1692,6 +1692,23 @@
         }
       }
     },
+    "status.cancelled" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cancelled"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已取消"
+          }
+        }
+      }
+    },
     "status.declined" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -1756,6 +1773,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "发送中"
+          }
+        }
+      }
+    },
+    "status.waiting" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Waiting for connection…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "等待连接…"
           }
         }
       }

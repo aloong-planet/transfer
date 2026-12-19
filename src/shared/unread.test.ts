@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { addUnread, shouldCountUnread, totalUnread, type UnreadContext } from './unread'
+import { addUnread, removeUnread, shouldCountUnread, totalUnread, type UnreadContext } from './unread'
 
 // 默认:收到的新消息、窗口未聚焦、在看别的会话 → 应计未读
 function ctx(over: Partial<UnreadContext> = {}): UnreadContext {
@@ -72,6 +72,19 @@ describe('addUnread', () => {
     const next = addUnread(addUnread(counts([['peerB', 2]]), peer), peer)
     expect(countOf(next, peer)).toBe(2)
     expect(countOf(next, 'peerB')).toBe(2)
+  })
+})
+
+describe('removeUnread', () => {
+  // unread::REQ-002/AC-01: a message that left the conversation is no longer one of its unread messages
+  it.each(PEERS)('one of two messages from %s leaving leaves 1, and other peers alone', (peer) => {
+    const next = removeUnread(counts([[peer, 2], ['peerB', 3]]), peer)
+    expect(countOf(next, peer)).toBe(1)
+    expect(countOf(next, 'peerB')).toBe(3)
+  })
+
+  it('a count already at zero stays at zero', () => {
+    expect(countOf(removeUnread(counts([['peerA', 0]]), 'peerA'), 'peerA')).toBe(0)
   })
 })
 

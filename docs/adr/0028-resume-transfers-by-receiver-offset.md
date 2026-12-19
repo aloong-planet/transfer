@@ -30,7 +30,7 @@ We choose **option 1**.
 - Positive: a short drop, a suspended phone or an app closed and reopened costs only the bytes not yet received, between desktops and between a desktop and the iPhone, in both directions.
 - Positive: third-party LocalSend apps and earlier Transfer versions keep working, restarting from zero as before.
 - Negative: the receiver keeps partial files for up to 24 hours after a transfer stops, in the receive folder on the desktop, and with no disk-space pre-check (ADR-0020) several of them can fill a disk before any is completed.
-- Negative: on resume the receiver reads the bytes it already holds again to hash them, so continuing a large file pauses for a time that grows with what was received.
+- Negative: a resend that continues from bytes kept across an app restart reads them again to hash them, and pauses for a time that grows with what was kept.
 - Negative: damage in the kept bytes is found only by the final sha256; the file then fails and a resend starts from zero.
 - Negative: the extension exists twice, in TypeScript and in Swift (ADR-0026), and both must change together.
 - Negative: a peer that never returns leaves a transfer waiting for up to 24 hours, unless the user cancels it.

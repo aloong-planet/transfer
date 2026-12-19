@@ -7,9 +7,9 @@ import type { RemoteDevice } from '@shared/types'
 import { isImageFile } from '@shared/ipc'
 import { pickImageItemIndices } from '@shared/clipboard-image'
 import { eventToAccelerator, acceleratorRejectReason } from '@shared/accelerator'
-import { addUnread, shouldCountUnread, totalUnread } from '@shared/unread'
+import { addUnread, removeUnread, shouldCountUnread, totalUnread } from '@shared/unread'
 import { OFFLINE_KEEP_PRESETS } from '@shared/offline-keep'
-import { isTerminal, isTransferring, canRespond } from '@shared/message'
+import { isTerminal, isTransferring, canRespond, canResend } from '@shared/message'
 import type { ErrorReason } from '@shared/message'
 import { failedLabelKey } from '@shared/i18n/failed-label'
 import { regionFormatFromSearch, regionFormats, type RegionFormats } from '@shared/i18n/region-format'
@@ -124,6 +124,8 @@ export function App(): JSX.Element {
   focusedRef.current = focused
   // 已见过的消息 id(幂等判定"是否新消息",用于未读累加;不受 StrictMode 双调影响)
   const seenIdsRef = useRef<Set<string>>(new Set())
+  // The messages now counted as unread, and their peer: one that leaves the conversation leaves the count
+  const countedRef = useRef<Map<string, string>>(new Map())
 
   // 初始化
   useEffect(() => {
@@ -155,6 +157,7 @@ export function App(): JSX.Element {
               msgPeer: m.peerFp
             })
           ) {
+            countedRef.current.set(m.id, m.peerFp)
             setUnread((u) => addUnread(u, m.peerFp))
           }
         }
@@ -169,6 +172,16 @@ export function App(): JSX.Element {
         })
         // 消息进入终态 → 清理残留状态(失败/拒绝/超时不会有完成进度帧)
         if (isTerminal(m.status)) clearTransferState(m.id)
+      }),
+      // A message left the list: a failed one sent again, or a waiting one its resend took over
+      window.transfer.onMessageRemoved((id) => {
+        setMessages((prev) => prev.filter((x) => x.id !== id))
+        clearTransferState(id)
+        const counted = countedRef.current.get(id)
+        if (counted !== undefined) {
+          countedRef.current.delete(id)
+          setUnread((u) => removeUnread(u, counted))
+        }
       }),
       window.transfer.onProgress((p: ProgressPayload) => {
         // 完成即清理(气泡改由 status 显示"已送达/已接收")。判断放在 updater 外,
@@ -210,6 +223,7 @@ export function App(): JSX.Element {
   useEffect(() => {
     if (view === 'chat' && peer && focused && peerUnread > 0) {
       setUnread((u) => (u.get(peer) ? new Map(u).set(peer, 0) : u))
+      for (const [id, p] of countedRef.current) if (p === peer) countedRef.current.delete(id)
     }
   }, [peer, view, focused, peerUnread])
 
@@ -851,11 +865,23 @@ function Bubble({ msg, prog }: { msg: UiMessage; prog?: ProgressMap[string] }): 
   const own = msg.direction === 'sent'
   return (
     <div style={{ ...S.bubbleRow, justifyContent: own ? 'flex-end' : 'flex-start' }}>
-      <div style={{ ...S.bubble, ...(own ? S.bubbleOwn : S.bubbleOther) }}>
+      <div style={{ ...S.bubble, ...(own ? S.bubbleOwn : S.bubbleOther) }} data-testid="message">
         {msg.type === 'text' ? (
           <div style={S.text}>{msg.content}</div>
         ) : (
           <FileBubble msg={msg} prog={prog} own={own} />
+        )}
+        {canResend(msg) && (
+          <div>
+            <button
+              className="tf-btn"
+              style={S.openBtn}
+              data-testid="resend"
+              onClick={() => void window.transfer.resendMessage(msg.id)}
+            >
+              {t('chat.resend')}
+            </button>
+          </div>
         )}
         <div style={S.meta}>
           {statusLabel(t, msg)} · <span data-testid="message-time">{fmtTime(msg.createdAt)}</span>

@@ -4,11 +4,11 @@
 // 挂起 resolver 表(transferId → resolve)的完整生命周期在此管理(建/清/重复/退出)。
 
 import { randomUUID } from 'node:crypto'
-import type { DeviceInfo, PrepareUploadRequest } from '@shared/types'
+import type { DeviceInfo, FileMeta, PrepareUploadRequest } from '@shared/types'
 import { T_ACCEPT_MS, T_RESUME_RETRY_MS, T_WAIT_MAX_MS } from '@shared/protocol'
 import type { ProgressPayload } from '@shared/ipc'
 import { MessageStore } from './db/messages'
-import { isTerminal, type ErrorReason, type Message } from '@shared/message'
+import { canResend, isTerminal, type ErrorReason, type Message } from '@shared/message'
 import { SettingsStore } from './settings'
 import { isTextMessage, isTextTooLarge } from './transfer/text-message'
 import type { CancelResult, FileOutcome, HeldResult, SendTarget, SendResult, SendTextResult } from './transfer/http-client'
@@ -16,7 +16,8 @@ import type { CancelResult, FileOutcome, HeldResult, SendTarget, SendResult, Sen
 export interface ChatSender {
   sendFiles: (
     target: SendTarget,
-    files: { id: string; path: string }[],
+    /** `resumeKey`: the file's, which a resend of it carries again (transfer-chat::REQ-014/AC-04) */
+    files: { id: string; path: string; resumeKey: string }[],
     onProgress?: (fileId: string, sent: number, total: number) => void,
     /** Called once the receiver has accepted the request (transfer-chat::REQ-016/AC-05) */
     onAccepted?: () => void
@@ -71,6 +72,8 @@ export interface ChatServiceDeps {
   cancelReceived: (fileId: string) => Promise<boolean>
   /** 单条消息新增/更新时通知 UI */
   onMessageUpserted: (msg: Message) => void
+  /** A message left the conversation: a failed one sent again, or a received one a resend took over (transfer-chat::REQ-014/AC-02, AC-05) */
+  onMessageRemoved?: (id: string) => void
   /** 传输进度通知 UI(不落库,§12.3):messageId + 已传/总字节 + 方向 */
   /** 进度帧。形状用 ProgressPayload,**不在此重复声明** —— 两处各写一份时改一处另一处不跟,
    *  而编译器不会察觉(两个结构相同的字面类型互相兼容)。 */
@@ -195,6 +198,14 @@ export function classifyError(message: string): ErrorReason {
 /** The answers to a DELETE upload after which the receiver no longer holds the file */
 const TOLD: Partial<Record<number, true>> = { 204: true, 404: true }
 
+/** A file's resume fields as the sender stated them, when they are strings (ADR-0028) */
+function resumeOf(meta: FileMeta): { resumeKey?: string; sha256?: string } {
+  return {
+    resumeKey: typeof meta.resumeKey === 'string' ? meta.resumeKey : undefined,
+    sha256: typeof meta.sha256 === 'string' ? meta.sha256 : undefined
+  }
+}
+
 export class ChatService {
   private readonly d: ChatServiceDeps
   private readonly acceptTimeoutMs: number
@@ -304,7 +315,7 @@ export class ChatService {
         status: 'accepted',
         errorReason: null,
         transferId: null
-      })
+      }, resumeOf(meta))
       this.recvFileMsg.set(fileId, msg.id) // ③-A:精确关联
       this.upsert(msg)
     }
@@ -342,7 +353,7 @@ export class ChatService {
         status: 'pending',
         errorReason: null,
         transferId
-      })
+      }, resumeOf(meta))
       messageIds.push(msg.id)
       this.recvFileMsg.set(fileId, msg.id) // ③-A:精确关联
       this.upsert(msg)
@@ -396,6 +407,7 @@ export class ChatService {
     const msgId = this.recvFileMsg.get(fileId)
     if (!msgId) return
     this.recvFileMsg.delete(fileId)
+    this.d.store.setPartialPath(msgId, null)
     const m = this.d.store.updateStatus(msgId, 'done', { filePath })
     if (m) this.upsert(m)
   }
@@ -406,8 +418,33 @@ export class ChatService {
     if (!msgId) return
     this.recvFileMsg.delete(fileId)
     this.lastProgressAt.delete(msgId)
+    // every path that fails a received file has deleted its bytes first
+    this.d.store.setPartialPath(msgId, null)
     const m = this.d.store.updateStatus(msgId, 'failed', { errorReason: reason })
     if (m) this.upsert(m)
+  }
+
+  /**
+   * Where the bytes kept for a received file are, from when it starts (transfer-chat::REQ-013/AC-01): stored
+   * then, so that bytes a crash leaves behind are found and kept or deleted at the next start
+   */
+  handlePartialReserved(fileId: string, partPath: string): void {
+    const msgId = this.recvFileMsg.get(fileId)
+    if (msgId) this.d.store.setPartialPath(msgId, partPath)
+  }
+
+  /** A resend took over a waiting received file: its message leaves the conversation (transfer-chat::REQ-014/AC-05) */
+  handleFileTakenOver(waitingFileId: string): void {
+    const msgId = this.recvFileMsg.get(waitingFileId)
+    if (!msgId) return
+    this.recvFileMsg.delete(waitingFileId)
+    this.remove(msgId)
+  }
+
+  private remove(msgId: string): void {
+    this.lastProgressAt.delete(msgId)
+    this.d.store.delete(msgId)
+    this.d.onMessageRemoved?.(msgId)
   }
 
   /** The receiver's transfer stopped: its files not yet received wait (transfer-chat::REQ-012/AC-01) */
@@ -425,6 +462,9 @@ export class ChatService {
     for (const fileId of fileIds) {
       const msgId = this.recvFileMsg.get(fileId)
       if (!msgId) continue
+      // Its earlier stop no longer counts: if the app quits before the file arrives, the next start takes the
+      // stop from the kept bytes' last write (transfer-chat::REQ-013/AC-01)
+      this.d.store.setStoppedAt(msgId, null)
       const m = this.d.store.updateStatus(msgId, 'accepted')
       if (m) this.upsert(m)
     }
@@ -558,10 +598,36 @@ export class ChatService {
     return this.enqueue(this.attachmentLanes, peerFp, () => this.sendFilesNow(peerFp, filePaths))
   }
 
-  /** The body of sendFiles. **Does not enqueue**: call it only inside the peer's attachment lane slot (sendFiles, sendLongText). */
-  private async sendFilesNow(peerFp: string, filePaths: string[]): Promise<Message[]> {
+  /**
+   * Sends a failed sent message again (transfer-chat::REQ-014/AC-01, AC-02): the failed message leaves the
+   * conversation, and its text, or its file only, goes to the same device as a new message in its lane.
+   * A resent file carries the failed one's resumeKey, so the receiver may continue it from the bytes it
+   * holds (transfer-chat::REQ-014/AC-04). Null for any message that is not a sent one that failed: a
+   * declined message is not sent again.
+   */
+  async resend(msgId: string): Promise<Message | null> {
+    const m = this.d.store.get(msgId)
+    if (!m || !canResend(m)) return null
+    if (m.type === 'text' && m.content !== null) {
+      this.remove(msgId)
+      return this.sendText(m.peerFp, m.content)
+    }
+    if (m.type !== 'file' || m.filePath === null) return null
+    const path = m.filePath
+    const resumeKey = this.d.store.resumeKeyOf(msgId) ?? randomUUID()
+    this.remove(msgId)
+    const [sent] = await this.enqueue(this.attachmentLanes, m.peerFp, () => this.sendFilesNow(m.peerFp, [path], [resumeKey]))
+    return sent
+  }
+
+  /**
+   * The body of sendFiles. **Does not enqueue**: call it only inside the peer's attachment lane slot (sendFiles, sendLongText, resend).
+   * `resumeKeys`: a resend's, one per path; a new send makes one for each file (transfer-chat::REQ-014/AC-06).
+   */
+  private async sendFilesNow(peerFp: string, filePaths: string[], resumeKeys?: string[]): Promise<Message[]> {
     const peer = this.d.resolvePeer(peerFp)
-    const msgs = filePaths.map((path) => {
+    const keys = filePaths.map((_p, i) => resumeKeys?.[i] ?? randomUUID())
+    const msgs = filePaths.map((path, i) => {
       const name = path.split(/[/\\]/).pop() ?? 'file'
       return this.d.store.insert({
         id: randomUUID(),
@@ -576,7 +642,7 @@ export class ChatService {
         status: 'pending',
         errorReason: null,
         transferId: null
-      })
+      }, { resumeKey: keys[i] })
     })
     msgs.forEach((m) => this.upsert(m))
     if (!peer) {
@@ -587,15 +653,15 @@ export class ChatService {
     // 目录各自标 'directory',不落到 classifyError 的兜底(那会说成"网络错误")。
     const isDir = this.d.isDirectory
     const done = new Map<string, Message>()
-    const sendable: { msg: Message; path: string }[] = []
+    const sendable: { msg: Message; path: string; resumeKey: string }[] = []
     msgs.forEach((m, i) => {
       if (isDir(filePaths[i])) done.set(m.id, this.fail(m.id, 'directory'))
-      else sendable.push({ msg: m, path: filePaths[i] })
+      else sendable.push({ msg: m, path: filePaths[i], resumeKey: keys[i] })
     })
     // 全是目录:无需联系对端
     if (sendable.length === 0) return msgs.map((m) => done.get(m.id)!)
 
-    const files = sendable.map(({ msg, path }) => ({ id: msg.id, path }))
+    const files = sendable.map(({ msg, path, resumeKey }) => ({ id: msg.id, path, resumeKey }))
     // While the request is out, texts to this peer look at it (transfer-chat::REQ-016/AC-04, AC-05)
     let markAnswered = (): void => {}
     let markOver = (): void => {}
@@ -782,6 +848,8 @@ export class ChatService {
       }
       return
     }
+    // being transferred again: its stop no longer stands (the stopped_at column, transfer-chat data table)
+    this.d.store.setStoppedAt(w.msgId, null)
     this.upsertStatus(w.msgId, 'accepted')
     let moved = false
     this.flowing.add(w.msgId)
@@ -825,6 +893,8 @@ export class ChatService {
     if (fileId === undefined || !(await this.d.cancelReceived(fileId)) || this.stopped) return null
     this.recvFileMsg.delete(fileId)
     this.lastProgressAt.delete(msgId)
+    // its bytes are deleted: no kept bytes are left for a later resend to find (the partial_path column)
+    this.d.store.setPartialPath(msgId, null)
     return this.fail(msgId, 'cancelled')
   }
 

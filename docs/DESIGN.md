@@ -392,7 +392,7 @@ export const T_RESUME_RETRY_MS = 5_000             // 发送方隔多久再看�
 5. 截屏(区域 → 全屏/窗口 → 标注 → 滚动长图)
 6. 笔记(Markdown 本地文件 + 搜索)
 7. 打通:截屏 → 标注 → 一键发送到某设备 / 存入笔记
-8. PIN 保护(401 语义)、传输历史、断点续传
+8. PIN 保护(401 语义)、传输历史、~~断点续传~~ ✅ **已实现**(见 [ADR-0028](./adr/0028-resume-transfers-by-receiver-offset.md))
 
 ---
 

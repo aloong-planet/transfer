@@ -93,3 +93,43 @@ test("a device's row counts its own unread messages, the total reaches the main 
   await expect(badgeOf(LISTED.alias)).toHaveCount(0)
   await expect.poll(lastBadgeCount).toBe(1)
 })
+
+// A message that leaves the conversation leaves the count: a resend that takes over a waiting received file
+// removes its message, and the new message counts again (transfer-chat::REQ-014/AC-05, unread::REQ-002/AC-01).
+test('a removed unread message no longer counts, so a file taken over by its resend counts once', async () => {
+  await sendToWindow(app, EVT.windowFocus, false)
+  const before = await lastBadgeCount()
+  await sendToWindow(app, EVT.messageUpserted, incoming('e2e-unread-taken-over', LISTED.fingerprint))
+  await expect(badgeOf(LISTED.alias)).toHaveText('1')
+
+  await sendToWindow(app, EVT.messageRemoved, 'e2e-unread-taken-over')
+  await expect(badgeOf(LISTED.alias)).toHaveCount(0)
+  await expect.poll(lastBadgeCount).toBe(before)
+
+  await sendToWindow(app, EVT.messageUpserted, incoming('e2e-unread-resent', LISTED.fingerprint))
+  await expect(badgeOf(LISTED.alias)).toHaveText('1')
+  await expect.poll(lastBadgeCount).toBe((before ?? 0) + 1)
+})
+
+// A message counted and then read no longer counts, so removing it later takes nothing off: the new message
+// of a resend that took over a file already read stays unread (unread::REQ-002/AC-01, unread::REQ-003/AC-01).
+test('removing a message already read leaves the unread count of the messages after it', async () => {
+  // starts with this device's chat read, whatever the cases before left
+  await sendToWindow(app, EVT.windowFocus, true)
+  await expect(badgeOf(LISTED.alias)).toHaveCount(0)
+  await sendToWindow(app, EVT.windowFocus, false)
+  await sendToWindow(app, EVT.messageUpserted, incoming('e2e-unread-read-then-taken', LISTED.fingerprint))
+  await expect(badgeOf(LISTED.alias)).toHaveText('1')
+  await sendToWindow(app, EVT.windowFocus, true)
+  await expect(badgeOf(LISTED.alias)).toHaveCount(0)
+  const before = await lastBadgeCount()
+
+  await sendToWindow(app, EVT.windowFocus, false)
+  await sendToWindow(app, EVT.messageUpserted, incoming('e2e-unread-new-after-read', LISTED.fingerprint))
+  await expect(badgeOf(LISTED.alias)).toHaveText('1')
+  await sendToWindow(app, EVT.messageRemoved, 'e2e-unread-read-then-taken')
+  // events reach the window in order: once this later message counts, the removal has been handled
+  await sendToWindow(app, EVT.messageUpserted, incoming('e2e-unread-after-removal', UNLISTED))
+  await expect.poll(lastBadgeCount).toBe((before ?? 0) + 2)
+  await expect(badgeOf(LISTED.alias)).toHaveText('1')
+})

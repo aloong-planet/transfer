@@ -70,6 +70,26 @@ const HISTORY_SCHEMAS: Array<{ name: string; ddl: string }> = [
         created_at INTEGER NOT NULL,
         duration_ms INTEGER
       );`
+  },
+  {
+    name: 'v3 — 15 columns, stopped_at added (resuming, before resending)',
+    ddl: `CREATE TABLE IF NOT EXISTS messages (
+        id TEXT PRIMARY KEY,
+        type TEXT NOT NULL,
+        direction TEXT NOT NULL,
+        peer_fp TEXT NOT NULL,
+        peer_alias TEXT NOT NULL,
+        content TEXT,
+        file_name TEXT,
+        file_size INTEGER,
+        file_path TEXT,
+        status TEXT NOT NULL,
+        error_reason TEXT,
+        transfer_id TEXT,
+        created_at INTEGER NOT NULL,
+        duration_ms INTEGER,
+        stopped_at INTEGER
+      );`
   }
 ]
 

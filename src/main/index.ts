@@ -402,6 +402,10 @@ function registerIpc(): void {
   handle(CMD.cancelFile, async (_e, messageId: string): Promise<void> => {
     await core?.chat.cancelFile(messageId)
   })
+  handle(CMD.resendMessage, async (_e, messageId: string) => {
+    if (typeof messageId !== 'string') return
+    await core?.chat.resend(messageId)
+  })
   handle(CMD.listMessages, (_e, args?: ListMessagesArgs) => {
     return core?.chat.list(args) ?? []
   })
@@ -647,6 +651,7 @@ app.whenReady().then(async () => {
     events: {
       onDevicesUpdated: (devices) => send(EVT.devicesUpdated, devices),
       onMessageUpserted: (msg) => send(EVT.messageUpserted, msg),
+      onMessageRemoved: (id) => send(EVT.messageRemoved, id),
       onProgress: (p) => send(EVT.progress, p)
     }
   })

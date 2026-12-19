@@ -91,6 +91,8 @@ final class HTTPServer: @unchecked Sendable {
                 let response = await handler(request)
                 do {
                     try await stream.send(response)
+                    // The body left unread would have to be read through to reach the next request
+                    if response.closes { break }
                     // What the handler left unread stands in front of the next request
                     try await request.body.drain()
                 } catch { break }
@@ -122,11 +124,16 @@ struct HTTPRequest: Sendable {
     let headers: [String: String]
     let remoteIP: String
     let body: HTTPBody
+    /// Ends the connection, and with it a body still being read
+    let abort: @Sendable () -> Void
 }
 
 struct HTTPResponse: Sendable {
     let status: Int
     var body = Data()
+    var headers: [String: String] = [:]
+    /// Closes the connection after the answer instead of reading the rest of the body
+    var closes = false
 
     static func json(_ value: some Encodable) -> HTTPResponse {
         HTTPResponse(status: 200, body: (try? JSONEncoder().encode(value)) ?? Data())
@@ -192,7 +199,8 @@ final class HTTPStream: @unchecked Sendable {
             query: Dictionary((url.queryItems ?? []).map { ($0.name, $0.value ?? "") }, uniquingKeysWith: { $1 }),
             headers: headers,
             remoteIP: remoteIP,
-            body: HTTPBody(self, framing)
+            body: HTTPBody(self, framing),
+            abort: { [connection] in connection.cancel() }
         )
     }
 
@@ -201,6 +209,8 @@ final class HTTPStream: @unchecked Sendable {
         if !response.body.isEmpty { head += "Content-Type: application/json; charset=utf-8\r\n" }
         // 204 must not declare a length
         if response.status != 204 { head += "Content-Length: \(response.body.count)\r\n" }
+        for (name, value) in response.headers.sorted(by: { $0.key < $1.key }) { head += "\(name): \(value)\r\n" }
+        if response.closes { head += "Connection: close\r\n" }
         try await write(Data((head + "\r\n").utf8) + response.body)
     }
 
