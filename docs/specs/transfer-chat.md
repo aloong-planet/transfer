@@ -198,6 +198,7 @@ On the desktop and on the iPhone alike ([ios-client::REQ-002/AC-04](ios-client.m
 | 取消时某个文件**已经落盘完成** | 该文件留下;取消之后才落盘完成的文件不报告为已接收 | 〔测〕 |
 | 传输中途连接断开 | transfer-chat::REQ-012;对端不支持续传时 transfer-chat::REQ-015 | 〔测〕 |
 | A waiting file whose original the sender deleted or moved meanwhile | It fails on the sender's side as section D's local-file row says, and the receiver goes on waiting as transfer-chat::REQ-012/AC-07 says for a transfer it finds gone | 〔测〕 |
+| A received file with kept bytes whose name another file in that folder took meanwhile | The other file is untouched, also when the kept bytes are deleted; the resumed file is completed under the next free name in that folder | 〔测〕 |
 | A waiting file whose original the sender changed meanwhile | It continues, and the completed file fails its SHA-256 check (transfer-chat::REQ-013/AC-02); a resend then starts from zero | 〔测〕 |
 
 ### C. 落盘
@@ -338,9 +339,9 @@ Persisted on the desktop: four nullable columns of the messages table (ADR-0021)
 | Column | Type | Meaning |
 |---|---|---|
 | `resume_key` | TEXT | A sent file: the `resumeKey` it carries. A received file: the sender's `resumeKey`. |
-| `partial_path` | TEXT | A received file that stopped before it was complete: where its kept bytes are, while they are kept. |
+| `partial_path` | TEXT | A received file that stopped before it was complete: where its kept bytes are, while they are kept. Also set from when a file of a transfer that resumes starts to be received, so that bytes a crash leaves behind are found at the next start; cleared when the file is complete, or its bytes are deleted or taken up by a resend. |
 | `sha256` | TEXT | A received file: the SHA-256 the sender stated, which a resend must match to continue. |
-| `stopped_at` | INTEGER | Milliseconds since the epoch when the file's transfer stopped, from which the 24 hours of transfer-chat::REQ-012/AC-05 and transfer-chat::REQ-013/AC-01 count. |
+| `stopped_at` | INTEGER | Milliseconds since the epoch when the file's transfer stopped, from which the 24 hours of transfer-chat::REQ-012/AC-05 and transfer-chat::REQ-013/AC-01 count. Null while the file is being transferred. A received file that has kept bytes and no stop, because the app quit while receiving it, takes the time its kept bytes were last written, at the next start. |
 
 `status` gains `waiting`, and `error_reason` gains `interrupted` (传输中断 / Transfer interrupted) and `cancelled` (已取消 / Cancelled). At start a `waiting` message turns `failed` with `interrupted`. A sent file is stored as `accepted` from the receiver's acceptance while it is transferred, and as `waiting` while it waits; at start a file message stored as `accepted` also turns `failed` with `interrupted`.
 
@@ -379,13 +380,13 @@ Persisted on the desktop: four nullable columns of the messages table (ADR-0021)
 - **落盘前无磁盘空间预检**。空间不足表现为传到一半失败,而不是一开始就拒绝。
 - **临时文件跨盘的约束靠约定而非检查**。目前临时文件与最终文件同目录,这个前提没有断言守着。
 - **两端用真实常量值的联动没测**。生产是发送方 45 秒、接收方 30 秒 + 5 秒扫描,自动化测试全用注入的小值;真断线时"谁先放弃"只在推理层面成立。**补测条件**:一条独立于默认 CI 的长跑用例。
-- **GB 级端到端没测**。自动化最大到 16MB 真实字节 / 320MB 稀疏文件;GB 级只有手工实测数据。
+- **GB 级端到端没测**。
 - **组批前的可发性校验对"发送后才出现的错误"无能为力**(比如组批后文件才被删)。
-- **大文件计算校验值期间界面无反馈**(50GB 约 40 秒),用户会觉得点了没反应。**部分缓解**:计时从点发送算起,所以那段时间会计入用时——但传输中的用时靠进度帧驱动,而算摘要期间还没有帧,所以那几十秒里数字仍不动。
+- **大文件计算校验值期间界面无反馈**,用户会觉得点了没反应。**部分缓解**:计时从点发送算起,所以那段时间会计入用时——但传输中的用时靠进度帧驱动,而算摘要期间还没有帧,所以那几十秒里数字仍不动。
 - **The Show in Folder button of a long text that did not arrive (transfer-chat::REQ-006/AC-03) does not go when its file is deleted.** The file is looked for when the message is shown or changes status, not continuously: a `.txt` deleted while its message stays on screen keeps the button until the message is shown again, and clicking it then opens nothing.
 
-- **历史 schema 快照只有一条**,靠人在下次改表时记得追加。
-- **That a failed copy shows nothing (transfer-chat::US-001/AC-03, its failure half) has no automated check.** The failing copies are driven through the copy command, not the menu (see 测试决策), so the menu's handling of a failure is not exercised; the menu handler gives no feedback by construction. The success half is checked for text only: the page text is unchanged after a copy through the menu, read once the renderer has had two frames to show anything; feedback without text (an icon alone) would not be caught.
-- **The image menu is driven by dispatched DOM events in the end-to-end tests**, not real pointer input (the hidden test window takes none): whether a real pointer reaches the thumbnail — nothing covering it — is checked by rendering, not by the tests.
+- **历史 schema 快照靠人在下次改表时记得追加**。
+- **That a failed copy shows nothing (transfer-chat::US-001/AC-03, its failure half) has no automated check.** The success half is checked for text only: feedback without text (an icon alone) would not be caught.
+- **Whether a real pointer reaches the thumbnail, with nothing covering it, is checked by rendering, not by the tests.**
 - **Orientation outside JPEG EXIF is not honoured** (XMP-only, PNG `eXIf`); see boundary group I.
 - **Whether nativeImage ignores the EXIF orientation on Windows is not measured.** macOS was measured directly and Linux is measured by the CI end-to-end run (its rotated-copy and thumbnail cases would fail if the tag were already applied, since the image would then be turned twice). Windows decodes through the same decoder, but no run has shown it.

@@ -1,7 +1,8 @@
 // 接收文件落盘(见 docs/DESIGN §7:.part 同目录→rename 防 EXDEV、重名去重、sha256 校验)
 
-import { rename, unlink, open, writeFile, type FileHandle } from 'node:fs/promises'
-import { join } from 'node:path'
+import { rename, unlink, open, stat, writeFile, type FileHandle } from 'node:fs/promises'
+import { createReadStream } from 'node:fs'
+import { basename, dirname, join } from 'node:path'
 import { createHash, randomUUID, type Hash } from 'node:crypto'
 import { pipeline } from 'node:stream/promises'
 import { Writable, type Readable } from 'node:stream'
@@ -42,9 +43,9 @@ export class ReceiveError extends Error {
 }
 
 /**
- * The hash of the bytes written to each partial so far, and how many there are. In memory: a partial is
- * held across requests only while the app runs (a waiting file fails at the next start,
- * transfer-chat::REQ-012/AC-07), so the hash never needs to be rebuilt from the disk.
+ * The hash of the bytes written to each partial so far, and how many there are. In memory while the app
+ * runs; a partial kept across a restart (transfer-chat::REQ-013/AC-01) gets it again from its bytes on the
+ * disk (adoptPartial).
  */
 interface Written {
   hash: Hash
@@ -67,6 +68,49 @@ export async function reservePartial(rawFileName: string, receiveDir: string): P
   // .part 放同目录(同盘),用随机后缀避免并发/重名撞车
   const partPath = join(receiveDir, `${finalName}.${randomUUID()}.part`)
   return { dir: receiveDir, finalName, finalPath, partPath }
+}
+
+/** `<final name>.<uuid>.part`, as reservePartial names it */
+const PART_NAME = /^(.+)\.[0-9a-f-]{36}\.part$/
+
+/**
+ * Takes up the bytes kept in a `.part` file from before a restart, for a resend that continues from them
+ * (transfer-chat::REQ-014/AC-04): their hash is computed again from the disk, chunk by chunk. The file is
+ * completed in the folder the bytes are in (transfer-chat::REQ-013/AC-03), under the name reserved for it
+ * when that name still holds only its empty placeholder; otherwise under a new name reserved in that folder,
+ * so whatever took the name meanwhile is never overwritten (spec transfer-chat, section C).
+ * Rejects when the `.part` file cannot be read.
+ */
+export async function adoptPartial(partPath: string): Promise<PartialFile> {
+  const dir = dirname(partPath)
+  const reserved = PART_NAME.exec(basename(partPath))?.[1] ?? sanitizeFileName(basename(partPath))
+  const hash = createHash('sha256')
+  let bytes = 0
+  for await (const chunk of createReadStream(partPath)) {
+    hash.update(chunk as Buffer)
+    bytes += (chunk as Buffer).length
+  }
+  const placeholder = await stat(join(dir, reserved)).catch(() => null)
+  const { finalName, finalPath } =
+    placeholder?.isFile() && placeholder.size === 0
+      ? { finalName: reserved, finalPath: join(dir, reserved) }
+      : await reserveName(dir, reserved)
+  const p: PartialFile = { dir, finalName, finalPath, partPath }
+  written.set(p, { hash, bytes, busy: Promise.resolve() })
+  return p
+}
+
+/**
+ * Deletes bytes kept in a `.part` file that no transfer holds: the file, and the name reserved beside it
+ * only while that name holds nothing but its empty placeholder (spec transfer-chat, section C).
+ */
+export async function dropKept(partPath: string): Promise<void> {
+  await safeUnlink(partPath)
+  const reserved = PART_NAME.exec(basename(partPath))?.[1]
+  if (!reserved) return
+  const at = join(dirname(partPath), reserved)
+  const placeholder = await stat(at).catch(() => null)
+  if (placeholder?.isFile() && placeholder.size === 0) await safeUnlink(at)
 }
 
 /** How many bytes of the file are held, once the request writing to it (if any) has settled */

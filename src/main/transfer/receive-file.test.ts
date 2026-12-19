@@ -4,15 +4,17 @@
 // before).
 //
 // Not driven: a rename that fails, which needs the receive folder to vanish during the transfer.
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Readable } from 'node:stream'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
+  adoptPartial,
   appendToPartial,
   completePartial,
+  dropKept,
   discardPartial,
   heldBytes,
   ReceiveError,
@@ -133,5 +135,55 @@ describe('a partial file held while its transfer waits', () => {
     mkdirSync(p.partPath)
     const err = await appendToPartial(Readable.from([Buffer.from('x')]), p, 0).catch((e: unknown) => e)
     expect((err as ReceiveError).kind).toBe('disk')
+  })
+})
+
+// ── Taking up bytes kept across a restart (transfer-chat::REQ-013/AC-01, REQ-014/AC-04) ──
+describe('a partial file kept across a restart', () => {
+  const sha = (b: Buffer): string => createHash('sha256').update(b).digest('hex')
+
+  /** A partial whose first `held` bytes are on the disk, as a broken request leaves them; the app then restarts */
+  async function keptOnDisk(whole: Buffer, held: number): Promise<string> {
+    const p = await reservePartial('doc.txt', dir)
+    writeFileSync(p.partPath, whole.subarray(0, held))
+    return p.partPath
+  }
+
+  it('is taken up with the bytes on the disk, and completes under its reserved name', async () => {
+    dir = mkdtempSync(join(tmpdir(), 'transfer-kept-'))
+    const whole = Buffer.from('0123456789abcdefghij')
+    const p = await adoptPartial(await keptOnDisk(whole, 8))
+    expect(await heldBytes(p)).toBe(8)
+    await appendToPartial(Readable.from([whole.subarray(8)]), p, 8)
+    const res = await completePartial(p, sha(whole), async () => {})
+    expect(res.fileName).toBe('doc.txt')
+    expect(readFileSync(join(dir, 'doc.txt')).toString()).toBe('0123456789abcdefghij')
+    expect(readdirSync(dir)).toEqual(['doc.txt'])
+  })
+
+  it('whose reserved name another file took meanwhile gets a new name in the same folder; that file is left alone (section C)', async () => {
+    dir = mkdtempSync(join(tmpdir(), 'transfer-kept-'))
+    const whole = Buffer.from('0123456789abcdefghij')
+    const partPath = await keptOnDisk(whole, 8)
+    unlinkSync(join(dir, 'doc.txt'))
+    writeFileSync(join(dir, 'doc.txt'), 'someone else')
+    const p = await adoptPartial(partPath)
+    await appendToPartial(Readable.from([whole.subarray(8)]), p, 8)
+    const res = await completePartial(p, sha(whole), async () => {})
+    expect(res.fileName).toBe('doc (1).txt')
+    expect(readFileSync(join(dir, 'doc.txt'), 'utf8')).toBe('someone else')
+    expect(readFileSync(join(dir, 'doc (1).txt')).toString()).toBe(whole.toString())
+  })
+
+  it.each([
+    ['empty, as reserved', '', ['other.txt']],
+    ['holding a file written there meanwhile', 'someone else', ['doc.txt', 'other.txt']]
+  ])('dropping it deletes the bytes, and the reserved name when it is %s (section C)', async (_case, atName, left) => {
+    dir = mkdtempSync(join(tmpdir(), 'transfer-kept-'))
+    writeFileSync(join(dir, 'other.txt'), 'unrelated')
+    const partPath = await keptOnDisk(Buffer.from('0123456789'), 4)
+    writeFileSync(join(dir, 'doc.txt'), atName)
+    await dropKept(partPath)
+    expect(readdirSync(dir).sort()).toEqual(left)
   })
 })

@@ -1,5 +1,5 @@
 import { test, expect, describe, afterEach } from 'vitest'
-import { mkdtempSync, writeFileSync, readFileSync, readdirSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, writeFileSync, readFileSync, readdirSync, rmSync, utimesSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { randomBytes } from 'node:crypto'
@@ -12,10 +12,11 @@ import { SettingsStore } from './settings'
 import { certFingerprint } from '@shared/identity'
 import type { DeviceInfo, RemoteDevice } from '@shared/types'
 import { createHttpServer } from './transfer/http-server'
-import { queryOffset, registerTo } from './transfer/http-client'
+import { queryOffset, registerTo, sendFiles } from './transfer/http-client'
 import { httpsPostJson, selfInfo, sha256, waitUntil } from './transfer/testing/peers'
 import { EP } from '@shared/protocol'
 import { SessionManager } from './transfer/session'
+import { reservePartial } from './transfer/receive-file'
 
 /** GET 一个 https URL 并解析 JSON,接受自签名证书(测试用) */
 async function httpsGetJson(url: string): Promise<{ port: number }> {
@@ -66,6 +67,7 @@ function waitFor<T>(fn: () => T | undefined, timeoutMs = 15_000): Promise<T> {
 
 interface Inst {
   core: AppCore
+  identity: Awaited<ReturnType<typeof makeIdentity>>
   store: MessageStore
   recvDir: string
   /** Folder of the .txt files long texts are written to (**not created yet**: writing the file has to create it) */
@@ -95,15 +97,17 @@ describe('AppCore 端到端(聊天)', () => {
     alias: string,
     httpPort: number,
     autoAccept: boolean,
-    receiverTiming?: { idleMs: number; sweepMs: number }
+    receiverTiming?: { idleMs: number; sweepMs: number },
+    /** The instance this one restarts: the same identity, store and receive folder */
+    restarts?: Inst
   ): Promise<Inst> {
-    const identity = await makeIdentity(alias)
-    const recvDir = mkdtempSync(join(tmpdir(), `core-${alias}-`))
+    const identity = restarts?.identity ?? (await makeIdentity(alias))
+    const recvDir = restarts?.recvDir ?? mkdtempSync(join(tmpdir(), `core-${alias}-`))
     const settingsDir = mkdtempSync(join(tmpdir(), `set-${alias}-`))
     const sentTextsRoot = mkdtempSync(join(tmpdir(), `txt-${alias}-`))
     const sentTextsDir = join(sentTextsRoot, 'sent-texts')
     dirs.push(recvDir, settingsDir, sentTextsRoot)
-    const store = new MessageStore(':memory:')
+    const store = restarts?.store ?? new MessageStore(':memory:')
     const settings = new SettingsStore(settingsDir)
     if (autoAccept) settings.setAutoAccept({ enabled: true, maxBytes: 1024 * 1024 * 1024 })
     let latest: RemoteDevice[] = []
@@ -133,6 +137,7 @@ describe('AppCore 端到端(聊天)', () => {
     cores.push(core)
     return {
       core,
+      identity,
       store,
       recvDir,
       sentTextsDir,
@@ -445,6 +450,119 @@ describe('AppCore 端到端(聊天)', () => {
     const held = await queryOffset({ address: '127.0.0.1', port: 56333, protocol: 'https', fingerprint: b.fp }, sessionId, 'f', token)
     expect(held.kind).toBe('held')
     for (const id of ids) expect(b.statusSeq(id)).toEqual(['accepted', 'waiting', 'accepted'])
+  }, 30_000)
+
+  // transfer-chat::REQ-013/AC-01, REQ-014/AC-04 on the receiving side, across a restart: B records where a
+  // file's bytes are as it starts, keeps them when it restarts, and a resend of that file continues from them
+  test('after B restarts, a resend of a file whose transfer broke continues from the bytes B kept', async () => {
+    const b = await mkCore('B10', 56335, true, { idleMs: 300, sweepMs: 50 })
+    await b.core.start()
+    const content = randomBytes(1_000_000)
+    const meta = { id: 'f', fileName: 'f.bin', size: content.length, fileType: 'application/octet-stream', sha256: sha256(content), resumeKey: 'kf' }
+    const sender = selfInfo('Sender', 'FP-RAW-SENDER')
+    const prep = await httpsPostJson(`https://127.0.0.1:56335${EP.prepareUpload}`, { info: sender, files: { f: meta } })
+    const body = (await prep.json()) as { sessionId: string; files: Record<string, string> }
+    const https = await import('node:https')
+    const upload = https.request({
+      host: '127.0.0.1',
+      port: 56335,
+      path: `${EP.upload}?sessionId=${encodeURIComponent(body.sessionId)}&fileId=f&token=${encodeURIComponent(body.files.f)}`,
+      method: 'POST',
+      rejectUnauthorized: false,
+      headers: { 'content-type': 'application/octet-stream', 'content-length': String(content.length) }
+    })
+    upload.on('error', () => {})
+    upload.write(content.subarray(0, 300_000))
+    await waitUntil(() => b.progress('recv').length > 0, 3000)
+    upload.destroy()
+    const old = await waitFor(() => b.messages().find((m) => m.direction === 'recv' && m.status === 'waiting'))
+    const held = b.progress('recv').at(-1)!
+
+    await b.core.stop()
+    const b2 = await mkCore('B10', 56335, true, { idleMs: 300, sweepMs: 50 }, b)
+    b2.core.chat.onStartup()
+    await b2.core.start()
+    expect(b2.store.get(old.id)).toMatchObject({ status: 'failed', errorReason: 'interrupted' })
+
+    const src = join(b.recvDir, '..', `src-${randomBytes(4).toString('hex')}.bin`)
+    writeFileSync(src, content)
+    dirs.push(src)
+    const res = await sendFiles({ address: '127.0.0.1', port: 56335, protocol: 'https', fingerprint: b.fp }, sender, [
+      { id: 'again', path: src, resumeKey: 'kf' }
+    ])
+    expect(res.kind).toBe('done')
+    const got = await waitFor(() => b2.messages().find((m) => m.direction === 'recv' && m.status === 'done'))
+    expect(sha256(readFileSync(got.filePath!))).toBe(sha256(content))
+    expect(got.filePath).toBe(join(b.recvDir, 'f.bin'))
+    // every byte the resend brought came after the ones B kept
+    expect(Math.min(...b2.progress('recv'))).toBeGreaterThan(held)
+    expect(readdirSync(b.recvDir)).toEqual(['f.bin'])
+    expect(b2.store.listKept()).toEqual([])
+  }, 30_000)
+
+  test('a resend of a file B still shows waiting takes it over: only the new message remains (transfer-chat::REQ-014/AC-05)', async () => {
+    const b = await mkCore('B11', 56336, true, { idleMs: 300, sweepMs: 50 })
+    await b.core.start()
+    const content = randomBytes(1_000_000)
+    const meta = { id: 'f', fileName: 'f.bin', size: content.length, fileType: 'application/octet-stream', sha256: sha256(content), resumeKey: 'kw' }
+    const sender = selfInfo('Sender', 'FP-RAW-SENDER-2')
+    const prep = await httpsPostJson(`https://127.0.0.1:56336${EP.prepareUpload}`, { info: sender, files: { f: meta } })
+    const body = (await prep.json()) as { sessionId: string; files: Record<string, string> }
+    const https = await import('node:https')
+    const upload = https.request({
+      host: '127.0.0.1',
+      port: 56336,
+      path: `${EP.upload}?sessionId=${encodeURIComponent(body.sessionId)}&fileId=f&token=${encodeURIComponent(body.files.f)}`,
+      method: 'POST',
+      rejectUnauthorized: false,
+      headers: { 'content-type': 'application/octet-stream', 'content-length': String(content.length) }
+    })
+    upload.on('error', () => {})
+    upload.write(content.subarray(0, 300_000))
+    await waitUntil(() => b.progress('recv').length > 0, 3000)
+    upload.destroy()
+    const old = await waitFor(() => b.messages().find((m) => m.direction === 'recv' && m.status === 'waiting'))
+
+    const src = join(b.recvDir, '..', `src-${randomBytes(4).toString('hex')}.bin`)
+    writeFileSync(src, content)
+    dirs.push(src)
+    const res = await sendFiles({ address: '127.0.0.1', port: 56336, protocol: 'https', fingerprint: b.fp }, sender, [
+      { id: 'again', path: src, resumeKey: 'kw' }
+    ])
+    expect(res.kind).toBe('done')
+    await waitFor(() => b.messages().find((m) => m.direction === 'recv' && m.status === 'done'))
+    expect(b.store.get(old.id)).toBeNull()
+    expect(b.messages().filter((m) => m.direction === 'recv').map((m) => m.status)).toEqual(['done'])
+  }, 30_000)
+
+  test('kept bytes are deleted 24 hours after their stop: at start, the ones whose stop is only their last write; while running, by the sweep (transfer-chat::REQ-013/AC-01)', async () => {
+    const LIMIT = 24 * 3_600_000
+    const b = await mkCore('B12', 56337, true, { idleMs: 300, sweepMs: 50 })
+    const kept = async (name: string, stoppedAt: number | null, lastWrite: number): Promise<string> => {
+      const p = await reservePartial(name, b.recvDir)
+      writeFileSync(p.partPath, Buffer.alloc(40, 7))
+      utimesSync(p.partPath, lastWrite / 1000, lastWrite / 1000)
+      const id = `kept-${name}`
+      b.store.insert(
+        { id, type: 'file', direction: 'recv', peerFp: 'FP-X', peerAlias: 'X', content: null, fileName: name, fileSize: 100, filePath: null, status: 'failed', errorReason: 'interrupted', transferId: null },
+        { resumeKey: name, sha256: 'a'.repeat(64) }
+      )
+      b.store.setPartialPath(id, p.partPath)
+      if (stoppedAt !== null) b.store.setStoppedAt(id, stoppedAt)
+      return p.partPath
+    }
+    const now = Date.now()
+    // the app quit mid-transfer: no stop recorded, the bytes last written a day and an hour ago, or an hour ago
+    const crashedLongAgo = await kept('a.bin', null, now - LIMIT - 3_600_000)
+    const crashedRecently = await kept('b.bin', null, now - 3_600_000)
+    // a stop recorded just under 24 hours ago, which passes while the app runs
+    const dueSoon = await kept('c.bin', now - LIMIT + 1500, now - LIMIT + 1500)
+    await b.core.start()
+    expect(existsSync(crashedLongAgo)).toBe(false)
+    expect(existsSync(crashedRecently)).toBe(true)
+    expect(existsSync(dueSoon)).toBe(true)
+    await waitUntil(() => !existsSync(dueSoon), 10_000)
+    expect(existsSync(crashedRecently)).toBe(true)
   }, 30_000)
 
   test('离线对端:发送失败标 failed(offline)', async () => {
