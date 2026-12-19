@@ -279,44 +279,32 @@ extension WholeApp {
             }
         }
 
-        enum Resent { case same, changed }
-
-        // transfer-chat::REQ-014/AC-04, AC-05 on the phone as receiver: the sender resends the waiting file; the phone
-        // answers with the bytes it holds, the waiting message goes and only the new one remains, which completes. A
-        // changed file starts from zero and the waiting one stays.
-        @Test(arguments: [Resent.same, .changed])
-        func aResendTakesOverTheWaitingFile(_ resent: Resent) async throws {
+        // transfer-chat::REQ-014/AC-04, AC-05, REQ-013/AC-01 on the phone as receiver: the sender resends the waiting
+        // file; the phone answers with the bytes it holds, which the new message now names, the waiting message goes and
+        // only the new one remains, which completes
+        @Test func aResendTakesOverTheWaitingFile() async throws {
             try await withWaitingReceive { model, sender, _, data, received in
                 let waiting = try #require(received())
-                var sent = data
-                if resent == .changed { sent[0] &+= 1 }
-                let answer = try await sender.prepare(sent)
-                let new = try #require(received())
-                let earlier = model.conversation(sender.info.fingerprint).first { $0.id == waiting.id }
-                switch resent {
-                case .same:
-                    #expect(answer.resume?["f"] == 100_000)
-                    #expect(earlier == nil)
-                    let rest = try await sender.send(sender.request(answer, "POST", offset: 100_000), data.suffix(from: 100_000))
-                    #expect(rest.statusCode == 200)
-                    try await until("the file received") { received()?.status == .done }
-                    #expect(try Data(contentsOf: #require(received()?.fileURL)) == data)
-                case .changed:
-                    defer { removeLast(model, sender.info.fingerprint) }
-                    #expect(answer.resume?["f"] == 0)
-                    #expect(new.id != waiting.id)
-                    #expect(earlier?.status == .waiting)
-                    #expect(earlier?.partialPath != nil)
-                }
+                let answer = try await sender.prepare(data)
+                #expect(answer.resume?["f"] == 100_000)
+                #expect(!model.conversation(sender.info.fingerprint).contains { $0.id == waiting.id })
+                #expect(received()?.partialPath == waiting.partialPath)
+                let rest = try await sender.send(sender.request(answer, "POST", offset: 100_000), data.suffix(from: 100_000))
+                #expect(rest.statusCode == 200)
+                try await until("the file received") { received()?.status == .done }
+                #expect(try Data(contentsOf: #require(received()?.fileURL)) == data)
             }
         }
 
+        enum Kept { case within, overdue, changed }
+
         // transfer-chat::REQ-014/AC-04, REQ-012/AC-07 and REQ-013/AC-01 on the phone as receiver: the app was closed with
-        // the file waiting, which then shows as failed with its bytes kept. A resend within their 24 hours continues from
-        // them, and the failed message stays failed without them; past their 24 hours they are deleted while the app
-        // runs, and the resend starts from zero.
-        @Test(arguments: [(false, Int64(100_000)), (true, 0)])
-        func aResendAfterARestartContinuesFromTheKeptBytes(overdue: Bool, held: Int64) async throws {
+        // the file waiting, which then shows as failed with its bytes kept. A resend of the same file within their 24
+        // hours continues from them, which the new message now names, and the failed message stays failed without them.
+        // Past their 24 hours they are deleted while the app runs; a changed file does not take them. Either resend
+        // starts from zero.
+        @Test(arguments: [Kept.within, .overdue, .changed])
+        func aResendAfterARestartContinuesFromTheKeptBytes(_ kept: Kept) async throws {
             try await withStorage { storage in
                 try await withWaitingReceive(storage: storage) { model, sender, _, data, _ in
                     model.enterBackground()
@@ -327,22 +315,28 @@ extension WholeApp {
                     defer { removeLast(again, peer); removeLast(again, peer) }
                     let failed = try #require(again.conversation(peer).last)
                     #expect(failed.status == .receiveFailed(.interrupted))
-                    let kept = AppFolders.incoming.appendingPathComponent(try #require(failed.partialPath))
-                    if overdue {
+                    let keptPath = try #require(failed.partialPath)
+                    var sent = data
+                    switch kept {
+                    case .within: break
+                    case .overdue:
                         again.resumeRound(now: try #require(failed.stoppedAt) + LocalSend.waitLimit)
-                        #expect(!FileManager.default.fileExists(atPath: kept.path))
+                        #expect(!FileManager.default.fileExists(atPath: AppFolders.incoming.appendingPathComponent(keptPath).path))
+                    case .changed: sent[0] &+= 1
                     }
                     let resender = RawSender(port: again.port, as: sender.info)
-                    let answer = try await resender.prepare(data)
+                    let answer = try await resender.prepare(sent)
                     let earlier = again.conversation(peer).first { $0.id == failed.id }
+                    let received = { again.conversation(peer).last }
+                    let held: Int64 = kept == .within ? 100_000 : 0
                     #expect(answer.resume?["f"] == held)
                     #expect(earlier?.status == .receiveFailed(.interrupted))
-                    #expect(earlier?.partialPath == nil)
-                    let rest = try await resender.send(resender.request(answer, "POST", offset: held), data.suffix(from: Int(held)))
+                    #expect(earlier?.partialPath == (kept == .changed ? keptPath : nil))
+                    if kept == .within { #expect(received()?.partialPath == keptPath) }
+                    let rest = try await resender.send(resender.request(answer, "POST", offset: held), sent.suffix(from: Int(held)))
                     #expect(rest.statusCode == 200)
-                    let received = { again.conversation(peer).last }
                     try await until("the file received") { received()?.status == .done }
-                    #expect(try Data(contentsOf: #require(received()?.fileURL)) == data)
+                    #expect(try Data(contentsOf: #require(received()?.fileURL)) == sent)
                 }
             }
         }

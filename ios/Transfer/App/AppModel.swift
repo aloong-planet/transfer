@@ -856,12 +856,11 @@ final class AppModel: PeerServerDelegate {
     }
 
     func claimKept(fingerprint: String, meta: FileMeta) -> URL? {
-        guard meta.resumeKey != nil, meta.sha256 != nil else { return nil }
         dropExpiredPartials(now: Date())
         guard let index = messages.lastIndex(where: { message in
             guard message.direction == .received, message.peer == fingerprint, message.partialPath != nil,
                   case .receiveFailed = message.status, case .file(_, let size, _) = message.content else { return false }
-            return size == meta.size && message.resumeKey == meta.resumeKey && message.sha256 == meta.sha256
+            return meta.resends(resumeKey: message.resumeKey, size: size, sha256: message.sha256)
         }), let path = messages[index].partialPath else { return nil }
         // The failed message stays failed, without its bytes
         messages[index].partialPath = nil

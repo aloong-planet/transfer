@@ -179,13 +179,16 @@ final class PeerServer {
                 held = nil
             }
         } else if let url = delegate.claimKept(fingerprint: fingerprint, meta: meta) {
-            // Read off the main actor: a large file takes a while
-            held = await Task.detached { SessionManager.Held.reading(url, upTo: meta.size) }.value
+            // Read off the main actor. A large file takes a while, which keeps the transfer from going idle as bytes
+            // arriving do (ADR-0020).
+            held = await Task.detached {
+                await SessionManager.Held.reading(url, upTo: meta.size) { [weak self] in await self?.stillReading(id) }
+            }.value
             if held == nil { try? FileManager.default.removeItem(at: url) }
         }
         guard let held else { return 0 }
         sessions.holdPartial(id, fileId: fileId, held)
-        // The transfer ended while the bytes were read
+        // The transfer is no longer under way: it ended, or the app left the network, while the bytes were read
         guard sessions.partial(id, fileId: fileId)?.url == held.url else {
             try? FileManager.default.removeItem(at: held.url)
             return 0
@@ -336,6 +339,10 @@ final class PeerServer {
     /// hours from `stoppedAt` are over (transfer-chat::REQ-012/AC-05, AC-06)
     func rememberCancel(session: String, fileId: String, token: String, stoppedAt: Date) {
         sessions.rememberCancel(sessionId: session, fileId: fileId, token: token, stoppedAt: stoppedAt)
+    }
+
+    private func stillReading(_ session: String) {
+        sessions.touch(session, now: now())
     }
 
     private func bytesArrived(session: String, fileId: String, received: Int64, total: Int64, report: Bool) {
