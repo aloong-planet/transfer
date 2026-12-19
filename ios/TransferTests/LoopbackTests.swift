@@ -8,8 +8,9 @@ import Testing
 /// Not covered: that a file going on from the bytes held does no work in proportion to them before it reads the body,
 /// which for a large file took the session's idle time (ADR-0020). Seen only with a held part of a gigabyte or more and
 /// the clock moved during that work, too heavy to run each time; check it again that way when the upload path changes.
-/// Nor that bytes a failed write left past the ones the checksum covers are cut off when the file goes on: a write to
-/// the app's own data does not fail on demand here.
+/// Nor a write that fails, as on a full disk (transfer-chat section C): the file is to fail alone and its bytes go, but
+/// a write to the app's own data does not fail on demand here. Nor that a large file is written as it arrives, never
+/// gathered in memory (section C): that needs a body of gigabytes and the app's memory measured, checked on a device.
 @MainActor
 @Suite(.serialized)
 final class LoopbackTests: PeerServerDelegate {
@@ -218,6 +219,31 @@ final class LoopbackTests: PeerServerDelegate {
         let second = try await send(uploadRequest(address, answer, "POST"), Data("x".utf8)).statusCode
         await upload.end()
         return (try #require(partials["f"]), second)
+    }
+
+    // ADR-0020: bytes that keep arriving keep a transfer from going idle, however long it takes as a whole
+    @Test func bytesArrivingKeepATransferFromGoingIdle() async throws {
+        try await withServer { address, _ in
+            let data = Data(count: 300_000)
+            let answer = try await prepare(address, data)
+            let start = Date()
+            routes?.now = { start }
+            defer { routes?.now = Date.init }
+            let upload = try sender(address).startCut(answer, data, at: 100_000)
+            try await until("the first bytes") {
+                partials["f"].map { (try? FileManager.default.attributesOfItem(atPath: $0.path)[.size] as? Int) == 100_000 } ?? false
+            }
+            // More bytes 20 s on, past the time between progress reports
+            try await Task.sleep(for: .milliseconds(150))
+            routes?.now = { start + 20 }
+            upload.write(data[100_000..<200_000])
+            try await until("the later bytes") { progress.contains { $0 > 100_000 } }
+            // 40 s after the transfer began, 20 s after bytes last came
+            routes?.now = { start + 40 }
+            routes?.sweepNow()
+            #expect(waiting.isEmpty)
+            await upload.end()
+        }
     }
 
     /// Moves the server's time past its idle timeout

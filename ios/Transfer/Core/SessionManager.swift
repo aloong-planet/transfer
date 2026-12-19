@@ -33,7 +33,7 @@ struct SessionManager {
     struct Held {
         let url: URL
         var digest = SHA256()
-        /// The bytes the digest covers. Bytes past them in the file, from a write that failed, do not count.
+        /// The bytes the digest covers, which are the bytes held
         var count: Int64 = 0
     }
 

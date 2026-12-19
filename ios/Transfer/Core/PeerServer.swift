@@ -326,6 +326,7 @@ final class PeerServer {
                 guard files.createFile(atPath: partial.path, contents: nil) else { throw ReceiveFailure.storage }
             }
             handle = try FileHandle(forWritingTo: partial)
+            // Only the bytes the checksum covers are held
             try handle.truncate(atOffset: UInt64(held.count))
             try handle.seek(toOffset: UInt64(held.count))
         } catch {

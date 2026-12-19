@@ -18,11 +18,6 @@ final class StubReceiver: PeerServerDelegate {
     /// Uploads wait in `heldUploads` until the test lets them go on
     var holdsUploads = false
     private(set) var heldUploads: [CheckedContinuation<Void, Never>] = []
-    /// Answers a sender asking how many bytes are held (HEAD upload) with this status instead, as a desktop receiver
-    /// does that cancelled the file (410) or is busy (409)
-    var answersHead: Int?
-    /// How many times a sender asked how many bytes are held
-    private(set) var heads = 0
     private(set) var received: [URL] = []
     private(set) var asks: [[String]] = []
     private(set) var answers: [CheckedContinuation<Bool, Never>] = []
@@ -44,9 +39,6 @@ final class StubReceiver: PeerServerDelegate {
         let routes = PeerServer(receiveDirectory: folder, partialDirectory: folder.appendingPathComponent("partial"))
         routes.delegate = self
         server = HTTPServer(identity: identity.secIdentity) { [weak self] request in
-            if request.method == "HEAD", request.path == LocalSend.upload, let status = await self?.askedHead() {
-                return HTTPResponse(status: status)
-            }
             if request.path == LocalSend.upload { await self?.beforeUpload() }
             return await routes.handle(request)
         }
@@ -70,11 +62,6 @@ final class StubReceiver: PeerServerDelegate {
                 try await Task.sleep(for: .milliseconds(50))
             }
         }
-    }
-
-    private func askedHead() -> Int? {
-        heads += 1
-        return answersHead
     }
 
     func stop() {
@@ -208,6 +195,11 @@ struct RawSender {
     struct Cut {
         let task: URLSessionDataTask
         let output: OutputStream
+        /// Sends more of the body
+        func write(_ part: Data) {
+            _ = part.withUnsafeBytes { output.write($0.bindMemory(to: UInt8.self).baseAddress!, maxLength: part.count) }
+        }
+
         /// Breaks the connection. The body stream closes only after: closed first, it would end the body as complete.
         func end() async {
             task.cancel()

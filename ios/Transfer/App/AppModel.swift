@@ -564,7 +564,7 @@ final class AppModel: PeerServerDelegate {
     /// One retry round (transfer-chat::REQ-012/AC-02, transfer-chat::REQ-012/AC-05): a file past its 24 hours fails as
     /// interrupted; the waiting files of each device that is online go on in that device's attachment lane.
     func resumeRound(now: Date = Date()) {
-        for (id, waiting) in waitingSends where !flowing.contains(id) && now.timeIntervalSince(waiting.stoppedAt) >= LocalSend.waitLimit {
+        for (id, waiting) in waitingSends where !flowing.contains(id) && waiting.isOver(at: now) {
             waitingSends[id] = nil
             finish(id, .failed(.interrupted))
         }
@@ -596,14 +596,12 @@ final class AppModel: PeerServerDelegate {
         let held = await client.heldBytes(target, fileId: waiting.fileId, token: waiting.token)
         guard waitingSends[id] == waiting else { return }
         let offset: Int64
-        switch held {
-        case .held(let bytes): offset = bytes
-        case .status(410), .status(404):
-            // 410: the receiver cancelled it (transfer-chat::REQ-012/AC-06); 404: it no longer knows it
-            // (transfer-chat::REQ-012/AC-07). Anything else waits for the next round.
+        switch held.step {
+        case .sendRest(let bytes): offset = bytes
+        case .fail(let failure):
             waitingSends[id] = nil
-            return finish(id, .failed(held == .status(410) ? .cancelled : .interrupted))
-        default: return
+            return finish(id, .failed(failure))
+        case .waitForNextRound: return
         }
         flowing.insert(id)
         sendsInProgress += 1
@@ -818,6 +816,9 @@ struct WaitingSend: Equatable {
     let token: String
     let url: URL
     var stoppedAt: Date
+
+    /// Past the 24 hours a waiting file has from when it stopped (transfer-chat::REQ-012/AC-05)
+    func isOver(at now: Date) -> Bool { now.timeIntervalSince(stoppedAt) >= LocalSend.waitLimit }
 }
 
 /// Copies of the files being sent. A picked photo or document is only readable for a moment, and a send can wait its turn.

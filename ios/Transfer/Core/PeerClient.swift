@@ -51,6 +51,25 @@ enum HeldAnswer: Equatable, Sendable {
     case status(Int)
     /// The receiver could not be reached
     case unreachable
+
+    /// What a waiting sent file does next on this answer
+    enum Step: Equatable, Sendable {
+        case sendRest(from: Int64)
+        case fail(SendFailure)
+        case waitForNextRound
+    }
+
+    var step: Step {
+        switch self {
+        case .held(let bytes): .sendRest(from: bytes)
+        // The receiver cancelled it (transfer-chat::REQ-012/AC-06)
+        case .status(410): .fail(.cancelled)
+        // The receiver no longer knows it (transfer-chat::REQ-012/AC-07)
+        case .status(404): .fail(.interrupted)
+        // Busy, refused or out of reach: asked again on the next round
+        default: .waitForNextRound
+        }
+    }
 }
 
 /// Requests to peers. Every request checks the peer's certificate against its fingerprint (ADR-0004); only the first

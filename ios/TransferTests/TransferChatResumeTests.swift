@@ -75,28 +75,6 @@ extension WholeApp {
             }
         }
 
-        // transfer-chat::REQ-012/AC-06, ADR-0028 on the phone as sender: a receiver that cancelled the waiting file (410)
-        // ends it as cancelled; a busy one (409) leaves it waiting, asked again on the next round, and it goes on once
-        // the receiver answers
-        @Test(arguments: [410, 409])
-        func aWaitingSendFollowsTheReceiversAnswer(_ answer: Int) async throws {
-            try await withApp { model, stub, peer in
-                let data = try await sendThatWaits(model, stub, peer)
-                stub.answersHead = answer
-                try await backInFront(model)
-                model.resumeRound()
-                if answer == 410 {
-                    try await until("the file cancelled") { status(model, peer, .sent) == .failed(.cancelled) }
-                } else {
-                    try await until("the next round's question") { stub.heads >= 2 }
-                    #expect(status(model, peer, .sent) == .waiting)
-                    stub.answersHead = nil
-                    try await until("the file sent") { status(model, peer, .sent) == .done }
-                    #expect(try Data(contentsOf: #require(stub.received.last)) == data)
-                }
-            }
-        }
-
         /// The phone, as receiver, takes 300 000 bytes from a sender that resumes; the time in the background ends once
         /// 100 000 of them are kept, and the phone is back in front with the file waiting
         private func withWaitingReceive(
@@ -203,6 +181,30 @@ extension WholeApp {
             #expect(model.conversation(peer).last?.partialPath == nil)
             #expect(!FileManager.default.fileExists(atPath: AppFolders.incoming.appendingPathComponent(names.orphan).path))
         }
+    }
+}
+
+/// What a waiting sent file does on the receiver's answer about the bytes it holds (ADR-0028), and when its 24 hours
+/// are over
+struct WaitingSendTests {
+    @Test(arguments: [
+        (HeldAnswer.held(5), HeldAnswer.Step.sendRest(from: 5)),
+        (.status(410), .fail(.cancelled)), // transfer-chat::REQ-012/AC-06
+        (.status(404), .fail(.interrupted)), // transfer-chat::REQ-012/AC-07
+        (.status(409), .waitForNextRound),
+        (.status(403), .waitForNextRound),
+        (.unreachable, .waitForNextRound)
+    ])
+    func theReceiversAnswerDecidesTheNextStep(_ answer: HeldAnswer, _ step: HeldAnswer.Step) {
+        #expect(answer.step == step)
+    }
+
+    // transfer-chat::REQ-012/AC-05: the 24 hours count from when the file stopped
+    @Test func aWaitingSendIsOverAfterItsTwentyFourHours() {
+        let stopped = Date(timeIntervalSinceReferenceDate: 1000)
+        let waiting = WaitingSend(peer: "p", session: "s", fileId: "f", token: "t", url: URL(fileURLWithPath: "/tmp/f"), stoppedAt: stopped)
+        #expect(!waiting.isOver(at: stopped + 24 * 60 * 60 - 1))
+        #expect(waiting.isOver(at: stopped + 24 * 60 * 60))
     }
 }
 
