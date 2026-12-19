@@ -191,10 +191,10 @@ struct RawSender {
         self.info = info
     }
 
-    /// Asks to send `data` as "f", stating a resume key when `resumes`
-    func prepare(_ data: Data, resumes: Bool = true) async throws -> PrepareUploadResponse {
+    /// Asks to send `data` as "f", stating the resume key `key` when `resumes`
+    func prepare(_ data: Data, resumes: Bool = true, key: String = "k") async throws -> PrepareUploadResponse {
         let sha256 = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
-        let meta = FileMeta(id: "f", fileName: "cut.bin", size: Int64(data.count), fileType: "x", sha256: sha256, resumeKey: resumes ? "k" : nil)
+        let meta = FileMeta(id: "f", fileName: "cut.bin", size: Int64(data.count), fileType: "x", sha256: sha256, resumeKey: resumes ? key : nil)
         var prepare = URLRequest(url: URL(string: "https://127.0.0.1:\(port)\(LocalSend.prepareUpload)")!)
         prepare.httpMethod = "POST"
         let body = try JSONEncoder().encode(PrepareUploadRequest(info: info, files: ["f": meta]))
