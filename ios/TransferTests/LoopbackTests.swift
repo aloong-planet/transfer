@@ -58,6 +58,8 @@ final class LoopbackTests: PeerServerDelegate {
     func partialKept(session: String, fileId: String, at url: URL) { partials[fileId] = url }
     func filesWaiting(session: String, fileIds: [String], since: Date) { waiting += fileIds }
     func filesResumed(session: String, fileIds: [String]) { resumed += fileIds }
+    func fileTakenOver(session: String, fileId: String) {}
+    func claimKept(fingerprint: String, meta: FileMeta) -> URL? { nil }
 
     private func withServer(_ body: (PeerAddress, String) async throws -> Void) async throws {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)

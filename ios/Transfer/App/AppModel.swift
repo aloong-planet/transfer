@@ -153,8 +153,9 @@ final class AppModel: PeerServerDelegate {
         return message
     }
 
-    /// Deletes the kept bytes of received files that stopped more than 24 hours ago (transfer-chat::REQ-013/AC-01).
-    /// Those of a file still waiting go with its transfer, at the server.
+    /// Deletes the kept bytes of failed received files that stopped more than 24 hours ago (transfer-chat::REQ-013/AC-01):
+    /// at the start, on every retry round while the app runs, and before a resend claims them. Those of a file still
+    /// waiting go with its transfer, at the server.
     private func dropExpiredPartials(now: Date) {
         for index in messages.indices {
             guard let path = messages[index].partialPath, case .receiveFailed = messages[index].status else { continue }
@@ -469,14 +470,20 @@ final class AppModel: PeerServerDelegate {
         track([message.id], lanes.text(text, to: peer))
     }
 
-    /// Sends files that are already copies in the outgoing folder.
+    /// Sends files that are already copies in the outgoing folder, each as a new send (transfer-chat::REQ-014/AC-06).
     func sendFiles(_ urls: [URL], to peer: String) {
-        guard !urls.isEmpty else { return }
-        let items = urls.map { url in
+        sendFiles(urls.map { ($0, nil) }, to: peer)
+    }
+
+    /// Sends files, a resent one with the `resumeKey` it was first sent with, so that its receiver continues from the
+    /// bytes it holds (transfer-chat::REQ-014/AC-04); any other with a new one
+    private func sendFiles(_ files: [(url: URL, resumeKey: String?)], to peer: String) {
+        guard !files.isEmpty else { return }
+        let items = files.map { url, resumeKey in
             let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
             let content = Message.Content.file(name: url.lastPathComponent, size: Int64(size), path: OutgoingFiles.path(of: url))
             var message = Message(direction: .sent, peer: peer, content: content, status: .transferring)
-            message.resumeKey = UUID().uuidString.lowercased()
+            message.resumeKey = resumeKey ?? UUID().uuidString.lowercased()
             return (message, url)
         }
         items.forEach { append($0.0) }
@@ -494,7 +501,7 @@ final class AppModel: PeerServerDelegate {
         case .file:
             guard let url = message.fileURL else { return }
             remove(message)
-            sendFiles([url], to: message.peer)
+            sendFiles([(url, message.resumeKey)], to: message.peer)
         }
     }
 
@@ -580,6 +587,7 @@ final class AppModel: PeerServerDelegate {
     /// interrupted; the waiting files of each device that is online go on in that device's attachment lane.
     func resumeRound(now: Date = Date()) {
         tellCancels(now: now)
+        dropExpiredPartials(now: now)
         for (id, waiting) in waitingSends where !flowing.contains(id) && waiting.isOver(at: now) {
             waitingSends[id] = nil
             finish(id, .failed(.interrupted))
@@ -836,6 +844,29 @@ final class AppModel: PeerServerDelegate {
         }
         filesBegan(resumed)
         transfersChanged()
+    }
+
+    func fileTakenOver(session: String, fileId: String) {
+        // Its kept bytes go on with the resend's message, which is the one that remains
+        guard let id = waitingReceives.removeValue(forKey: "\(session)/\(fileId)") else { return }
+        progress[id] = nil
+        messages.removeAll { $0.id == id }
+        scheduleSave()
+        transfersChanged()
+    }
+
+    func claimKept(fingerprint: String, meta: FileMeta) -> URL? {
+        guard meta.resumeKey != nil, meta.sha256 != nil else { return nil }
+        dropExpiredPartials(now: Date())
+        guard let index = messages.lastIndex(where: { message in
+            guard message.direction == .received, message.peer == fingerprint, message.partialPath != nil,
+                  case .receiveFailed = message.status, case .file(_, let size, _) = message.content else { return false }
+            return size == meta.size && message.resumeKey == meta.resumeKey && message.sha256 == meta.sha256
+        }), let path = messages[index].partialPath else { return nil }
+        // The failed message stays failed, without its bytes
+        messages[index].partialPath = nil
+        scheduleSave()
+        return AppFolders.incoming.appendingPathComponent(path)
     }
 
     // MARK: Messages

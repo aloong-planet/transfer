@@ -279,6 +279,145 @@ extension WholeApp {
             }
         }
 
+        enum Resent { case same, changed }
+
+        // transfer-chat::REQ-014/AC-04, AC-05 on the phone as receiver: the sender resends the waiting file; the phone
+        // answers with the bytes it holds, the waiting message goes and only the new one remains, which completes. A
+        // changed file starts from zero and the waiting one stays.
+        @Test(arguments: [Resent.same, .changed])
+        func aResendTakesOverTheWaitingFile(_ resent: Resent) async throws {
+            try await withWaitingReceive { model, sender, _, data, received in
+                let waiting = try #require(received())
+                var sent = data
+                if resent == .changed { sent[0] &+= 1 }
+                let answer = try await sender.prepare(sent)
+                let new = try #require(received())
+                let earlier = model.conversation(sender.info.fingerprint).first { $0.id == waiting.id }
+                switch resent {
+                case .same:
+                    #expect(answer.resume?["f"] == 100_000)
+                    #expect(earlier == nil)
+                    let rest = try await sender.send(sender.request(answer, "POST", offset: 100_000), data.suffix(from: 100_000))
+                    #expect(rest.statusCode == 200)
+                    try await until("the file received") { received()?.status == .done }
+                    #expect(try Data(contentsOf: #require(received()?.fileURL)) == data)
+                case .changed:
+                    defer { removeLast(model, sender.info.fingerprint) }
+                    #expect(answer.resume?["f"] == 0)
+                    #expect(new.id != waiting.id)
+                    #expect(earlier?.status == .waiting)
+                    #expect(earlier?.partialPath != nil)
+                }
+            }
+        }
+
+        // transfer-chat::REQ-014/AC-04, REQ-012/AC-07 and REQ-013/AC-01 on the phone as receiver: the app was closed with
+        // the file waiting, which then shows as failed with its bytes kept. A resend within their 24 hours continues from
+        // them, and the failed message stays failed without them; past their 24 hours they are deleted while the app
+        // runs, and the resend starts from zero.
+        @Test(arguments: [(false, Int64(100_000)), (true, 0)])
+        func aResendAfterARestartContinuesFromTheKeptBytes(overdue: Bool, held: Int64) async throws {
+            try await withStorage { storage in
+                try await withWaitingReceive(storage: storage) { model, sender, _, data, _ in
+                    model.enterBackground()
+                    let again = AppModel(usesMulticast: false, storage: storage)
+                    try await backInFront(again)
+                    defer { again.enterBackground() }
+                    let peer = sender.info.fingerprint
+                    defer { removeLast(again, peer); removeLast(again, peer) }
+                    let failed = try #require(again.conversation(peer).last)
+                    #expect(failed.status == .receiveFailed(.interrupted))
+                    let kept = AppFolders.incoming.appendingPathComponent(try #require(failed.partialPath))
+                    if overdue {
+                        again.resumeRound(now: try #require(failed.stoppedAt) + LocalSend.waitLimit)
+                        #expect(!FileManager.default.fileExists(atPath: kept.path))
+                    }
+                    let resender = RawSender(port: again.port, as: sender.info)
+                    let answer = try await resender.prepare(data)
+                    let earlier = again.conversation(peer).first { $0.id == failed.id }
+                    #expect(answer.resume?["f"] == held)
+                    #expect(earlier?.status == .receiveFailed(.interrupted))
+                    #expect(earlier?.partialPath == nil)
+                    let rest = try await resender.send(resender.request(answer, "POST", offset: held), data.suffix(from: Int(held)))
+                    #expect(rest.statusCode == 200)
+                    let received = { again.conversation(peer).last }
+                    try await until("the file received") { received()?.status == .done }
+                    #expect(try Data(contentsOf: #require(received()?.fileURL)) == data)
+                }
+            }
+        }
+
+        // transfer-chat::REQ-014/AC-04 and ios-client::REQ-002/AC-05 on the phone as sender: the app was closed with the
+        // file waiting, which then shows as failed; Send again continues from the bytes the receiver holds
+        @Test func sendAgainAfterARestartContinuesFromTheBytesTheReceiverHolds() async throws {
+            try await withStorage { storage in
+                try await withApp(storage: storage) { model, stub, peer in
+                    let data = try await sendThatWaits(model, stub, peer)
+                    try await until("the cut upload over at the receiver") { stub.uploadsEnded == 1 }
+                    stub.goIdle()
+                    let held = try #require(stub.keptSizes().first)
+                    model.enterBackground()
+                    let again = AppModel(usesMulticast: false, storage: storage)
+                    try await backInFront(again)
+                    defer { again.enterBackground() }
+                    let failed = try #require(again.conversation(peer).last)
+                    #expect(failed.status == .failed(.interrupted))
+                    again.resend(failed)
+                    try await until("the ask") { stub.answers.count == 2 }
+                    stub.answer(1, true)
+                    try await until("the file sent") { again.conversation(peer).last?.status == .done }
+                    #expect(stub.resumeKeys.last == [failed.resumeKey])
+                    #expect(stub.uploadOffsets.last == String(held))
+                    #expect(held > 0)
+                    #expect(try Data(contentsOf: #require(stub.received.last)) == data)
+                }
+            }
+        }
+
+        // ios-client::REQ-002/AC-05, transfer-chat::REQ-014/AC-02, AC-06 on the phone as sender: Send again on a declined
+        // file asks again with the file's resumeKey; choosing the same file again is a new send with a new one
+        @Test func sendAgainOnADeclinedFileSendsItAgain() async throws {
+            try await withApp { model, stub, peer in
+                let url = try OutgoingFiles.create(named: "again.bin", Data(repeating: 1, count: 1000))
+                // A delivered copy goes, so the file chosen again is copied first
+                let chosenAgain = try OutgoingFiles.copy(of: url)
+                model.sendFiles([url], to: peer)
+                try await until("the ask") { stub.answers.count == 1 }
+                stub.answer(0, false)
+                try await until("the file declined") { status(model, peer, .sent) == .declined }
+                let declined = try #require(model.conversation(peer).last)
+                model.resend(declined)
+                try await until("the ask again") { stub.answers.count == 2 }
+                stub.answer(1, true)
+                try await until("the file sent") { status(model, peer, .sent) == .done }
+                #expect(!model.conversation(peer).contains { $0.id == declined.id })
+                model.sendFiles([chosenAgain], to: peer)
+                try await until("the new send's ask") { stub.answers.count == 3 }
+                stub.answer(2, false)
+                #expect(stub.resumeKeys.count == 3)
+                #expect(stub.resumeKeys[1] == [declined.resumeKey])
+                #expect(stub.resumeKeys[2] != stub.resumeKeys[0])
+            }
+        }
+
+        // ios-client::REQ-002/AC-05 on the phone as sender: Send again on a text that failed sends it again
+        @Test func sendAgainOnAFailedTextSendsItAgain() async throws {
+            try await withApp { model, stub, peer in
+                let port = try #require(stub.selfInfo.port)
+                stub.stop()
+                model.sendText("hello again", to: peer)
+                try await until("the text failed") {
+                    if case .failed = status(model, peer, .sent) { true } else { false }
+                }
+                let back = try StubReceiver(statesMarker: true)
+                try await back.start(exactly: port)
+                defer { back.stop() }
+                model.resend(try #require(model.conversation(peer).last))
+                try await until("the text sent") { status(model, peer, .sent) == .done }
+                #expect(back.texts == ["hello again"])
+            }
+        }
+
         // transfer-chat::REQ-012/AC-07, REQ-013/AC-01, ios-client's failure mode for the app closed during a transfer: at
         // its start the app ends what the previous run left under way or waiting; kept bytes stay for their 24 hours
         // from when the file stopped, and go after them, or when no message names them
