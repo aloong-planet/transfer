@@ -345,7 +345,7 @@ Persisted on the desktop: four nullable columns of the messages table (ADR-0021)
 | `sha256` | TEXT | A received file: the SHA-256 the sender stated, which a resend must match to continue. |
 | `stopped_at` | INTEGER | Milliseconds since the epoch when the file's transfer stopped, from which the 24 hours of transfer-chat::REQ-012/AC-05 and transfer-chat::REQ-013/AC-01 count. Null while the file is being transferred. A received file that has kept bytes and no stop, because the app quit while receiving it, takes the time its kept bytes were last written, at the next start. |
 
-The table `kept_cancels` holds, for each file the user cancelled while it waited (transfer-chat::REQ-012/AC-06), one row per cancelled upload, keyed by `session_id` and `file_id`. Removing or resending the file's message (transfer-chat::REQ-014/AC-01) leaves its row. A row is dropped when a sent file's receiver answers the `DELETE` with 204 or 404, and when the 24 hours from its `stopped_at` are over: at the next start after them, and for a sent file also in the retry round after them. A column added to it later is nullable (ADR-0021).
+The table `kept_cancels` holds, for each file the user cancelled while it waited (transfer-chat::REQ-012/AC-06), one row per cancelled upload, keyed by `session_id` and `file_id`. Removing or resending the file's message (transfer-chat::REQ-014/AC-02) leaves its row. A row is dropped when a sent file's receiver answers the `DELETE` with 204 or 404, and when the 24 hours from its `stopped_at` are over, at the latest at the next start after them. A column added to it later is nullable (ADR-0021).
 
 | Column | Type | Meaning |
 |---|---|---|
