@@ -39,7 +39,7 @@
 ### discovery::REQ-001 The announcement is LocalSend v2's
 
 - discovery::REQ-001/AC-01: An announcement is a JSON datagram sent to the multicast group 224.0.0.167 on UDP port 53317 and, on the same port, to the broadcast address of the subnet of each LAN interface in use, once when the app starts and every 5 seconds after.
-- discovery::REQ-001/AC-02: Its fields are `alias`, `version` ("2.0"), `deviceModel`, `deviceType` ("desktop"), `fingerprint`, `port` (the HTTP port actually in use), `protocol` ("https"), `download` (false) and `announce` (true or false).
+- discovery::REQ-001/AC-02: Its fields are `alias`, `version` ("2.0"), `deviceModel`, `deviceType` ("desktop"), `fingerprint`, `port` (the HTTP port actually in use), `protocol` ("https"), `download` (false), `announce` (true or false) and `textsAlongsideFiles` (true; [transfer-chat::REQ-016/AC-05](transfer-chat.md)).
 - discovery::REQ-001/AC-03: A datagram is read as an announcement when it is JSON with a string `alias` and a `fingerprint` accepted under discovery::REQ-004/AC-01. The other fields are optional; a missing `port` reads as 53317 and a missing `protocol` as `https`. Every device that announces in this form is listed, whatever application it runs: nothing filters on version, device type or application.
 
 ### discovery::REQ-002 The offline-retention setting

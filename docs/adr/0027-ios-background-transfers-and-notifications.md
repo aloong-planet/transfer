@@ -22,8 +22,8 @@ We choose **option 1**. A transfer of files that begins while the app is in fron
 - Positive: a transfer survives switching to another app, and iOS shows its progress and lets the user stop it.
 - Positive: the desktop and the protocol stay as they are for transfers.
 - Negative: the task can begin only in front, so the phone still cannot be reached when the app is in the background with nothing under way.
-- Negative: it needs iOS 26. On earlier versions a transfer has about half a minute in the background, and then fails visibly.
-- Negative: iOS may end the task when the phone is hot or busy; the transfer then fails visibly and can be sent again.
+- Negative: it needs iOS 26. On earlier versions a transfer has about half a minute in the background, and then waits for the app to be in front again (ADR-0028).
+- Negative: iOS may end the task when the phone is hot or busy; the transfer then waits for the app to be in front again.
 - Negative: Apple asks for the task to follow from a user's action, and a file accepted automatically has none on the phone. App Review could object.
 - Negative: notifications while the app is closed depend on an entitlement Apple may refuse.
 - Negative: not yet verified: whether a local push extension may listen for the computers' connections. If not, the extension has to keep a connection open to each computer, which changes the desktop.
