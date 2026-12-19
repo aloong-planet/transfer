@@ -49,6 +49,8 @@ struct DeviceInfo: Codable, Equatable, Sendable {
     var download: Bool?
     /// Only in a UDP announcement: true asks the others to answer
     var announce: Bool?
+    /// The device takes a text while it asks about or receives files (transfer-chat::REQ-016/AC-05). Only true states it.
+    var textsAlongsideFiles: Bool?
 }
 
 struct FileMeta: Codable, Sendable {

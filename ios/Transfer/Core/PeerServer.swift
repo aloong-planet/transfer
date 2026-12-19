@@ -88,14 +88,19 @@ final class PeerServer {
         guard let body: PrepareUploadRequest = await decode(request),
               LocalSend.isPeerFingerprint(body.info.fingerprint) else { return .message(400, "Invalid body") }
 
+        // A text needs no answer from the user and nothing to upload follows it, so it is taken whatever the session
+        // is doing, and a pending request from its own device stays as it was (transfer-chat::REQ-016/AC-03)
+        if body.isTextMessage {
+            if let text = body.textMessage { delegate.textReceived(text, from: body.info) }
+            return HTTPResponse(status: 204)
+        }
+
         guard let id = sessions.open(
             remoteIP: request.remoteIP, fingerprint: body.info.fingerprint, files: body.files, now: Date()
         ) else { return .message(409, "Blocked by another session") }
 
-        // A text needs no answer from the user, and nothing to upload follows it
-        if body.isTextMessage || body.files.isEmpty {
+        if body.files.isEmpty {
             _ = sessions.end(id)
-            if let text = body.textMessage { delegate.textReceived(text, from: body.info) }
             return HTTPResponse(status: 204)
         }
 

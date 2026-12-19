@@ -52,8 +52,23 @@ final class AppModel: PeerServerDelegate {
     @ObservationIgnored private var answer: ((Bool, Message.Status) -> Void)?
     /// "session/file" -> message, for the files being received
     @ObservationIgnored private var receiving: [String: UUID] = [:]
-    /// The last send to each peer: a peer takes one session at a time
-    @ObservationIgnored private var sendQueues: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored private lazy var lanes = SendLanes(
+        resolve: { [weak self] peer in
+            self?.device(peer).map {
+                SendLanes.Peer(address: PeerAddress(host: $0.address, port: $0.port), takesTextsAlongsideFiles: $0.takesTextsAlongsideFiles)
+            }
+        },
+        sendText: { [weak self, client] text, peer, address in
+            guard let own = self?.selfInfo else { throw SendFailure.offline }
+            try await client.sendText(text, to: address, fingerprint: peer, as: own)
+        },
+        sendFiles: { [weak self, client] files, peer, address, answered in
+            guard let own = self?.selfInfo else { throw SendFailure.offline }
+            try await client.sendFiles(files, to: address, fingerprint: peer, as: own, answered: answered) { fileId, fraction in
+                Task { @MainActor in self?.sendProgress(fileId, fraction) }
+            }
+        }
+    )
     @ObservationIgnored private var sendsInProgress = 0
     @ObservationIgnored private var background: UIBackgroundTaskIdentifier = .invalid
     @ObservationIgnored private var inForeground = false
@@ -104,7 +119,8 @@ final class AppModel: PeerServerDelegate {
     var selfInfo: DeviceInfo {
         DeviceInfo(
             alias: deviceName, version: LocalSend.version, deviceModel: UIDevice.current.model, deviceType: "mobile",
-            fingerprint: identity?.fingerprint ?? "", port: port, protocol: "https", download: false
+            fingerprint: identity?.fingerprint ?? "", port: port, protocol: "https", download: false,
+            textsAlongsideFiles: true
         )
     }
 
@@ -312,6 +328,7 @@ final class AppModel: PeerServerDelegate {
         )
         let before = device
         (device.name, device.model, device.type) = (info.alias, info.deviceModel, info.deviceType)
+        device.takesTextsAlongsideFiles = info.textsAlongsideFiles == true
         (device.address, device.port) = (address, port)
         device.typedHost = typedHost ?? device.typedHost
         device.lastSeen = Date()
@@ -380,9 +397,7 @@ final class AppModel: PeerServerDelegate {
         }
         let message = Message(direction: .sent, peer: peer, content: .text(text), status: .transferring)
         append(message)
-        enqueue(peer, [message.id]) { [client, selfInfo] address in
-            try await client.sendText(text, to: address, fingerprint: peer, as: selfInfo)
-        }
+        track([message.id], lanes.text(text, to: peer))
     }
 
     /// Sends files that are already copies in the outgoing folder.
@@ -396,11 +411,7 @@ final class AppModel: PeerServerDelegate {
         items.forEach { append($0.0) }
         filesBegan(items.map(\.0.id))
         let files = items.map { OutgoingFile(id: $0.0.id.uuidString.lowercased(), url: $0.1) }
-        enqueue(peer, items.map(\.0.id)) { [client, selfInfo, weak self] address in
-            try await client.sendFiles(files, to: address, fingerprint: peer, as: selfInfo) { fileId, fraction in
-                Task { @MainActor in self?.sendProgress(fileId, fraction) }
-            }
-        }
+        track(items.map(\.0.id), lanes.files(files, to: peer))
     }
 
     /// Sends what failed once more
@@ -426,16 +437,14 @@ final class AppModel: PeerServerDelegate {
         }
     }
 
-    private func enqueue(_ peer: String, _ ids: [UUID], _ send: @escaping (PeerAddress) async throws -> Void) {
-        let previous = sendQueues[peer]
+    /// Shows how a queued send ends on its messages
+    private func track(_ ids: [UUID], _ send: Task<Void, Error>) {
         sendsInProgress += 1
         transfersChanged()
-        sendQueues[peer] = Task {
-            await previous?.value
+        Task {
             var status = Message.Status.done
             do {
-                guard let device = device(peer) else { throw SendFailure.offline }
-                try await send(PeerAddress(host: device.address, port: device.port))
+                try await send.value
             } catch {
                 let failure = error as? SendFailure ?? .network
                 status = failure == .rejected ? .declined : .failed(failure)

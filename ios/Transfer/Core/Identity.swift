@@ -13,16 +13,21 @@ struct Identity {
     private static let tag = Data("com.aloongplanet.transfer.ios.identity".utf8)
 
     static func loadOrCreate() throws -> Identity {
-        if let existing = try load() { return existing }
+        try loadOrCreate(tag: tag, label: label)
+    }
+
+    /// An identity of its own under another keychain tag and label, such as a test's stand-in for a peer
+    static func loadOrCreate(tag: Data, label: String) throws -> Identity {
+        if let existing = try load(tag) { return existing }
         // A key without its certificate is left over from an interrupted creation
         SecItemDelete([kSecClass: kSecClassKey, kSecAttrApplicationTag: tag] as CFDictionary)
         SecItemDelete([kSecClass: kSecClassCertificate, kSecAttrLabel: label] as CFDictionary)
-        try create()
-        guard let created = try load() else { throw IdentityError.keychain(errSecItemNotFound) }
+        try create(tag, label)
+        guard let created = try load(tag) else { throw IdentityError.keychain(errSecItemNotFound) }
         return created
     }
 
-    private static func load() throws -> Identity? {
+    private static func load(_ tag: Data) throws -> Identity? {
         var result: CFTypeRef?
         let status = SecItemCopyMatching([
             kSecClass: kSecClassIdentity,
@@ -38,7 +43,7 @@ struct Identity {
         return Identity(secIdentity: identity, fingerprint: fingerprint(of: certificate))
     }
 
-    private static func create() throws {
+    private static func create(_ tag: Data, _ label: String) throws {
         var error: Unmanaged<CFError>?
         guard let key = SecKeyCreateRandomKey([
             kSecAttrKeyType: kSecAttrKeyTypeECSECPrimeRandom,
