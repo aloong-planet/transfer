@@ -150,6 +150,8 @@ describe('文件收发(集成)', () => {
   // Which prepare-upload path each request reached, with the sender's fingerprint
   let reached: [string, string][]
   let uploadCount: number
+  // Called when an upload request reaches the receiver
+  let onUpload: () => void
   let autoAcceptImpl: (files: PrepareUploadRequest['files']) => boolean
   // 控制接收方"弹框"决策
   let askImpl: (req: PrepareUploadRequest) => Promise<string[] | false>
@@ -186,8 +188,12 @@ describe('文件收发(集成)', () => {
     })
     // 计数 upload 路由调用(验证文本不产生 upload)
     uploadCount = 0
+    onUpload = () => {}
     server.addHook('onRequest', async (req) => {
-      if (req.url.includes('/upload?')) uploadCount++
+      if (req.url.includes('/upload?')) {
+        uploadCount++
+        onUpload()
+      }
     })
     const address = await server.listen({ host: HOST, port: 0 })
     const port = Number(new URL(address).port)
@@ -292,12 +298,18 @@ describe('文件收发(集成)', () => {
     askImpl = (req) => new Promise((resolve) => (release = () => resolve(Object.keys(req.files))))
     const f = makeFile('answered.bin', 1000)
     let answered = 0
+    let answeredWhenUploadArrived = -1
+    onUpload = () => {
+      if (answeredWhenUploadArrived < 0) answeredWhenUploadArrived = answered
+    }
     const sending = sendFiles(target, selfInfo('S', 'FP'), [{ id: f.id, path: f.path }], undefined, () => answered++)
     await waitUntil(() => sessions.current?.phase === 'pending')
     expect(answered).toBe(0)
 
     release()
     expect((await sending).kind).toBe('done')
+    // Reported before the bytes go out, not once the send is over
+    expect(answeredWhenUploadArrived).toBe(1)
     expect(answered).toBe(1)
   })
 

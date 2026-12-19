@@ -704,19 +704,6 @@ describe('ChatService lanes', () => {
   })
 
   // transfer-chat::REQ-016/AC-01
-  test('a text sent while an attachment is asked about and uploaded reaches the receiver before it', async () => {
-    const file = chat.sendFiles('P', ['/v.mp4'])
-    await tick()
-    held[0].answer()
-    const text = await chat.sendText('P', 'hi')
-
-    expect(text.status).toBe('done')
-    expect(log).toEqual(['files:/v.mp4', 'text:hi'])
-    held[0].finish(ok)
-    expect((await file)[0].status).toBe('done')
-  })
-
-  // transfer-chat::REQ-016/AC-01
   test('attachments to one device go out one after another, in the order they were made', async () => {
     const first = chat.sendFiles('P', ['/a.bin'])
     const second = chat.sendFiles('P', ['/b.bin'])
@@ -748,6 +735,24 @@ describe('ChatService lanes', () => {
     expect(log).toEqual(['files:/v.mp4', 'text:short', 'files-over:/v.mp4', 'files:/data/text_1.txt'])
     held[1].finish(ok)
     expect(await long).toMatchObject({ type: 'file', fileName: 'text_1.txt', status: 'done' })
+  })
+
+  // transfer-chat::REQ-016/AC-01, section E: the long text takes its attachment-lane slot when it is sent,
+  // so an attachment sent right after it goes out after it.
+  test('a text over 32 KiB goes out before an attachment sent after it', async () => {
+    writeText = async () => '/data/text_1.txt'
+    const long = chat.sendText('P', 'a'.repeat(32 * 1024 + 1))
+    const file = chat.sendFiles('P', ['/v.mp4'])
+    await tick()
+    await tick()
+    expect(log).toEqual(['files:/data/text_1.txt'])
+
+    held[0].finish(ok)
+    await long
+    await tick()
+    expect(log).toEqual(['files:/data/text_1.txt', 'files-over:/data/text_1.txt', 'files:/v.mp4'])
+    held[1].finish(ok)
+    await file
   })
 
   // transfer-chat::REQ-016/AC-04: the receiver refused the text as busy while it takes this device's
