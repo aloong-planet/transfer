@@ -4,6 +4,12 @@ import Testing
 @testable import Transfer
 
 /// The server and the client against each other over real TLS on this machine.
+///
+/// Not covered: that a file going on from the bytes held does no work in proportion to them before it reads the body,
+/// which for a large file took the session's idle time (ADR-0020). Seen only with a held part of a gigabyte or more and
+/// the clock moved during that work, too heavy to run each time; check it again that way when the upload path changes.
+/// Nor that bytes a failed write left past the ones the checksum covers are cut off when the file goes on: a write to
+/// the app's own data does not fail on demand here.
 @MainActor
 @Suite(.serialized)
 final class LoopbackTests: PeerServerDelegate {
@@ -21,6 +27,8 @@ final class LoopbackTests: PeerServerDelegate {
     var partials: [String: URL] = [:]
     var waiting: [String] = []
     var resumed: [String] = []
+    /// The bytes held of a file, as the server reports them while it arrives
+    var progress: [Int64] = []
     /// The server under test, to move its time on
     var routes: PeerServer?
     /// Leaves `resume` out of the answer to prepare-upload, as a receiver does that does not resume
@@ -43,7 +51,7 @@ final class LoopbackTests: PeerServerDelegate {
         guard holdsUploads else { return }
         await withCheckedContinuation { uploading.append($0) }
     }
-    func fileProgress(session: String, fileId: String, received: Int64, total: Int64) {}
+    func fileProgress(session: String, fileId: String, received: Int64, total: Int64) { progress.append(received) }
     func fileReceived(session: String, fileId: String, at url: URL) { received[fileId] = url }
     func fileFailed(session: String, fileId: String, _ failure: ReceiveFailure) { failures[fileId] = failure }
     func partialKept(session: String, fileId: String, at url: URL) { partials[fileId] = url }
@@ -200,8 +208,10 @@ final class LoopbackTests: PeerServerDelegate {
 
     /// Sends the first `cut` bytes of the file and breaks the connection once the server holds them; returns where it
     /// keeps them. A second request for the file while the first is in flight is refused.
-    private func cutUpload(_ address: PeerAddress, _ answer: PrepareUploadResponse, _ data: Data, at cut: Int) async throws -> (URL, Int) {
-        let upload = try sender(address).startCut(answer, data, at: cut)
+    private func cutUpload(
+        _ address: PeerAddress, _ answer: PrepareUploadResponse, _ data: Data, from start: Int = 0, at cut: Int
+    ) async throws -> (URL, Int) {
+        let upload = try sender(address).startCut(answer, data, from: start, at: cut)
         try await until("the kept bytes") {
             partials["f"].map { (try? FileManager.default.attributesOfItem(atPath: $0.path)[.size] as? Int) == cut } ?? false
         }
@@ -262,6 +272,47 @@ final class LoopbackTests: PeerServerDelegate {
         }
     }
 
+    // transfer-chat::REQ-012/AC-02: a file cut again after it went on continues from all the bytes held, its checksum
+    // carried over both cuts
+    @Test func aFileCutTwiceContinuesFromAllItsBytes() async throws {
+        try await withServer { address, _ in
+            let data = Data((0..<300_000).map { UInt8(truncatingIfNeeded: $0 &* 11) })
+            let answer = try await prepare(address, data)
+            _ = try await cutUpload(address, answer, data, at: 100_000)
+            idleOut()
+            #expect(try await send(uploadRequest(address, answer, "HEAD")).value(forHTTPHeaderField: "Upload-Offset") == "100000")
+            let (kept, _) = try await cutUpload(address, answer, data, from: 100_000, at: 200_000)
+            idleOut()
+            let held = try await send(uploadRequest(address, answer, "HEAD"))
+            #expect(held.value(forHTTPHeaderField: "Upload-Offset") == "200000")
+            let rest = try await send(uploadRequest(address, answer, "POST", offset: 200_000), data.suffix(from: 200_000))
+            #expect(rest.statusCode == 200)
+            #expect(try Data(contentsOf: #require(received["f"])) == data)
+            #expect(!FileManager.default.fileExists(atPath: kept.path))
+            #expect(failures.isEmpty)
+        }
+    }
+
+    // transfer-chat::REQ-012/AC-05, REQ-013/AC-01: a waiting file past its 24 hours fails as interrupted while the app
+    // runs, and its kept bytes go
+    @Test func aWaitingFilePastItsWaitLimitFailsAndItsBytesGo() async throws {
+        try await withServer { address, _ in
+            let data = Data(count: 200_000)
+            let answer = try await prepare(address, data)
+            let (kept, _) = try await cutUpload(address, answer, data, at: 50_000)
+            idleOut()
+            #expect(failures.isEmpty)
+            let later = Date() + LocalSend.sessionIdle + LocalSend.waitLimit + 2
+            routes?.now = { later }
+            routes?.sweepNow()
+            routes?.now = Date.init
+            let held = try await send(uploadRequest(address, answer, "HEAD"))
+            #expect(failures["f"] == .interrupted)
+            #expect(!FileManager.default.fileExists(atPath: kept.path))
+            #expect(held.statusCode == 404)
+        }
+    }
+
     // transfer-chat::REQ-012/AC-06, REQ-013/AC-02: the sender cancels a waiting file; its kept bytes go at once
     @Test func theSenderCancelsAWaitingFile() async throws {
         try await withServer { address, _ in
@@ -314,18 +365,19 @@ final class LoopbackTests: PeerServerDelegate {
         }
     }
 
-    // transfer-chat::REQ-012/AC-01, AC-02 on the phone as sender: a send cut while the receiver holds its bytes ends with
-    // the file waiting; asking how much is held and sending the rest completes it, its progress going on from there
+    // transfer-chat::REQ-012/AC-01, AC-02 on the phone as sender: a send cut while the receiver holds part of the file
+    // ends with the file waiting; asking how much is held and sending the rest completes it, its progress going on from
+    // there on both sides
     @Test func thePhoneContinuesAWaitingFileFromTheBytesTheReceiverHolds() async throws {
         try await withServer { address, fingerprint in
-            holdsUploads = true
-            let data = Data((0..<2_000_000).map { UInt8(truncatingIfNeeded: $0 &* 13) })
+            // Large enough that the cut comes while the file is still arriving
+            let data = (0..<64).reduce(into: Data()) { data, part in data.append(Data(repeating: UInt8(part), count: 1 << 20)) }
             let outgoing = try file("waits.bin", data)
             let sending = Task { try await client.sendFiles([outgoing], to: address, fingerprint: fingerprint, as: own) { _, _ in } }
-            try await until("the upload") { uploading.count == 1 }
+            try await until("part of the file held") {
+                partials["waits.bin"].map { (try? FileManager.default.attributesOfItem(atPath: $0.path)[.size] as? Int) ?? 0 >= 1 << 20 } ?? false
+            }
             client.reset()
-            holdsUploads = false
-            uploading[0].resume()
             let result = try await sending.value
             guard case .stopped(let session, let files) = result, let stopped = files["waits.bin"] else {
                 Issue.record("not stopped: \(result)")
@@ -339,6 +391,8 @@ final class LoopbackTests: PeerServerDelegate {
                 Issue.record("not held: \(held)")
                 return
             }
+            try #require(offset > 0)
+            progress = []
             let fractions = Fractions()
             let outcome = await client.sendRest(of: outgoing.url, target, fileId: "waits.bin", token: stopped.token, from: offset) {
                 fractions.add($0)
@@ -347,6 +401,9 @@ final class LoopbackTests: PeerServerDelegate {
             #expect(try Data(contentsOf: #require(received["waits.bin"])) == data)
             #expect(fractions.all.allSatisfy { $0 >= Double(offset) / Double(data.count) })
             #expect(fractions.all.last == 1)
+            #expect(!progress.isEmpty)
+            #expect(progress.allSatisfy { $0 > offset })
+            #expect(progress.last == Int64(data.count))
         }
     }
 

@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// The receiving side's session: at most one at a time, pending until the user answers and active until every accepted
@@ -20,11 +21,20 @@ struct SessionManager {
         /// Every requested file carries a resumeKey: the sender resumes (transfer-chat::REQ-015)
         let resumable: Bool
         /// File id -> the bytes held for it so far
-        var partials: [String: URL] = [:]
+        var partials: [String: Held] = [:]
         /// File id -> ends that file's request while it is in flight
         var uploads: [String: () -> Void] = [:]
         /// When the transfer stopped and no byte has flowed since; its wait limit counts from here
         var stoppedAt: Date?
+    }
+
+    /// The bytes held for a file, with the checksum of them so far: a file that goes on is not read again, which would
+    /// take the session's idle time for a large one (ADR-0020)
+    struct Held {
+        let url: URL
+        var digest = SHA256()
+        /// The bytes the digest covers. Bytes past them in the file, from a write that failed, do not count.
+        var count: Int64 = 0
     }
 
     enum UploadDecision {
@@ -124,11 +134,17 @@ struct SessionManager {
 
     /// Keeps the bytes received so far for a file of the current transfer
     mutating func holdPartial(_ id: String, fileId: String, _ url: URL) {
-        if active(id) != nil { session?.partials[fileId] = url }
+        if active(id) != nil { session?.partials[fileId] = Held(url: url) }
     }
 
     /// The bytes held for a file of the current transfer
-    func partial(_ id: String, fileId: String) -> URL? { active(id)?.partials[fileId] }
+    func partial(_ id: String, fileId: String) -> Held? { active(id)?.partials[fileId] }
+
+    /// Records what a request that broke wrote into a file's bytes, also when its transfer went waiting meanwhile
+    mutating func wrote(_ id: String, fileId: String, _ held: Held) {
+        if session?.id == id, session?.partials[fileId]?.url == held.url { session?.partials[fileId] = held }
+        if waiting[id]?.partials[fileId]?.url == held.url { waiting[id]?.partials[fileId] = held }
+    }
 
     /// Forgets the bytes held for a file of the current transfer; the caller deletes them
     mutating func dropPartial(_ id: String, fileId: String) {
@@ -214,7 +230,7 @@ struct SessionManager {
         let isCurrent = active(sessionId) != nil
         guard var found = isCurrent ? session : waiting[sessionId], found.missing.contains(fileId),
               found.tokens[fileId] == token else { return nil }
-        let partial = found.partials[fileId]
+        let partial = found.partials[fileId]?.url
         found.missing.remove(fileId)
         found.tokens[fileId] = nil
         found.partials[fileId] = nil
@@ -272,7 +288,7 @@ struct SessionManager {
     private static func stopped(_ transfer: Session, at date: Date) -> Stopped {
         let files = transfer.phase == .pending ? Set(transfer.requested.keys) : transfer.missing
         let ids = files.sorted()
-        return Stopped(sessionId: transfer.id, fileIds: ids, stoppedAt: date, partials: ids.compactMap { transfer.partials[$0] })
+        return Stopped(sessionId: transfer.id, fileIds: ids, stoppedAt: date, partials: ids.compactMap { transfer.partials[$0]?.url })
     }
 
     private func abortUploads(_ transfer: Session) {

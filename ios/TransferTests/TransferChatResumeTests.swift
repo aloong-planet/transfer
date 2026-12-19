@@ -14,28 +14,36 @@ extension WholeApp {
             model.conversation(peer).last { $0.direction == direction }?.status
         }
 
+        /// Sends a file while the receiver holds its upload up, and ends the time in the background during the upload:
+        /// the file waits, with the app in the background
+        private func sendThatWaits(_ model: AppModel, _ stub: StubReceiver, _ peer: String) async throws -> Data {
+            stub.holdsUploads = true
+            // Larger than the loopback's socket buffers, so the cut leaves part of the file unsent
+            let data = (0..<32).reduce(into: Data()) { data, part in data.append(Data(repeating: UInt8(part), count: 1 << 20)) }
+            model.sendFiles([try OutgoingFiles.create(named: "video.bin", data)], to: peer)
+            try await until("the ask") { stub.answers.count == 1 }
+            stub.answer(0, true)
+            try await until("the upload") { stub.heldUploads.count == 1 }
+            model.enterBackground()
+            model.backgroundTimeEnded()
+            try await until("the file waiting") { status(model, peer, .sent) == .waiting }
+            stub.releaseUploads()
+            return data
+        }
+
+        private func backInFront(_ model: AppModel) async throws {
+            model.enterForeground()
+            try await until("the phone's server") { model.isRunning }
+        }
+
         // ios-client::REQ-011/AC-02, transfer-chat::REQ-012/AC-01, AC-02 on the phone as sender: the time in the
-        // background ends during an upload; the file waits, and once the phone is back in front it goes on from the
-        // bytes the receiver holds
+        // background ends during an upload; the file waits, and once the phone is back in front it goes on by itself
+        // from the bytes the receiver holds
         @Test func aSendCutByTheEndOfTheBackgroundTimeWaitsAndGoesOn() async throws {
             try await withApp { model, stub, peer in
-                stub.holdsUploads = true
-                // Larger than the loopback's socket buffers, so the cut leaves part of the file unsent
-                let data = (0..<32).reduce(into: Data()) { data, part in data.append(Data(repeating: UInt8(part), count: 1 << 20)) }
-                model.sendFiles([try OutgoingFiles.create(named: "video.bin", data)], to: peer)
-                try await until("the ask") { stub.answers.count == 1 }
-                stub.answer(0, true)
-                try await until("the upload") { stub.heldUploads.count == 1 }
-
-                model.enterBackground()
-                model.backgroundTimeEnded()
-                try await until("the file waiting") { status(model, peer, .sent) == .waiting }
+                let data = try await sendThatWaits(model, stub, peer)
                 #expect(model.conversation(peer).last?.stoppedAt != nil)
-                stub.releaseUploads()
-
-                model.enterForeground()
-                try await until("the phone's server") { model.isRunning }
-                model.resumeRound()
+                try await backInFront(model)
                 try await until("the file sent") { status(model, peer, .sent) == .done }
                 #expect(try Data(contentsOf: #require(stub.received.last)) == data)
             }
@@ -48,40 +56,52 @@ extension WholeApp {
         @Test(arguments: [Return.receiverForgot, .waitLimitPassed])
         func aWaitingSendFailsAsInterrupted(when back: Return) async throws {
             try await withApp { model, stub, peer in
-                stub.holdsUploads = true
-                let data = (0..<32).reduce(into: Data()) { data, part in data.append(Data(repeating: UInt8(part), count: 1 << 20)) }
-                model.sendFiles([try OutgoingFiles.create(named: "video.bin", data)], to: peer)
-                try await until("the ask") { stub.answers.count == 1 }
-                stub.answer(0, true)
-                try await until("the upload") { stub.heldUploads.count == 1 }
-                model.enterBackground()
-                model.backgroundTimeEnded()
-                try await until("the file waiting") { status(model, peer, .sent) == .waiting }
-                stub.releaseUploads()
-                model.enterForeground()
-                try await until("the phone's server") { model.isRunning }
-
+                _ = try await sendThatWaits(model, stub, peer)
                 switch back {
                 case .receiverForgot:
                     // The receiver at the same address, started again, knows no transfer
                     let port = try #require(stub.selfInfo.port)
                     stub.stop()
                     let fresh = try StubReceiver(statesMarker: true)
-                    try #require(try await fresh.start() == port)
+                    try await fresh.start(exactly: port)
                     defer { fresh.stop() }
-                    model.resumeRound()
+                    try await backInFront(model)
                     try await until("the file failed") { status(model, peer, .sent) == .failed(.interrupted) }
                 case .waitLimitPassed:
+                    try await backInFront(model)
                     model.resumeRound(now: Date() + LocalSend.waitLimit + 1)
                     #expect(status(model, peer, .sent) == .failed(.interrupted))
                 }
             }
         }
 
-        // ios-client::REQ-011/AC-02, transfer-chat::REQ-012/AC-01, REQ-013/AC-01 on the phone as receiver: the time in
-        // the background ends while a file arrives; the file waits with its bytes kept in the app's own data, and once
-        // the phone is back in front the sender continues from them
-        @Test func aReceiveCutByTheEndOfTheBackgroundTimeWaitsAndGoesOn() async throws {
+        // transfer-chat::REQ-012/AC-06, ADR-0028 on the phone as sender: a receiver that cancelled the waiting file (410)
+        // ends it as cancelled; a busy one (409) leaves it waiting, asked again on the next round, and it goes on once
+        // the receiver answers
+        @Test(arguments: [410, 409])
+        func aWaitingSendFollowsTheReceiversAnswer(_ answer: Int) async throws {
+            try await withApp { model, stub, peer in
+                let data = try await sendThatWaits(model, stub, peer)
+                stub.answersHead = answer
+                try await backInFront(model)
+                model.resumeRound()
+                if answer == 410 {
+                    try await until("the file cancelled") { status(model, peer, .sent) == .failed(.cancelled) }
+                } else {
+                    try await until("the next round's question") { stub.heads >= 2 }
+                    #expect(status(model, peer, .sent) == .waiting)
+                    stub.answersHead = nil
+                    try await until("the file sent") { status(model, peer, .sent) == .done }
+                    #expect(try Data(contentsOf: #require(stub.received.last)) == data)
+                }
+            }
+        }
+
+        /// The phone, as receiver, takes 300 000 bytes from a sender that resumes; the time in the background ends once
+        /// 100 000 of them are kept, and the phone is back in front with the file waiting
+        private func withWaitingReceive(
+            _ body: (_ sender: RawSender, _ answer: PrepareUploadResponse, _ data: Data, _ received: () -> Message?) async throws -> Void
+        ) async throws {
             let model = AppModel(usesMulticast: false)
             let autoAccept = model.autoAccept
             model.autoAccept = true
@@ -111,17 +131,37 @@ extension WholeApp {
             try await until("the file waiting") { received()?.status == .waiting }
             await cut.end()
 
-            model.enterForeground()
-            try await until("the phone's server") { model.isRunning }
-            let sender = RawSender(port: model.port, as: own)
-            let held = try await sender.send(sender.request(answer, "HEAD"))
-            #expect(held.value(forHTTPHeaderField: "Upload-Offset") == "100000")
-            #expect(received()?.status == .transferring)
-            let rest = try await sender.send(sender.request(answer, "POST", offset: 100_000), data.suffix(from: 100_000))
-            #expect(rest.statusCode == 200)
-            try await until("the file received") { received()?.status == .done }
-            #expect(try Data(contentsOf: #require(received()?.fileURL)) == data)
-            #expect(received()?.partialPath == nil)
+            try await backInFront(model)
+            try await body(RawSender(port: model.port, as: own), answer, data, received)
+        }
+
+        // ios-client::REQ-011/AC-02, transfer-chat::REQ-012/AC-01, REQ-013/AC-01 on the phone as receiver: the time in
+        // the background ends while a file arrives; the file waits with its bytes kept in the app's own data, and once
+        // the phone is back in front the sender continues from them
+        @Test func aReceiveCutByTheEndOfTheBackgroundTimeWaitsAndGoesOn() async throws {
+            try await withWaitingReceive { sender, answer, data, received in
+                let held = try await sender.send(sender.request(answer, "HEAD"))
+                #expect(held.value(forHTTPHeaderField: "Upload-Offset") == "100000")
+                #expect(received()?.status == .transferring)
+                let rest = try await sender.send(sender.request(answer, "POST", offset: 100_000), data.suffix(from: 100_000))
+                #expect(rest.statusCode == 200)
+                try await until("the file received") { received()?.status == .done }
+                #expect(try Data(contentsOf: #require(received()?.fileURL)) == data)
+                #expect(received()?.partialPath == nil)
+            }
+        }
+
+        // transfer-chat::REQ-012/AC-06, REQ-013/AC-02 on the phone as receiver: the sender cancels the waiting file; it
+        // shows as cancelled and its kept bytes go
+        @Test func aWaitingReceiveTheSenderCancelsEnds() async throws {
+            try await withWaitingReceive { sender, answer, _, received in
+                let kept = AppFolders.incoming.appendingPathComponent(try #require(received()?.partialPath))
+                let cancelled = try await sender.send(sender.request(answer, "DELETE"))
+                #expect(cancelled.statusCode == 204)
+                #expect(received()?.status == .receiveFailed(.cancelled))
+                #expect(received()?.partialPath == nil)
+                #expect(!FileManager.default.fileExists(atPath: kept.path))
+            }
         }
 
         // transfer-chat::REQ-012/AC-07, REQ-013/AC-01, section D: at its start the app ends what the previous run left

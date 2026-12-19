@@ -192,7 +192,7 @@ final class PeerServer {
         defer { sessions.endUpload(id, fileId: fileId) }
 
         var partial = sessions.partial(id, fileId: fileId)
-        let held = partial.map(Self.size(of:)) ?? 0
+        let held = partial?.count ?? 0
         if let wanted, wanted != held {
             return HTTPResponse(
                 status: 409, body: Self.message("Upload-Offset differs from the bytes held"),
@@ -201,21 +201,22 @@ final class PeerServer {
         }
         if wanted == nil, let old = partial {
             // Without the header the file starts from zero, and what was held goes
-            try? FileManager.default.removeItem(at: old)
+            try? FileManager.default.removeItem(at: old.url)
             sessions.dropPartial(id, fileId: fileId)
             partial = nil
         }
-        let target: URL
+        var bytes: SessionManager.Held
         if let partial {
-            target = partial
+            bytes = partial
         } else {
-            target = partialDirectory.appendingPathComponent(UUID().uuidString)
-            sessions.holdPartial(id, fileId: fileId, target)
-            if sessions.keeps(id, fileId: fileId) { delegate.partialKept(session: id, fileId: fileId, at: target) }
+            bytes = SessionManager.Held(url: partialDirectory.appendingPathComponent(UUID().uuidString))
+            sessions.holdPartial(id, fileId: fileId, bytes.url)
+            if sessions.keeps(id, fileId: fileId) { delegate.partialKept(session: id, fileId: fileId, at: bytes.url) }
         }
+        let target = bytes.url
 
         do {
-            let url = try await Self.store(request.body, as: meta, partial: target, from: wanted ?? 0, in: receiveDirectory, progress: progress)
+            let url = try await Self.store(request.body, as: meta, into: &bytes, in: receiveDirectory, progress: progress)
             if sessions.markReceived(id, fileId: fileId, now: now()) {
                 delegate.fileReceived(session: id, fileId: fileId, at: url)
             } else {
@@ -227,7 +228,10 @@ final class PeerServer {
             let failure = error as? ReceiveFailure ?? .interrupted
             // A broken connection of a transfer that resumes keeps the bytes: the file waits (transfer-chat::REQ-012/AC-01,
             // transfer-chat::REQ-013/AC-01), also when the transfer went waiting meanwhile
-            if failure == .interrupted, sessions.keeps(id, fileId: fileId) { return .message(500, "Failed to receive file") }
+            if failure == .interrupted, sessions.keeps(id, fileId: fileId) {
+                sessions.wrote(id, fileId: fileId, bytes)
+                return .message(500, "Failed to receive file")
+            }
             try? FileManager.default.removeItem(at: target)
             sessions.dropPartial(id, fileId: fileId)
             // This request answers for itself: ending the transfer must not close its connection before the answer
@@ -259,7 +263,7 @@ final class PeerServer {
             held = size
         case .held(let resumed):
             if let resumed { delegate.filesResumed(session: query.session, fileIds: resumed) }
-            held = sessions.partial(query.session, fileId: query.file).map(Self.size(of:)) ?? 0
+            held = sessions.partial(query.session, fileId: query.file)?.count ?? 0
         }
         return HTTPResponse(status: 204, headers: ["Upload-Offset": String(held)])
     }
@@ -285,10 +289,6 @@ final class PeerServer {
         (try? JSONEncoder().encode(["message": text])) ?? Data()
     }
 
-    private nonisolated static func size(of url: URL) -> Int64 {
-        ((try? FileManager.default.attributesOfItem(atPath: url.path)[.size]) as? NSNumber)?.int64Value ?? 0
-    }
-
     /// Reads the body to its end and returns the bytes of the file it reaches, counting from `start`. Progress is
     /// reported at most ten times a second.
     private nonisolated static func consume(
@@ -308,46 +308,40 @@ final class PeerServer {
         return received
     }
 
-    /// Writes the body into the partial file in the app's own data, after its first `start` bytes, and moves it to the
-    /// receive folder once complete and verified, so a file never shows its content half written. The partial file
-    /// stays where it is when this throws: the caller decides whether it is kept.
+    /// Writes the body into the held bytes in the app's own data, after the ones `held` covers, and moves the file to
+    /// the receive folder once complete and verified, so a file never shows its content half written. The checksum
+    /// covers the whole file: it goes on from `held`'s, and `held` ends up covering every byte written. The held bytes
+    /// stay where they are when this throws: the caller decides whether they are kept.
     private nonisolated static func store(
-        _ body: HTTPBody, as meta: FileMeta, partial: URL, from start: Int64, in directory: URL,
+        _ body: HTTPBody, as meta: FileMeta, into held: inout SessionManager.Held, in directory: URL,
         progress: @Sendable (Int64) async -> Void
     ) async throws -> URL {
         let files = FileManager.default
+        let partial = held.url
         let target: URL
         do { target = try reserveFile(named: sanitizeFileName(meta.fileName), in: directory) } catch { throw ReceiveFailure.storage }
         let handle: FileHandle
-        var hash = SHA256()
         do {
             if !files.fileExists(atPath: partial.path) {
                 guard files.createFile(atPath: partial.path, contents: nil) else { throw ReceiveFailure.storage }
             }
-            // The checksum covers the whole file, the bytes held included
-            let reader = try FileHandle(forReadingFrom: partial)
-            var left = start
-            while left > 0, let data = try reader.read(upToCount: Int(min(left, 1024 * 1024))), !data.isEmpty {
-                hash.update(data: data)
-                left -= Int64(data.count)
-            }
-            try? reader.close()
             handle = try FileHandle(forWritingTo: partial)
-            try handle.truncate(atOffset: UInt64(start))
-            try handle.seek(toOffset: UInt64(start))
+            try handle.truncate(atOffset: UInt64(held.count))
+            try handle.seek(toOffset: UInt64(held.count))
         } catch {
             try? files.removeItem(at: target)
             throw ReceiveFailure.storage
         }
 
         do {
-            _ = try await consume(body, from: start, progress: progress) { data in
-                hash.update(data: data)
+            _ = try await consume(body, from: held.count, progress: progress) { data in
                 do { try handle.write(contentsOf: data) } catch { throw ReceiveFailure.storage }
+                held.digest.update(data: data)
+                held.count += Int64(data.count)
             }
             try? handle.close()
             if let expected = meta.sha256, !expected.isEmpty {
-                let actual = hash.finalize().map { String(format: "%02x", $0) }.joined()
+                let actual = held.digest.finalize().map { String(format: "%02x", $0) }.joined()
                 guard actual == expected.lowercased() else { throw ReceiveFailure.checksum }
             }
             guard rename(partial.path, target.path) == 0 else { throw ReceiveFailure.storage }

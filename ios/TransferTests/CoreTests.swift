@@ -243,6 +243,30 @@ struct SessionTests {
         #expect(again == nil)
         #expect(resumed == .held(resumed: ["b"]))
     }
+
+    enum Meanwhile { case nothing, wentWaiting, startedOver }
+
+    /// What a request that broke wrote is what the file holds, also when its transfer went waiting meanwhile; a file
+    /// that started over from zero meanwhile keeps its new bytes (ADR-0028)
+    @Test(arguments: [Meanwhile.nothing, .wentWaiting, .startedOver])
+    func whatABrokenRequestWroteIsHeld(_ meanwhile: Meanwhile) {
+        var manager = SessionManager()
+        let id = manager.open(remoteIP: "1", fingerprint: "f", files: resumable, now: start) ?? ""
+        let tokens = manager.accept(id, now: start) ?? [:]
+        manager.holdPartial(id, fileId: "a", URL(fileURLWithPath: "/tmp/kept"))
+        var written = manager.partial(id, fileId: "a")
+        written?.count = 7
+        switch meanwhile {
+        case .nothing: break
+        case .wentWaiting: _ = manager.sweep(now: start + 30)
+        case .startedOver:
+            manager.dropPartial(id, fileId: "a")
+            manager.holdPartial(id, fileId: "a", URL(fileURLWithPath: "/tmp/again"))
+        }
+        if let written { manager.wrote(id, fileId: "a", written) }
+        _ = manager.resumeQuery(sessionId: id, fileId: "a", token: tokens["a"]!, remoteIP: "1", now: start + 31)
+        #expect(manager.partial(id, fileId: "a")?.count == (meanwhile == .startedOver ? 0 : 7))
+    }
 }
 
 struct ProtocolTests {

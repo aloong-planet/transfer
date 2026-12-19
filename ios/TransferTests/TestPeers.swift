@@ -18,6 +18,11 @@ final class StubReceiver: PeerServerDelegate {
     /// Uploads wait in `heldUploads` until the test lets them go on
     var holdsUploads = false
     private(set) var heldUploads: [CheckedContinuation<Void, Never>] = []
+    /// Answers a sender asking how many bytes are held (HEAD upload) with this status instead, as a desktop receiver
+    /// does that cancelled the file (410) or is busy (409)
+    var answersHead: Int?
+    /// How many times a sender asked how many bytes are held
+    private(set) var heads = 0
     private(set) var received: [URL] = []
     private(set) var asks: [[String]] = []
     private(set) var answers: [CheckedContinuation<Bool, Never>] = []
@@ -39,6 +44,9 @@ final class StubReceiver: PeerServerDelegate {
         let routes = PeerServer(receiveDirectory: folder, partialDirectory: folder.appendingPathComponent("partial"))
         routes.delegate = self
         server = HTTPServer(identity: identity.secIdentity) { [weak self] request in
+            if request.method == "HEAD", request.path == LocalSend.upload, let status = await self?.askedHead() {
+                return HTTPResponse(status: status)
+            }
             if request.path == LocalSend.upload { await self?.beforeUpload() }
             return await routes.handle(request)
         }
@@ -48,6 +56,25 @@ final class StubReceiver: PeerServerDelegate {
         let port = try await server!.start(port: 54_517)
         selfInfo.port = port
         return port
+    }
+
+    /// Starts on exactly `port`, as a receiver started again at the same address, waiting while a listener that is
+    /// closing still has it
+    func start(exactly port: Int) async throws {
+        let deadline = ContinuousClock.now + .seconds(5)
+        while true {
+            do {
+                selfInfo.port = try await server!.start(port: port, attempts: 1)
+                return
+            } catch where ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(50))
+            }
+        }
+    }
+
+    private func askedHead() -> Int? {
+        heads += 1
+        return answersHead
     }
 
     func stop() {
@@ -162,17 +189,19 @@ struct RawSender {
         return try #require(response as? HTTPURLResponse)
     }
 
-    /// Starts the upload and writes only the first `cut` bytes; the request stays open until `Cut.end()`
-    func startCut(_ answer: PrepareUploadResponse, _ data: Data, at cut: Int) throws -> Cut {
+    /// Starts the upload, from byte `start` on, and writes only the bytes before `cut`; the request stays open until
+    /// `Cut.end()`
+    func startCut(_ answer: PrepareUploadResponse, _ data: Data, from start: Int = 0, at cut: Int) throws -> Cut {
         var streams: (InputStream?, OutputStream?) = (nil, nil)
         Stream.getBoundStreams(withBufferSize: 1 << 20, inputStream: &streams.0, outputStream: &streams.1)
         let output = try #require(streams.1)
-        var request = request(answer, "POST")
+        var request = request(answer, "POST", offset: start == 0 ? nil : Int64(start))
         request.httpBodyStream = streams.0
         let task = session.dataTask(with: request)
         task.resume()
         output.open()
-        _ = data.prefix(cut).withUnsafeBytes { output.write($0.bindMemory(to: UInt8.self).baseAddress!, maxLength: cut) }
+        let part = data[start..<cut]
+        _ = part.withUnsafeBytes { output.write($0.bindMemory(to: UInt8.self).baseAddress!, maxLength: part.count) }
         return Cut(task: task, output: output)
     }
 
