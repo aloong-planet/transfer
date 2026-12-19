@@ -115,10 +115,11 @@ Conversations are kept in `messages.json` in the app's Application Support folde
 | `status` | `{"waiting":{}}` | A file waiting for its connection | An earlier version leaves out a message whose status it does not know |
 | `status` | `{"receiveFailed":{"_0":"cancelled"}}` | A received file cancelled while it waited, by either side | As above |
 | `status` | `{"failed":{"_0":"cancelled"}}` | A sent file cancelled while it waited, by either side | As above |
+| `status` | `{"failed":{"_0":"interrupted"}}` | A sent file that could not go on (transfer-chat::REQ-012/AC-05, transfer-chat::REQ-012/AC-07) | As above |
 
 At the start, files in the `Incoming` folder that no message names are deleted.
 
-The cancels of waiting files (transfer-chat::REQ-012/AC-06) are kept in `cancels.json` in the same folder. It is a JSON array with one object per cancelled file. Entries are kept and dropped as the desktop's table `kept_cancels` says ([transfer-chat](transfer-chat.md), Implementation Decisions). An entry this version cannot read, such as one with another `direction` or a missing field, is left out, and the others are read.
+The cancels of waiting files (transfer-chat::REQ-012/AC-06) are kept in `cancels.json` in the app's Application Support folder, beside `messages.json`. It is a JSON array with one object per cancelled file. Entries are kept and dropped as the desktop's table `kept_cancels` says ([transfer-chat](transfer-chat.md), Implementation Decisions). An entry this version cannot read, such as one with another `direction` or a missing field, is left out, and the others are read.
 
 | Field | Type | Meaning |
 |---|---|---|
