@@ -110,7 +110,7 @@ Conversations are kept in `messages.json` in the app's Application Support folde
 |---|---|---|---|
 | `resumeKey` | string, optional | A file's resume key ([ADR-0028](../adr/0028-resume-transfers-by-receiver-offset.md)): a sent file's own, or the one a received file came with | Absent: read as none |
 | `sha256` | string, optional | A received file: the SHA-256 its sender stated | Absent: read as none |
-| `partialPath` | string, optional | A received file that stopped: the name of the file holding its kept bytes, in the `Incoming` folder of Application Support | Absent: read as none |
+| `partialPath` | string, optional | A received file: the name of the file holding its bytes so far, in the `Incoming` folder of Application Support; set and cleared as the desktop's column `partial_path` says ([transfer-chat](transfer-chat.md), Implementation Decisions) | Absent: read as none |
 | `stoppedAt` | number, optional | When the file's transfer stopped, in seconds since 2001-01-01 00:00 UTC | Absent: read as none; at the start a received file with kept bytes and no time takes the time they were last written |
 | `status` | `{"waiting":{}}` | A file waiting for its connection | An earlier version leaves out a message whose status it does not know |
 | `status` | `{"receiveFailed":{"_0":"cancelled"}}` | A received file cancelled while it waited, by either side | As above |
