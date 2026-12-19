@@ -941,8 +941,12 @@ enum OutgoingFiles {
     }
 
     static func create(named name: String, _ data: Data) throws -> URL {
+        try create(named: name) { try data.write(to: $0) }
+    }
+
+    static func create(named name: String, write: (URL) throws -> Void) throws -> URL {
         let target = try newFolder().appendingPathComponent(name)
-        try data.write(to: target)
+        try write(target)
         return target
     }
 

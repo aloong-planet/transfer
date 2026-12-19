@@ -73,8 +73,7 @@ struct ChatView: View {
         }
         .photosPicker(
             isPresented: $picking, selection: $photos, matching: .any(of: [.images, .videos]),
-            // JPEG and H.264 instead of HEIC and HEVC, which a computer may not be able to open
-            preferredItemEncoding: .compatible
+            preferredItemEncoding: .current
         )
         .onChange(of: photos) {
             guard !photos.isEmpty else { return }
@@ -137,7 +136,7 @@ struct ChatView: View {
         VStack(spacing: 12) {
             PhotosPicker(
                 selection: $picked, selectionBehavior: .continuousAndOrdered, matching: .any(of: [.images, .videos]),
-                preferredItemEncoding: .compatible
+                preferredItemEncoding: .current
             ) { EmptyView() }
                 .photosPickerStyle(.compact)
                 .photosPickerDisabledCapabilities(.selectionActions)
@@ -221,7 +220,7 @@ private struct PickedMedia: Transferable {
 
     static var transferRepresentation: some TransferRepresentation {
         FileRepresentation(importedContentType: .movie) { PickedMedia(url: try OutgoingFiles.copy(of: $0.file)) }
-        FileRepresentation(importedContentType: .image) { PickedMedia(url: try OutgoingFiles.copy(of: $0.file)) }
+        FileRepresentation(importedContentType: .image) { PickedMedia(url: try LibraryMedia.copyPhoto($0.file)) }
     }
 }
 

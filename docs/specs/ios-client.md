@@ -28,7 +28,7 @@ A Transfer app for the iPhone that talks to Transfer on Windows and macOS over t
 - ios-client::REQ-002/AC-01: A conversation sends texts, photos and videos from the photo library, and files from the Files app, several at a time. "+" opens a panel in the keyboard's place with the latest photos and videos, 全部照片 / All Photos, and 文件 / Files.
 - ios-client::REQ-002/AC-06: Photos picked in the panel are numbered in the order picked and go out in that order with the send button, after the text in the message field when there is one. What is chosen in 全部照片 / All Photos or 文件 / Files goes out at once. Closing the panel, or going back to the message field, drops what was picked.
 - ios-client::REQ-002/AC-07: Send is available when there is a text or a picked photo.
-- ios-client::REQ-002/AC-02: Photos and videos go out in the compatible formats iOS converts to (JPEG, H.264), not HEIC or HEVC.
+- ios-client::REQ-002/AC-02: A video from the photo library goes in the format the library stores it, HEVC included. A photo goes as JPEG, keeping its EXIF orientation, unless it is a JPEG, PNG or GIF, which goes as it is.
 - ios-client::REQ-002/AC-03: A text longer than 32 KiB in UTF-8 is sent as a `.txt` file.
 - ios-client::REQ-002/AC-04: Sends to one device go in a text lane and an attachment lane, as [transfer-chat::REQ-016/AC-01](transfer-chat.md), [transfer-chat::REQ-016/AC-02](transfer-chat.md), [transfer-chat::REQ-016/AC-04](transfer-chat.md) and [transfer-chat::REQ-016/AC-05](transfer-chat.md) say.
 - ios-client::REQ-002/AC-05: A file shows its progress. 已送达 / Delivered stands under the last message that arrived and under no other; a message that failed or was declined has the reason under it, and offers 重新发送 / Send again.
