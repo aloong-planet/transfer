@@ -336,7 +336,7 @@ While a request to upload a file is still in flight, the receiver answers 409 to
 
 Two lanes (transfer-chat::REQ-016). Every device info Transfer sends, the announcement and the body and answer of `POST /api/localsend/v2/register`, carries `textsAlongsideFiles: true` ([discovery::REQ-001/AC-02](discovery.md)). A device info without that field, or with any other value, does not state it.
 
-Persisted on the desktop: five nullable columns of the messages table (ADR-0021). A version that does not know `waiting`, `interrupted` or `cancelled` reads them as values outside the union, which section H covers.
+Persisted on the desktop: four nullable columns of the messages table (ADR-0021), and the table of kept cancels. A version that does not know `waiting`, `interrupted` or `cancelled` reads them as values outside the union, which section H covers.
 
 | Column | Type | Meaning |
 |---|---|---|
@@ -344,7 +344,15 @@ Persisted on the desktop: five nullable columns of the messages table (ADR-0021)
 | `partial_path` | TEXT | A received file that stopped before it was complete: where its kept bytes are, while they are kept. Also set from when a file of a transfer that resumes starts to be received, so that bytes a crash leaves behind are found at the next start; cleared when the file is complete, or its bytes are deleted or taken up by a resend. |
 | `sha256` | TEXT | A received file: the SHA-256 the sender stated, which a resend must match to continue. |
 | `stopped_at` | INTEGER | Milliseconds since the epoch when the file's transfer stopped, from which the 24 hours of transfer-chat::REQ-012/AC-05 and transfer-chat::REQ-013/AC-01 count. Null while the file is being transferred. A received file that has kept bytes and no stop, because the app quit while receiving it, takes the time its kept bytes were last written, at the next start. |
-| `cancel_upload` | TEXT | A file the user cancelled while it waited (transfer-chat::REQ-012/AC-06): its upload as JSON, `{"sessionId":…,"fileId":…,"token":…}`. A sent file keeps it until its receiver answers the `DELETE` with 204 or 404, or the 24 hours from its `stopped_at` are over; a resend of the file (transfer-chat::REQ-014/AC-01) moves it, with that `stopped_at`, to the new message. A received file keeps it until the first start after the 24 hours from its `stopped_at`. A value that is not such an object is read as none. |
+
+The table `kept_cancels` holds, for each file the user cancelled while it waited (transfer-chat::REQ-012/AC-06), one row per cancelled upload, keyed by `session_id` and `file_id`. Removing or resending the file's message (transfer-chat::REQ-014/AC-01) leaves its row. A row is dropped when a sent file's receiver answers the `DELETE` with 204 or 404, and when the 24 hours from its `stopped_at` are over: at the next start after them, and for a sent file also in the retry round after them. A column added to it later is nullable (ADR-0021).
+
+| Column | Type | Meaning |
+|---|---|---|
+| `session_id`, `file_id`, `token` | TEXT | The cancelled upload: what the sender's `DELETE` and the receiver's 410 refer to. |
+| `direction` | TEXT | `sent`: this device sent the file and tells its receiver. `recv`: this device answers the file's sender 410. A row with any other value is ignored. |
+| `peer_fp` | TEXT | The other device's fingerprint. |
+| `stopped_at` | INTEGER | Milliseconds since the epoch when the file stopped, from which its 24 hours (transfer-chat::REQ-012/AC-05) count. |
 
 `status` gains `waiting`, and `error_reason` gains `interrupted` (传输中断 / Transfer interrupted) and `cancelled` (已取消 / Cancelled). At start a `waiting` message turns `failed` with `interrupted`. A sent file is stored as `accepted` from the receiver's acceptance while it is transferred, and as `waiting` while it waits; at start a file message stored as `accepted` also turns `failed` with `interrupted`.
 

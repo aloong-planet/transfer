@@ -189,8 +189,8 @@ describe('MessageStore', () => {
   })
 })
 
-// A kept cancel is read as it was stored; a value that is not such an object, as another version may
-// have written it, is read as none (transfer-chat data table, cancel_upload)
+// A kept cancel is read as it was stored until it is dropped; a direction this version does not know,
+// as another version may have written it, counts as none (transfer-chat data table, kept_cancels)
 describe('kept cancels', () => {
   const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite') as typeof import('node:sqlite')
   let dir: string
@@ -199,22 +199,31 @@ describe('kept cancels', () => {
     return () => rmSync(dir, { recursive: true, force: true })
   })
 
+  test('a cancel is kept per upload until it is dropped, apart from the messages', () => {
+    const store = new MessageStore(':memory:', () => 1000)
+    const a = { direction: 'sent' as const, peerFp: 'FP', stoppedAt: 5, upload: { sessionId: 'S', fileId: 'F1', token: 'T' } }
+    const b = { direction: 'recv' as const, peerFp: 'FQ', stoppedAt: 6, upload: { sessionId: 'S', fileId: 'F2', token: 'U' } }
+    store.keepCancel(a)
+    store.keepCancel(b)
+    store.dropCancel(a.upload)
+    expect(store.listCancels()).toEqual([b])
+    store.close()
+  })
+
   test.each([
-    ['{"sessionId":"S","fileId":"F","token":"T"}', [{ id: 'm1', upload: { sessionId: 'S', fileId: 'F', token: 'T' } }]],
-    ['not json', []],
-    ['null', []],
-    ['{"sessionId":"S","fileId":"F"}', []],
-    ['{"sessionId":1,"fileId":"F","token":"T"}', []]
-  ])('a stored %s is read as %j', (stored, expected) => {
+    ['sent', 1],
+    ['recv', 1],
+    ['other', 0]
+  ])('a kept cancel stored with direction %s is read %i time(s)', (direction, n) => {
     const path = join(dir, 'messages.db')
-    const first = new MessageStore(path, () => 1000)
-    first.insert(baseMsg({ id: 'm1', type: 'file', direction: 'sent', content: null, status: 'failed' }))
-    first.close()
+    new MessageStore(path, () => 1000).close()
     const raw = new DatabaseSync(path)
-    raw.prepare('UPDATE messages SET cancel_upload=? WHERE id=?').run(stored, 'm1')
+    raw
+      .prepare('INSERT INTO kept_cancels (session_id, file_id, token, direction, peer_fp, stopped_at) VALUES (?,?,?,?,?,?)')
+      .run('S', 'F', 'T', direction, 'FP', 5)
     raw.close()
     const store = new MessageStore(path, () => 1000)
-    expect(store.listCancels().map(({ id, upload }) => ({ id, upload }))).toEqual(expected)
+    expect(store.listCancels()).toHaveLength(n)
     store.close()
   })
 })

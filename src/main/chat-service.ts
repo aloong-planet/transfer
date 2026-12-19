@@ -203,6 +203,11 @@ export function classifyError(message: string): ErrorReason {
 /** The answers to a DELETE upload after which the receiver no longer holds the file */
 const TOLD: Partial<Record<number, true>> = { 204: true, 404: true }
 
+/** One cancelled upload: a session's file */
+function cancelKey(u: { sessionId: string; fileId: string }): string {
+  return `${u.sessionId}\n${u.fileId}`
+}
+
 /** A file's resume fields as the sender stated them, when they are strings (ADR-0028) */
 function resumeOf(meta: FileMeta): { resumeKey?: string; sha256?: string } {
   return {
@@ -240,9 +245,9 @@ export class ChatService {
   private readonly resuming = new Set<string>()
   /** Waiting files whose receiver holds their transfer again: their 24 hours stop counting meanwhile */
   private readonly flowing = new Set<string>()
-  /** msgId → a sent file the user cancelled while it waited, whose receiver is yet to be told (transfer-chat::REQ-012/AC-06) */
+  /** Upload key (cancelKey) → a sent file the user cancelled while it waited, whose receiver is yet to be told (transfer-chat::REQ-012/AC-06) */
   private readonly untold = new Map<string, WaitingFile>()
-  /** Cancels being told now */
+  /** Upload keys of the cancels being told now */
   private readonly telling = new Set<string>()
   private resumeTimer: { clear: () => void } | null = null
   /** Set by shutdown: no retry round starts, and a resume that ends later writes nothing */
@@ -285,12 +290,12 @@ export class ChatService {
   private restoreCancels(): void {
     const now = this.nowMs()
     for (const c of this.d.store.listCancels()) {
-      if (c.stoppedAt === null || now - c.stoppedAt >= this.waitMaxMs) {
-        this.d.store.setCancel(c.id, null)
+      if (now - c.stoppedAt >= this.waitMaxMs) {
+        this.d.store.dropCancel(c.upload)
         continue
       }
       if (c.direction === 'sent') {
-        this.untold.set(c.id, { msgId: c.id, peerFp: c.peerFp, ...c.upload, path: '', stoppedAt: c.stoppedAt })
+        this.untold.set(cancelKey(c.upload), { msgId: '', peerFp: c.peerFp, ...c.upload, path: '', stoppedAt: c.stoppedAt })
       } else {
         this.d.rememberCancel(c.upload, c.stoppedAt)
       }
@@ -642,27 +647,16 @@ export class ChatService {
     if (m.type !== 'file' || m.filePath === null) return null
     const path = m.filePath
     const resumeKey = this.d.store.resumeKeyOf(msgId) ?? randomUUID()
-    // a cancel its receiver is yet to be told goes with the file to its new message, and is kept there (AC-06)
-    const untold = this.untold.get(msgId)
     this.remove(msgId)
-    const [sent] = await this.enqueue(this.attachmentLanes, m.peerFp, () => this.sendFilesNow(m.peerFp, [path], [resumeKey], untold))
+    const [sent] = await this.enqueue(this.attachmentLanes, m.peerFp, () => this.sendFilesNow(m.peerFp, [path], [resumeKey]))
     return sent
-  }
-
-  /** Moves a cancel yet to be told to the message that now carries its file, with the stop its 24 hours count from */
-  private carryCancel(w: WaitingFile, msgId: string): void {
-    this.untold.delete(w.msgId)
-    this.untold.set(msgId, { ...w, msgId })
-    this.d.store.setCancel(msgId, { sessionId: w.sessionId, fileId: w.fileId, token: w.token })
-    this.d.store.setStoppedAt(msgId, w.stoppedAt)
   }
 
   /**
    * The body of sendFiles. **Does not enqueue**: call it only inside the peer's attachment lane slot (sendFiles, sendLongText, resend).
    * `resumeKeys`: a resend's, one per path; a new send makes one for each file (transfer-chat::REQ-014/AC-06).
-   * `untold`: a resend's cancel yet to be told, carried to the new message of its one file.
    */
-  private async sendFilesNow(peerFp: string, filePaths: string[], resumeKeys?: string[], untold?: WaitingFile): Promise<Message[]> {
+  private async sendFilesNow(peerFp: string, filePaths: string[], resumeKeys?: string[]): Promise<Message[]> {
     const peer = this.d.resolvePeer(peerFp)
     const keys = filePaths.map((_p, i) => resumeKeys?.[i] ?? randomUUID())
     const msgs = filePaths.map((path, i) => {
@@ -682,7 +676,6 @@ export class ChatService {
         transferId: null
       }, { resumeKey: keys[i] })
     })
-    if (untold) this.carryCancel(untold, msgs[0].id)
     msgs.forEach((m) => this.upsert(m))
     if (!peer) {
       return msgs.map((m) => this.fail(m.id, 'offline'))
@@ -826,16 +819,16 @@ export class ChatService {
       byPeer.set(w.peerFp, [...(byPeer.get(w.peerFp) ?? []), w])
     }
     // a cancel is told until the receiver has it, for as long as the file would have waited
-    for (const w of [...this.untold.values()]) {
+    for (const [key, w] of [...this.untold]) {
       if (now - w.stoppedAt >= this.waitMaxMs) {
-        this.untold.delete(w.msgId)
-        this.d.store.setCancel(w.msgId, null)
+        this.untold.delete(key)
+        this.d.store.dropCancel(w)
         continue
       }
-      const peer = this.telling.has(w.msgId) ? null : this.d.resolvePeer(w.peerFp)
+      const peer = this.telling.has(key) ? null : this.d.resolvePeer(w.peerFp)
       if (!peer) continue
-      this.telling.add(w.msgId)
-      void this.tellCancel(peer.target, w).finally(() => this.telling.delete(w.msgId))
+      this.telling.add(key)
+      void this.tellCancel(peer.target, w).finally(() => this.telling.delete(key))
     }
     for (const [peerFp, files] of byPeer) {
       if (this.resuming.has(peerFp)) continue
@@ -913,8 +906,8 @@ export class ChatService {
     // meanwhile the app may have quit: the cancel stays kept for the next start
     if (this.stopped) return
     if (r.kind === 'status' && TOLD[r.status] === true) {
-      this.untold.delete(w.msgId)
-      this.d.store.setCancel(w.msgId, null)
+      this.untold.delete(cancelKey(w))
+      this.d.store.dropCancel(w)
     }
   }
 
@@ -930,10 +923,9 @@ export class ChatService {
       const w = this.waitingFiles.get(msgId)
       if (!w) return null
       this.waitingFiles.delete(msgId)
-      this.untold.set(msgId, w)
+      this.untold.set(cancelKey(w), w)
       // kept until the receiver has it, also across a restart of this app
-      this.d.store.setCancel(msgId, { sessionId: w.sessionId, fileId: w.fileId, token: w.token })
-      this.d.store.setStoppedAt(msgId, w.stoppedAt)
+      this.d.store.keepCancel({ direction: 'sent', peerFp: w.peerFp, stoppedAt: w.stoppedAt, upload: w })
       this.scheduleResume()
       return this.fail(msgId, 'cancelled')
     }
@@ -942,8 +934,7 @@ export class ChatService {
     const cancel = await this.d.cancelReceived(fileId)
     if (!cancel || this.stopped) return null
     // its sender is answered 410 until the file's 24 hours are over, also across a restart of this app
-    this.d.store.setCancel(msgId, cancel.upload)
-    this.d.store.setStoppedAt(msgId, cancel.stoppedAt)
+    this.d.store.keepCancel({ direction: 'recv', peerFp: m.peerFp, stoppedAt: cancel.stoppedAt, upload: cancel.upload })
     this.recvFileMsg.delete(fileId)
     this.lastProgressAt.delete(msgId)
     // its bytes are deleted: no kept bytes are left for a later resend to find (the partial_path column)

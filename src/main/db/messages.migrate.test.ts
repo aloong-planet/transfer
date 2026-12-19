@@ -90,29 +90,6 @@ const HISTORY_SCHEMAS: Array<{ name: string; ddl: string }> = [
         duration_ms INTEGER,
         stopped_at INTEGER
       );`
-  },
-  {
-    name: 'v4 — 18 columns, resume_key, partial_path and sha256 added (resending, before a cancel was kept)',
-    ddl: `CREATE TABLE IF NOT EXISTS messages (
-        id TEXT PRIMARY KEY,
-        type TEXT NOT NULL,
-        direction TEXT NOT NULL,
-        peer_fp TEXT NOT NULL,
-        peer_alias TEXT NOT NULL,
-        content TEXT,
-        file_name TEXT,
-        file_size INTEGER,
-        file_path TEXT,
-        status TEXT NOT NULL,
-        error_reason TEXT,
-        transfer_id TEXT,
-        created_at INTEGER NOT NULL,
-        duration_ms INTEGER,
-        stopped_at INTEGER,
-        resume_key TEXT,
-        partial_path TEXT,
-        sha256 TEXT
-      );`
   }
 ]
 
@@ -169,6 +146,18 @@ describe('schema 迁移', () => {
     const text = all.find((m) => m.id === 'old-text')!
     expect(text.content, '老行的既有字段不能在迁移中被抹掉').toBe('旧文本')
     expect(text.createdAt).toBe(1000)
+  })
+
+  test.each(HISTORY_SCHEMAS)('$name 的库升级后,取消能保存并读回 (transfer-chat::REQ-012/AC-06)', ({ ddl }) => {
+    const p = tmpDb()
+    seedLegacyDb(p, ddl)
+    const store = new MessageStore(p)
+    const kept = { direction: 'sent' as const, peerFp: 'FP', stoppedAt: 5, upload: { sessionId: 'S', fileId: 'F', token: 'T' } }
+    store.keepCancel(kept)
+    store.close()
+    const again = new MessageStore(p)
+    expect(again.listCancels()).toEqual([kept])
+    again.close()
   })
 
   test('迁移是幂等的:重复打开同一个库不出错、列不重复', () => {
