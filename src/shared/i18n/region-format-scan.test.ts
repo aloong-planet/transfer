@@ -18,17 +18,18 @@
 // Gap: a date or a time put together by hand from `getHours`, `getMinutes` and the like is not seen by the scan.
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import * as ts from 'typescript'
 import { describe, expect, test } from 'vitest'
 
-const SRC = new URL('../../', import.meta.url).pathname
+const SRC = fileURLToPath(new URL('../../', import.meta.url))
 const EXEMPT = new Set(['shared/i18n/region-format.ts', 'shared/i18n/region-format.test.ts'])
 const LOCALE_METHODS = new Set(['toLocaleString', 'toLocaleDateString', 'toLocaleTimeString'])
 
 /** Every call in a source that writes a date or a time in the platform's default format, with its line (from 1). */
 function defaultFormatCalls(text: string, fileName = 'source.ts'): Array<{ line: number; call: string }> {
-  const kind = fileName.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS
-  const file = ts.createSourceFile(fileName, text, ts.ScriptTarget.Latest, true, kind)
+  // The file name's extension decides whether the source is parsed as TSX.
+  const file = ts.createSourceFile(fileName, text, ts.ScriptTarget.Latest, true)
   const found: Array<{ line: number; call: string }> = []
   const report = (node: ts.Node): void => {
     found.push({ line: file.getLineAndCharacterOfPosition(node.getStart(file)).line + 1, call: node.getText(file) })
