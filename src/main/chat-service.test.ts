@@ -111,7 +111,8 @@ describe('ChatService', () => {
       // 假 fs:路径含 folder 即视为目录(真实实现用 statSync().isDirectory())
       isDirectory: (p) => p.includes('folder'),
       sourceError: async () => null,
-      cancelReceived: async () => false,
+      cancelReceived: async () => null,
+      rememberCancel: () => {},
       onMessageUpserted: (m) => upserted.push(m),
       setTimer: (fn) => timers.set(fn),
       acceptTimeoutMs: 1000
@@ -490,7 +491,8 @@ describe('ChatService', () => {
       isReceiveDirWritable: () => true,
       isDirectory: () => false,
       sourceError: async () => null,
-      cancelReceived: async () => false,
+      cancelReceived: async () => null,
+      rememberCancel: () => {},
       onMessageUpserted: () => {},
       setTimer: (fn) => timers.set(fn)
     })
@@ -553,7 +555,8 @@ describe('ChatService 进度', () => {
       isReceiveDirWritable: () => true,
       isDirectory: () => false,
       sourceError: async () => null,
-      cancelReceived: async () => false,
+      cancelReceived: async () => null,
+      rememberCancel: () => {},
       fileSize: () => 1000,
       onMessageUpserted: () => {},
       onProgress: (p) => progress.push(p),
@@ -712,7 +715,8 @@ describe('ChatService lanes', () => {
       isReceiveDirWritable: () => true,
       isDirectory: () => false,
       sourceError: async () => null,
-      cancelReceived: async () => false,
+      cancelReceived: async () => null,
+      rememberCancel: () => {},
       onMessageUpserted: () => {},
       setTimer: () => ({ clear: () => {} })
     })

@@ -366,7 +366,11 @@ export class SessionManager {
    * goes on as `afterCancel` says. A file of the current transfer is not waiting and stays as it is.
    * Returns its partial for the caller to delete (transfer-chat::REQ-013/AC-02).
    */
-  cancelWaiting(fileId: string): { kind: 'cancelled'; partial: PartialFile | undefined } | { kind: 'not-waiting' } {
+  cancelWaiting(
+    fileId: string
+  ):
+    | { kind: 'cancelled'; partial: PartialFile | undefined; sessionId: string; token: string; stoppedAt: number }
+    | { kind: 'not-waiting' } {
     const s = [...this.waiting.values()].find((w) => w.pending.has(fileId))
     const token = s?.accepted.get(fileId)
     if (!s || token === undefined) return { kind: 'not-waiting' }
@@ -374,9 +378,18 @@ export class SessionManager {
     s.pending.delete(fileId)
     s.accepted.delete(fileId)
     s.partials.delete(fileId)
-    this.cancelled.set(cancelledKey(s.sessionId, fileId), { token, stoppedAt: s.stoppedAt ?? this.now() })
+    const stoppedAt = s.stoppedAt ?? this.now()
+    this.rememberCancelled(s.sessionId, fileId, token, stoppedAt)
     this.afterCancel(s)
-    return { kind: 'cancelled', partial }
+    return { kind: 'cancelled', partial, sessionId: s.sessionId, token, stoppedAt }
+  }
+
+  /**
+   * A file of this device's that the user cancelled: until its 24 hours from `stoppedAt` are over, its sender
+   * asking about it is answered 410 (transfer-chat::REQ-012/AC-06), also after a restart of this app
+   */
+  rememberCancelled(sessionId: string, fileId: string, token: string, stoppedAt: number): void {
+    this.cancelled.set(cancelledKey(sessionId, fileId), { token, stoppedAt })
   }
 
   /**

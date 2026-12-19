@@ -56,7 +56,13 @@ export const MESSAGE_COLUMNS = {
   /** A received file that stopped before it was complete: where its kept bytes are, while they are kept (transfer-chat::REQ-013/AC-01) */
   partial_path: 'TEXT',
   /** A received file: the SHA-256 the sender stated, which a resend must match to continue */
-  sha256: 'TEXT'
+  sha256: 'TEXT',
+  /**
+   * A file the user cancelled while it waited, until its cancel no longer has to be kept: JSON
+   * `{"sessionId","fileId","token"}` of its upload. A sent file: until its receiver is told. A received file:
+   * until its 24 hours are over, so that its sender asking is answered 410 (transfer-chat::REQ-012/AC-06)
+   */
+  cancel_upload: 'TEXT'
 } as const
 
 /**
@@ -79,6 +85,34 @@ const RECORDS_DURATION: Record<MessageStatus, boolean> = {
 }
 
 /** A received file whose bytes are kept (transfer-chat::REQ-013/AC-01) */
+/** The upload a cancel names: what the sender's DELETE and the receiver's 410 refer to */
+export interface CancelledUpload {
+  sessionId: string
+  fileId: string
+  token: string
+}
+
+/** A file whose cancel is kept */
+export interface CancelRow {
+  id: string
+  direction: string
+  peerFp: string
+  /** When the file stopped; its 24 hours count from here */
+  stoppedAt: number | null
+  upload: CancelledUpload
+}
+
+function readCancelledUpload(text: string): CancelledUpload | null {
+  try {
+    const v = JSON.parse(text) as Record<string, unknown>
+    const { sessionId, fileId, token } = v
+    if (typeof sessionId !== 'string' || typeof fileId !== 'string' || typeof token !== 'string') return null
+    return { sessionId, fileId, token }
+  } catch {
+    return null
+  }
+}
+
 export interface KeptRow {
   id: string
   /** As stored: may be a value outside the union */
@@ -367,6 +401,22 @@ export class MessageStore {
       )
       .get(peerFp, resumeKey, sha256, size) as { id: string; status: string; partial_path: string; stopped_at: number | null } | undefined
     return r ? { id: r.id, status: r.status, partialPath: r.partial_path, stoppedAt: r.stopped_at } : null
+  }
+
+  /** Records the upload of a file the user cancelled while it waited, or that it no longer has to be kept (null) */
+  setCancel(id: string, cancel: CancelledUpload | null): void {
+    this.db.prepare(`UPDATE messages SET cancel_upload=? WHERE id=?`).run(cancel ? JSON.stringify(cancel) : null, id)
+  }
+
+  /** The files whose cancel is kept. A value this version cannot read counts as none */
+  listCancels(): CancelRow[] {
+    const rows = this.db
+      .prepare(`SELECT id, direction, peer_fp, stopped_at, cancel_upload FROM messages WHERE cancel_upload IS NOT NULL`)
+      .all() as unknown as { id: string; direction: string; peer_fp: string; stopped_at: number | null; cancel_upload: string }[]
+    return rows.flatMap((r) => {
+      const upload = readCancelledUpload(r.cancel_upload)
+      return upload ? [{ id: r.id, direction: r.direction, peerFp: r.peer_fp, stoppedAt: r.stopped_at, upload }] : []
+    })
   }
 
   /** Removes a message (a failed message that is sent again, transfer-chat::REQ-014/AC-02) */

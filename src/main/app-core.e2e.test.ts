@@ -495,6 +495,40 @@ describe('AppCore 端到端(聊天)', () => {
     expect((await queryOffset(to, sessionId, 'g', tokens.g)).kind).toBe('held')
   }, 30_000)
 
+  test('a file B cancelled is still answered 410 to its sender after B restarts (transfer-chat::REQ-012/AC-06)', async () => {
+    const b = await mkCore('B10', 56338, true, { idleMs: 300, sweepMs: 50 })
+    await b.core.start()
+    const content = randomBytes(1_000_000)
+    const prep = await httpsPostJson(`https://127.0.0.1:56338${EP.prepareUpload}`, {
+      info: selfInfo('Sender', 'FP-RAW-SENDER'),
+      files: { f: { id: 'f', fileName: 'f.bin', size: content.length, fileType: 'application/octet-stream', sha256: sha256(content), resumeKey: 'kf' } }
+    })
+    const body = (await prep.json()) as { sessionId: string; files: Record<string, string> }
+    const https = await import('node:https')
+    const upload = https.request({
+      host: '127.0.0.1',
+      port: 56338,
+      path: `${EP.upload}?sessionId=${encodeURIComponent(body.sessionId)}&fileId=f&token=${encodeURIComponent(body.files.f)}`,
+      method: 'POST',
+      rejectUnauthorized: false,
+      headers: { 'content-type': 'application/octet-stream', 'content-length': String(content.length) }
+    })
+    upload.on('error', () => {})
+    upload.write(content.subarray(0, 200_000))
+    await waitUntil(() => b.progress('recv').length > 0, 3000)
+    upload.destroy()
+    const msg = await waitFor(() => b.messages().find((m) => m.direction === 'recv' && m.status === 'waiting'))
+    expect(await b.core.chat.cancelFile(msg.id)).toMatchObject({ status: 'failed', errorReason: 'cancelled' })
+
+    await b.core.stop()
+    const b2 = await mkCore('B10', 56338, true, { idleMs: 300, sweepMs: 50 }, b)
+    b2.core.chat.onStartup()
+    await b2.core.start()
+    const to = { address: '127.0.0.1', port: 56338, protocol: 'https' as const, fingerprint: b.fp }
+    expect(await queryOffset(to, body.sessionId, 'f', body.files.f)).toEqual({ kind: 'status', status: 410 })
+    expect(b2.store.get(msg.id)).toMatchObject({ status: 'failed', errorReason: 'cancelled' })
+  }, 30_000)
+
   // transfer-chat::REQ-013/AC-01, REQ-014/AC-04 on the receiving side, across a restart: B records where a
   // file's bytes are as it starts, keeps them when it restarts, and a resend of that file continues from them
   test('after B restarts, a resend of a file whose transfer broke continues from the bytes B kept', async () => {

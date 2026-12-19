@@ -7,7 +7,7 @@ import { randomUUID } from 'node:crypto'
 import type { DeviceInfo, FileMeta, PrepareUploadRequest } from '@shared/types'
 import { T_ACCEPT_MS, T_RESUME_RETRY_MS, T_WAIT_MAX_MS } from '@shared/protocol'
 import type { ProgressPayload } from '@shared/ipc'
-import { MessageStore } from './db/messages'
+import { MessageStore, type CancelledUpload } from './db/messages'
 import { canResend, isTerminal, type ErrorReason, type Message } from '@shared/message'
 import { SettingsStore } from './settings'
 import { isTextMessage, isTextTooLarge } from './transfer/text-message'
@@ -67,9 +67,14 @@ export interface ChatServiceDeps {
    *  **Required**, for the same reason as `isDirectory`. */
   sourceError: (path: string) => Promise<string | null>
   /** The receiver's transfer layer drops one of its waiting files and the bytes it holds for it
-   *  (transfer-chat::REQ-012/AC-06, REQ-013/AC-02); false when the file is not waiting there.
+   *  (transfer-chat::REQ-012/AC-06, REQ-013/AC-02), and gives the upload it cancelled with when the file
+   *  stopped; null when the file is not waiting there.
    *  **Required**, for the same reason as `isDirectory`. */
-  cancelReceived: (fileId: string) => Promise<boolean>
+  cancelReceived: (fileId: string) => Promise<{ upload: CancelledUpload; stoppedAt: number } | null>
+  /** The receiver's transfer layer answers its sender 410 for a file this device cancelled, until `stoppedAt`'s
+   *  24 hours are over: at start, for the cancels kept from before it (transfer-chat::REQ-012/AC-06).
+   *  **Required**, for the same reason as `isDirectory`: optional would let a restart forget the cancels. */
+  rememberCancel: (upload: CancelledUpload, stoppedAt: number) => void
   /** 单条消息新增/更新时通知 UI */
   onMessageUpserted: (msg: Message) => void
   /** A message left the conversation: a failed one sent again, or a received one a resend took over (transfer-chat::REQ-014/AC-02, AC-05) */
@@ -265,10 +270,32 @@ export class ChatService {
    */
   onStartup(): void {
     this.d.store.interruptUnfinished()
+    this.restoreCancels()
     const n = this.d.store.expireAllPending()
     if (n > 0) {
       // 不逐条推 UI(启动时 UI 会全量拉);仅确保 DB 状态正确
     }
+  }
+
+  /**
+   * The cancels kept from before this start (transfer-chat::REQ-012/AC-06): a sent file's receiver is told
+   * again in the retry rounds, a received file's sender is answered 410, until the file's 24 hours from its
+   * stop are over; after them the cancel goes.
+   */
+  private restoreCancels(): void {
+    const now = this.nowMs()
+    for (const c of this.d.store.listCancels()) {
+      if (c.stoppedAt === null || now - c.stoppedAt >= this.waitMaxMs) {
+        this.d.store.setCancel(c.id, null)
+        continue
+      }
+      if (c.direction === 'sent') {
+        this.untold.set(c.id, { msgId: c.id, peerFp: c.peerFp, ...c.upload, path: '', stoppedAt: c.stoppedAt })
+      } else {
+        this.d.rememberCancel(c.upload, c.stoppedAt)
+      }
+    }
+    this.scheduleResume()
   }
 
   private upsert(msg: Message): void {
@@ -790,6 +817,7 @@ export class ChatService {
     for (const w of [...this.untold.values()]) {
       if (now - w.stoppedAt >= this.waitMaxMs) {
         this.untold.delete(w.msgId)
+        this.d.store.setCancel(w.msgId, null)
         continue
       }
       const peer = this.telling.has(w.msgId) ? null : this.d.resolvePeer(w.peerFp)
@@ -870,7 +898,10 @@ export class ChatService {
   /** Tells the receiver of a cancelled file; it has it once it answers 204, or 404 when it no longer knows the file */
   private async tellCancel(target: SendTarget, w: WaitingFile): Promise<void> {
     const r = await this.d.sender.cancelUpload(target, w.sessionId, w.fileId, w.token)
-    if (r.kind === 'status' && TOLD[r.status] === true) this.untold.delete(w.msgId)
+    if (r.kind === 'status' && TOLD[r.status] === true) {
+      this.untold.delete(w.msgId)
+      this.d.store.setCancel(w.msgId, null)
+    }
   }
 
   /**
@@ -886,11 +917,19 @@ export class ChatService {
       if (!w) return null
       this.waitingFiles.delete(msgId)
       this.untold.set(msgId, w)
+      // kept until the receiver has it, also across a restart of this app
+      this.d.store.setCancel(msgId, { sessionId: w.sessionId, fileId: w.fileId, token: w.token })
+      this.d.store.setStoppedAt(msgId, w.stoppedAt)
       this.scheduleResume()
       return this.fail(msgId, 'cancelled')
     }
     const fileId = [...this.recvFileMsg].find(([, id]) => id === msgId)?.[0]
-    if (fileId === undefined || !(await this.d.cancelReceived(fileId)) || this.stopped) return null
+    if (fileId === undefined) return null
+    const cancel = await this.d.cancelReceived(fileId)
+    if (!cancel || this.stopped) return null
+    // its sender is answered 410 until the file's 24 hours are over, also across a restart of this app
+    this.d.store.setCancel(msgId, cancel.upload)
+    this.d.store.setStoppedAt(msgId, cancel.stoppedAt)
     this.recvFileMsg.delete(fileId)
     this.lastProgressAt.delete(msgId)
     // its bytes are deleted: no kept bytes are left for a later resend to find (the partial_path column)

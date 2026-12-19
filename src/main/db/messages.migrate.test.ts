@@ -90,6 +90,29 @@ const HISTORY_SCHEMAS: Array<{ name: string; ddl: string }> = [
         duration_ms INTEGER,
         stopped_at INTEGER
       );`
+  },
+  {
+    name: 'v4 — 18 columns, resume_key, partial_path and sha256 added (resending, before a cancel was kept)',
+    ddl: `CREATE TABLE IF NOT EXISTS messages (
+        id TEXT PRIMARY KEY,
+        type TEXT NOT NULL,
+        direction TEXT NOT NULL,
+        peer_fp TEXT NOT NULL,
+        peer_alias TEXT NOT NULL,
+        content TEXT,
+        file_name TEXT,
+        file_size INTEGER,
+        file_path TEXT,
+        status TEXT NOT NULL,
+        error_reason TEXT,
+        transfer_id TEXT,
+        created_at INTEGER NOT NULL,
+        duration_ms INTEGER,
+        stopped_at INTEGER,
+        resume_key TEXT,
+        partial_path TEXT,
+        sha256 TEXT
+      );`
   }
 ]
 

@@ -124,7 +124,7 @@ async function startReceiver(
     rmSync(dir, { recursive: true, force: true })
   }
   cleanups.push(close)
-  return { ...r, port, close, cancel: (fileId) => cancelReceivedFile(sessions, fileId) }
+  return { ...r, port, close, cancel: async (fileId) => (await cancelReceivedFile(sessions, fileId)) !== null }
 }
 
 /** A TCP proxy from 127.0.0.1 to the receiver that can cut every connection and refuse new ones */

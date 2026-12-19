@@ -69,7 +69,12 @@ describe('a sent file that waits (transfer-chat::REQ-012)', () => {
     cancels = []
     progress = []
     unreadable = null
-    chat = new ChatService({
+    chat = mkChat()
+  })
+
+  /** A ChatService over this test's store and fakes: a second one is the app started again */
+  function mkChat(): ChatService {
+    return new ChatService({
       store,
       settings: new SettingsStore(dir),
       sender: {
@@ -102,7 +107,8 @@ describe('a sent file that waits (transfer-chat::REQ-012)', () => {
           return cancels.shift() ?? { kind: 'unreachable', message: 'ECONNREFUSED' }
         }
       },
-      cancelReceived: async () => false,
+      cancelReceived: async () => null,
+      rememberCancel: () => {},
       resolvePeer: (fp) =>
         online
           ? { target: { address: '1.1.1.1', port: 1, protocol: 'https', fingerprint: fp } as SendTarget, alias: `Dev-${fp}`, textsAlongsideFiles: true }
@@ -128,7 +134,7 @@ describe('a sent file that waits (transfer-chat::REQ-012)', () => {
         }
       }
     })
-  })
+  }
 
   afterEach(() => {
     store.close()
@@ -427,6 +433,37 @@ describe('a sent file that waits (transfer-chat::REQ-012)', () => {
     expect(timers).toEqual([])
   })
 
+  test.each([
+    [LIMIT - 1, true],
+    [LIMIT, false]
+  ])(
+    'a cancel its receiver is yet to be told is kept across a restart of this app: %i ms after the stop it is told, once (AC-06, AC-05)',
+    async (elapsed, told) => {
+      sends = [stopped('x')]
+      const [msg] = await chat.sendFiles('P', ['/a.bin'])
+      online = false
+      await chat.cancelFile(msg.id)
+      const restart = (): void => {
+        chat.shutdown()
+        timers = []
+        chat = mkChat()
+        chat.onStartup()
+      }
+      clock += elapsed
+      restart()
+      online = true
+      cancels = [{ kind: 'status', status: 204 }]
+      await round()
+      const deletes = told ? [`delete:S1:${msg.id}:T1`] : []
+      expect(log.filter((l) => l.startsWith('delete:'))).toEqual(deletes)
+      // a cancel the receiver has, or past its 24 hours, is not told after the next start
+      restart()
+      await round()
+      expect(log.filter((l) => l.startsWith('delete:'))).toEqual(deletes)
+      expect(store.get(msg.id)).toMatchObject({ status: 'failed', errorReason: 'cancelled' })
+    }
+  )
+
   // ── Resending a failed message (transfer-chat::REQ-014) ──
   test('a failed text sent again is removed, and goes again as a new message after the texts already queued for that device (AC-02)', async () => {
     texts = [{ kind: 'error', message: 'refused', code: 'ECONNREFUSED' }]
@@ -502,14 +539,24 @@ describe('a received file that waits (transfer-chat::REQ-012)', () => {
   let cancelledHere: string[]
   let layerCancels: boolean
   let removed: string[]
+  let clock: number
+  /** the cancels handed to the transfer layer to answer 410 for, at start */
+  let remembered: Array<{ sessionId: string; fileId: string; token: string; stoppedAt: number }>
 
   beforeEach(() => {
     store = new MessageStore(':memory:')
     dir = mkdtempSync(join(tmpdir(), 'csr-'))
     cancelledHere = []
     layerCancels = true
+    clock = 1_000_000
+    remembered = []
     removed = []
-    chat = new ChatService({
+    chat = mkChat()
+  })
+
+  /** A ChatService over this test's store and fakes: a second one is the app started again */
+  function mkChat(): ChatService {
+    return new ChatService({
       store,
       settings: new SettingsStore(dir),
       sender: {
@@ -521,8 +568,11 @@ describe('a received file that waits (transfer-chat::REQ-012)', () => {
       },
       cancelReceived: async (fileId) => {
         cancelledHere.push(fileId)
-        return layerCancels
+        return layerCancels ? { upload: { sessionId: 'S9', fileId, token: `T-${fileId}` }, stoppedAt: clock } : null
       },
+      rememberCancel: (upload, stoppedAt) => remembered.push({ ...upload, stoppedAt }),
+      now: () => clock,
+      waitMaxMs: LIMIT,
       resolvePeer: () => null,
       isReceiveDirWritable: () => true,
       isDirectory: () => false,
@@ -532,7 +582,7 @@ describe('a received file that waits (transfer-chat::REQ-012)', () => {
       onMessageRemoved: (id) => removed.push(id),
       setTimer: () => ({ clear: () => {} })
     })
-  })
+  }
 
   afterEach(() => {
     store.close()
@@ -590,6 +640,28 @@ describe('a received file that waits (transfer-chat::REQ-012)', () => {
     expect(await chat.cancelFile(a.id)).toMatchObject({ status: 'failed', errorReason: 'cancelled' })
     expect(store.listKept()).toEqual([])
   })
+
+  test.each([
+    [LIMIT - 1, true],
+    [LIMIT, false]
+  ])(
+    'a received file the user cancelled is still answered as cancelled after a restart of this app: %i ms after the stop (AC-06, AC-05)',
+    async (elapsed, kept) => {
+      chat.handleAutoAccept(
+        { f1: { id: 'f1', fileName: 'a.bin', size: 10, fileType: 'application/octet-stream' } },
+        { alias: 'Peer', version: '2.0', fingerprint: 'P' }
+      )
+      const [a] = store.list()
+      chat.handleFilesWaiting(['f1'], 5000)
+      await chat.cancelFile(a.id)
+      chat.shutdown()
+      clock += elapsed
+      chat = mkChat()
+      chat.onStartup()
+      expect(remembered).toEqual(kept ? [{ sessionId: 'S9', fileId: 'f1', token: 'T-f1', stoppedAt: 1_000_000 }] : [])
+      expect(store.get(a.id)).toMatchObject({ status: 'failed', errorReason: 'cancelled' })
+    }
+  )
 
   const meta = (id: string, key: string) => ({
     id,

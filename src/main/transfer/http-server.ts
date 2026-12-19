@@ -151,13 +151,20 @@ export async function sweepReceiver(
 
 /**
  * The receiver's user cancels a waiting file (transfer-chat::REQ-012/AC-06): its bytes go at once
- * (transfer-chat::REQ-013/AC-02). False when the file is not waiting.
+ * (transfer-chat::REQ-013/AC-02). Gives the cancelled upload and when the file stopped, or null when the
+ * file is not waiting.
  */
-export async function cancelReceivedFile(sessions: SessionManager, fileId: string): Promise<boolean> {
+export async function cancelReceivedFile(sessions: SessionManager, fileId: string): Promise<ReceivedCancel | null> {
   const r = sessions.cancelWaiting(fileId)
-  if (r.kind !== 'cancelled') return false
+  if (r.kind !== 'cancelled') return null
   if (r.partial) await discardPartial(r.partial)
-  return true
+  return { upload: { sessionId: r.sessionId, fileId, token: r.token }, stoppedAt: r.stoppedAt }
+}
+
+/** A received file's cancel: the upload it names, and when the file stopped */
+export interface ReceivedCancel {
+  upload: { sessionId: string; fileId: string; token: string }
+  stoppedAt: number
 }
 
 export function createHttpServer(deps: HttpServerDeps): FastifyInstance {

@@ -486,7 +486,8 @@ describe('SessionManager — waiting transfers', () => {
     sm.holdPartial(r.sessionId, 'f2', p2)
     clock += IDLE
     sm.sweep()
-    expect(sm.cancelWaiting('f1')).toEqual({ kind: 'cancelled', partial: p1 })
+    // the transfer stopped at the sweep that found it idle: the cancel names its upload and that stop
+    expect(sm.cancelWaiting('f1')).toEqual({ kind: 'cancelled', partial: p1, sessionId: r.sessionId, token: r.files.f1, stoppedAt: clock })
     expect(sm.resumeQuery(r.sessionId, 'f1', r.files.f1, '1.1.1.1')).toEqual({ kind: 'reject', status: 410 })
     // a wrong token learns nothing about the file
     expect(sm.resumeQuery(r.sessionId, 'f1', 'wrong', '1.1.1.1')).toEqual({ kind: 'reject', status: 404 })

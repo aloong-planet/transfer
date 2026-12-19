@@ -113,6 +113,7 @@ export class AppCore {
         cancelUpload
       },
       cancelReceived: (fileId) => cancelReceivedFile(this.sessions, fileId),
+      rememberCancel: (u, stoppedAt) => this.sessions.rememberCancelled(u.sessionId, u.fileId, u.token, stoppedAt),
       writeTextFile: opts.writeTextFile,
       resolvePeer: (fp) => this.resolvePeer(fp),
       isReceiveDirWritable: () => this.isReceiveDirWritable(),
