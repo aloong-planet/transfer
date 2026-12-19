@@ -142,14 +142,6 @@ func withApp(
     try await body(model, stub, peer)
 }
 
-/// A folder of its own for the app's saved data, so that a test can start the app again on what it saved
-func withStorage(_ body: (Storage) async throws -> Void) async throws {
-    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-    defer { try? FileManager.default.removeItem(at: folder) }
-    try await body(Storage(folder: folder))
-}
-
 /// Accepts any certificate, for requests a test makes by hand
 final class TrustAll: NSObject, URLSessionDelegate, @unchecked Sendable {
     func urlSession(

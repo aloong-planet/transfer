@@ -116,7 +116,7 @@ final class AppModel: PeerServerDelegate {
         where !kept.contains(url.lastPathComponent) {
             try? FileManager.default.removeItem(at: url)
         }
-        // A cancel the other side did not learn of yet outlives the restart for its 24 hours (transfer-chat section D)
+        // A cancel the other side did not learn of yet outlives the restart for its 24 hours (transfer-chat section B)
         let cancels = storage.loadCancels()
         let now = Date()
         for cancel in cancels where !cancel.isOver(at: now) {

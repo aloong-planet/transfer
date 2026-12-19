@@ -2,6 +2,14 @@ import Foundation
 import Testing
 @testable import Transfer
 
+/// A folder of its own for the app's saved data, so that a test can start the app again on what it saved
+func withStorage(_ body: (Storage) async throws -> Void) async throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    try await body(Storage(folder: folder))
+}
+
 /// Resuming in the whole app (ADR-0028): what the phone does when iOS ends its time in the background in the middle of
 /// a transfer, and what it finds of the previous run at its start. The background task's expiry does not say whether
 /// the user or iOS ended it, and every end waits alike (ios-client::REQ-004/AC-04).
@@ -90,15 +98,17 @@ extension WholeApp {
             try await until("the phone's server") { model.isRunning }
             let own = DeviceInfo(alias: "Sender", fingerprint: "resume-test-sender", port: 1, protocol: "https")
             let data = Data((0..<300_000).map { UInt8(truncatingIfNeeded: $0 &* 7) })
+            let received = { model.conversation(own.fingerprint).last }
+            defer { removeLast(model, own.fingerprint) }
+            let answer = try await receiveThatWaits(model, from: own, data)
+            try await body(model, RawSender(port: model.port, as: own), answer, data, received)
+        }
+
+        /// The phone, in front, takes the first 100 000 bytes of `data` from `own`; the time in the background ends,
+        /// and the phone is back in front with the file waiting
+        private func receiveThatWaits(_ model: AppModel, from own: DeviceInfo, _ data: Data) async throws -> PrepareUploadResponse {
             let answer = try await RawSender(port: model.port, as: own).prepare(data)
             let received = { model.conversation(own.fingerprint).last }
-            defer {
-                if let message = received() {
-                    if let url = message.fileURL { try? FileManager.default.removeItem(at: url) }
-                    model.remove(message)
-                }
-            }
-
             let cut = try RawSender(port: model.port, as: own).startCut(answer, data, at: 100_000)
             try await until("the kept bytes") {
                 guard let path = received()?.partialPath else { return false }
@@ -109,9 +119,15 @@ extension WholeApp {
             model.backgroundTimeEnded()
             try await until("the file waiting") { received()?.status == .waiting }
             await cut.end()
-
             try await backInFront(model)
-            try await body(model, RawSender(port: model.port, as: own), answer, data, received)
+            return answer
+        }
+
+        /// Removes the last message of a conversation, and its file
+        private func removeLast(_ model: AppModel, _ peer: String) {
+            guard let message = model.conversation(peer).last else { return }
+            if let url = message.fileURL { try? FileManager.default.removeItem(at: url) }
+            model.remove(message)
         }
 
         // ios-client::REQ-011/AC-02, transfer-chat::REQ-012/AC-01, REQ-013/AC-01 on the phone as receiver: the time in
@@ -143,30 +159,41 @@ extension WholeApp {
             }
         }
 
-        // transfer-chat::REQ-012/AC-06, REQ-013/AC-02 on the phone as receiver, and section D's row for the app that
-        // cancelled being closed before the other side learns of it: the user cancels the waiting file; it shows as
-        // cancelled, its kept bytes go, and its sender asking about it learns it, also after the app started again
-        @Test(arguments: [false, true])
-        func theReceiverCancelsAWaitingFileAndItsSenderLearnsIt(afterARestart restarts: Bool) async throws {
+        enum Cancelled { case first, second }
+
+        // transfer-chat::REQ-012/AC-06, REQ-013/AC-02 on the phone as receiver, and section B's row for the app that
+        // cancelled being closed before the other side learns of it: of two files waiting from two senders, the user
+        // cancels one; it shows as cancelled, its kept bytes go, and its sender asking about it after the app started
+        // again learns it. The other file waits on with its kept bytes.
+        @Test(arguments: [Cancelled.first, .second])
+        func theReceiverCancelsAWaitingFileAndItsSenderLearnsItAfterARestart(_ cancelled: Cancelled) async throws {
             try await withStorage { storage in
-                try await withWaitingReceive(storage: storage) { model, sender, answer, _, received in
-                    let message = try #require(received())
-                    let kept = AppFolders.incoming.appendingPathComponent(try #require(message.partialPath))
-                    model.cancel(message)
-                    #expect(received()?.status == .receiveFailed(.cancelled))
-                    #expect(received()?.partialPath == nil)
-                    #expect(!FileManager.default.fileExists(atPath: kept.path))
-                    var asked = sender
-                    var again: AppModel?
-                    if restarts {
-                        model.enterBackground()
-                        let started = AppModel(usesMulticast: false, storage: storage)
-                        again = started
-                        try await backInFront(started)
-                        asked = RawSender(port: started.port, as: sender.info)
+                try await withWaitingReceive(storage: storage) { model, sender, answer, data, _ in
+                    let other = DeviceInfo(alias: "Other", fingerprint: "resume-test-other", port: 1, protocol: "https")
+                    defer { removeLast(model, other.fingerprint) }
+                    let otherAnswer = try await receiveThatWaits(model, from: other, data)
+                    let (goneSender, goneAnswer, staysPeer) = switch cancelled {
+                    case .first: (sender.info, answer, other.fingerprint)
+                    case .second: (other, otherAnswer, sender.info.fingerprint)
                     }
-                    defer { again?.enterBackground() }
-                    let held = try await asked.send(asked.request(answer, "HEAD"))
+                    let gone = { model.conversation(goneSender.fingerprint).last }
+                    let stays = { model.conversation(staysPeer).last }
+                    let message = try #require(gone())
+                    let kept = AppFolders.incoming.appendingPathComponent(try #require(message.partialPath))
+                    let keptOther = AppFolders.incoming.appendingPathComponent(try #require(stays()?.partialPath))
+                    model.cancel(message)
+                    #expect(gone()?.status == .receiveFailed(.cancelled))
+                    #expect(gone()?.partialPath == nil)
+                    #expect(!FileManager.default.fileExists(atPath: kept.path))
+                    #expect(stays()?.status == .waiting)
+                    #expect(FileManager.default.fileExists(atPath: keptOther.path))
+
+                    model.enterBackground()
+                    let again = AppModel(usesMulticast: false, storage: storage)
+                    try await backInFront(again)
+                    defer { again.enterBackground() }
+                    let asked = RawSender(port: again.port, as: goneSender)
+                    let held = try await asked.send(asked.request(goneAnswer, "HEAD"))
                     #expect(held.statusCode == 410)
                 }
             }
@@ -204,7 +231,7 @@ extension WholeApp {
             return (try #require(sent.stoppedAt), port)
         }
 
-        // Section D's row for the app that cancelled being closed before the other side learns of it, on the phone as
+        // Section B's row for the app that cancelled being closed before the other side learns of it, on the phone as
         // sender: after it started again, it tells the receiver once that is reachable
         @Test func aCancelTheReceiverWasNotToldOfIsToldAfterARestart() async throws {
             try await withStorage { storage in
@@ -252,9 +279,9 @@ extension WholeApp {
             }
         }
 
-        // transfer-chat::REQ-012/AC-07, REQ-013/AC-01, section D: at its start the app ends what the previous run left
-        // under way or waiting; kept bytes stay for their 24 hours from when the file stopped, and go after them, or
-        // when no message names them
+        // transfer-chat::REQ-012/AC-07, REQ-013/AC-01, ios-client's failure mode for the app closed during a transfer: at
+        // its start the app ends what the previous run left under way or waiting; kept bytes stay for their 24 hours
+        // from when the file stopped, and go after them, or when no message names them
         @Test func atItsStartTheAppEndsWhatThePreviousRunLeftUnderWay() async throws {
             let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -337,10 +364,18 @@ struct WaitingSendTests {
         #expect(!waiting.isOver(at: stopped + 24 * 60 * 60 - 1))
         #expect(waiting.isOver(at: stopped + 24 * 60 * 60))
     }
+
+    /// A kept cancel goes once the file's 24 hours from its stop are over (transfer-chat::REQ-012/AC-05)
+    @Test func aKeptCancelIsOverAfterItsTwentyFourHours() {
+        let stopped = Date(timeIntervalSinceReferenceDate: 1000)
+        let cancel = KeptCancel(direction: .sent, peer: "p", sessionId: "s", fileId: "f", token: "t", stoppedAt: stopped)
+        #expect(!cancel.isOver(at: stopped + 24 * 60 * 60 - 1))
+        #expect(cancel.isOver(at: stopped + 24 * 60 * 60))
+    }
 }
 
-/// The messages the app keeps across runs (section D): an earlier version's file reads with the new fields absent, and
-/// the new fields and status come back as written.
+/// The messages the app keeps across runs (ios-client, Implementation Decisions): an earlier version's file reads with
+/// the new fields absent, and the new fields and status come back as written.
 struct StoredMessagesTests {
     @Test func messagesFromBeforeResumingStillRead() throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -366,8 +401,8 @@ struct StoredMessagesTests {
         #expect(Storage(folder: folder).loadMessages() == [waiting, cancelled])
     }
 
-    /// The kept cancels (section D) come back as written; an entry an earlier or later version wrote that this one
-    /// cannot read is left out, and the rest still read
+    /// The kept cancels (ios-client, Implementation Decisions) come back as written; an entry an earlier or later version
+    /// wrote that this one cannot read is left out, and the rest still read
     @Test func keptCancelsReadBackAndAnUnreadableEntryIsLeftOut() throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
