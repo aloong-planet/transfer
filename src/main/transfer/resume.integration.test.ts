@@ -17,8 +17,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { randomBytes } from 'node:crypto'
 import type { FastifyInstance } from 'fastify'
-import { createHttpServer, sweepReceiver, type HttpServerDeps, type ReceiveFailure } from './http-server'
-import { queryOffset, sendFiles, uploadFrom, type SendTarget, type SentFile } from './http-client'
+import { cancelReceivedFile, createHttpServer, sweepReceiver, type HttpServerDeps, type ReceiveFailure } from './http-server'
+import { cancelUpload, queryOffset, sendFiles, uploadFrom, type SendTarget, type SentFile } from './http-client'
 import { SessionManager } from './session'
 import { EP } from '@shared/protocol'
 import { httpsPostJson, makeReceiverTls, selfInfo, sha256, waitUntil } from './testing/peers'
@@ -38,6 +38,8 @@ interface Receiver {
   requests: string[]
   /** fileId → every progress value seen */
   progress: Map<string, number[]>
+  /** The receiver's user cancels a waiting file */
+  cancel: (fileId: string) => Promise<boolean>
   close: () => Promise<void>
 }
 
@@ -89,7 +91,7 @@ async function startReceiver(
     rmSync(dir, { recursive: true, force: true })
   }
   cleanups.push(close)
-  return { ...r, port, close }
+  return { ...r, port, close, cancel: (fileId) => cancelReceivedFile(sessions, fileId) }
 }
 
 /** A TCP proxy from 127.0.0.1 to the receiver that can cut every connection and refuse new ones */
@@ -280,12 +282,29 @@ describe('a broken transfer waits and continues (transfer-chat::REQ-012)', () =>
     expect(readdirSync(r.dir)).toEqual([])
   })
 
-  test('the sender cancelling a waiting file fails it as cancelled and deletes its bytes (AC-06, REQ-013/AC-02)', async () => {
+  test('the sender cancelling a waiting file fails it as cancelled and deletes its bytes; told again, the receiver no longer knows it (AC-06, REQ-013/AC-02)', async () => {
     const { r, sessionId, token } = await sendAndBreak()
-    expect((await rawRequest(r.port, 'DELETE', uploadPath(sessionId, 'big', token))).status).toBe(204)
+    const to = target('127.0.0.1', r.port, r.fingerprint)
+    expect(await cancelUpload(to, sessionId, 'big', token)).toEqual({ kind: 'status', status: 204 })
     expect(r.failed.get('big')).toBe('cancelled')
     expect(readdirSync(r.dir)).toEqual([])
-    expect((await rawRequest(r.port, 'DELETE', uploadPath(sessionId, 'big', token))).status).toBe(404)
+    expect(await cancelUpload(to, sessionId, 'big', token)).toEqual({ kind: 'status', status: 404 })
+  })
+
+  test('a sender that cannot reach the receiver has not told it of the cancel', async () => {
+    const r = await startReceiver()
+    const port = r.port
+    await r.close()
+    expect((await cancelUpload(target('127.0.0.1', port, r.fingerprint), 's', 'big', 't')).kind).toBe('unreachable')
+  })
+
+  test('the receiver cancelling a waiting file deletes its bytes, and the sender asking about it gets 410 (AC-06, REQ-013/AC-02)', async () => {
+    const { r, sessionId, token } = await sendAndBreak()
+    expect(partsIn(r.dir)).toHaveLength(1)
+    expect(await r.cancel('big')).toBe(true)
+    expect(readdirSync(r.dir)).toEqual([])
+    expect(await queryOffset(target('127.0.0.1', r.port, r.fingerprint), sessionId, 'big', token)).toEqual({ kind: 'status', status: 410 })
+    expect(await r.cancel('big')).toBe(false)
   })
 
   test('a receiver that no longer knows the transfer answers 404 (AC-07)', async () => {

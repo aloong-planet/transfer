@@ -12,8 +12,8 @@ import { buildDeviceInfo, type Identity } from '@shared/identity'
 import { MulticastDiscovery } from './discovery/multicast'
 import { DeviceRegistry } from './discovery/device-registry'
 import { SessionManager } from './transfer/session'
-import { createHttpServer, sweepReceiver, type HttpServerDeps } from './transfer/http-server'
-import { queryOffset, sendFiles, sendText, uploadFrom, registerTo, type SendTarget } from './transfer/http-client'
+import { cancelReceivedFile, createHttpServer, sweepReceiver, type HttpServerDeps } from './transfer/http-server'
+import { cancelUpload, queryOffset, sendFiles, sendText, uploadFrom, registerTo, type SendTarget } from './transfer/http-client'
 import { ChatService, type ResolvedPeer } from './chat-service'
 import { isDirWritable } from './receive-dir'
 import { sourceError } from './source-error'
@@ -100,8 +100,10 @@ export class AppCore {
           sendFiles(target, this.selfInfo(), files, onProgress, onAccepted),
         sendText: (target, text) => sendText(target, this.selfInfo(), text),
         queryOffset,
-        uploadFrom
+        uploadFrom,
+        cancelUpload
       },
+      cancelReceived: (fileId) => cancelReceivedFile(this.sessions, fileId),
       writeTextFile: opts.writeTextFile,
       resolvePeer: (fp) => this.resolvePeer(fp),
       isReceiveDirWritable: () => this.isReceiveDirWritable(),

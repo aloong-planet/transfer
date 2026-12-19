@@ -10,7 +10,7 @@ import { ChatService } from './chat-service'
 import { MessageStore } from './db/messages'
 import { SettingsStore } from './settings'
 import type { ProgressPayload } from '@shared/ipc'
-import type { FileOutcome, HeldResult, SendResult, SendTarget, SendTextResult } from './transfer/http-client'
+import type { CancelResult, FileOutcome, HeldResult, SendResult, SendTarget, SendTextResult } from './transfer/http-client'
 
 const LIMIT = 24 * 60 * 60_000
 
@@ -27,6 +27,8 @@ describe('a sent file that waits (transfer-chat::REQ-012)', () => {
   let texts: SendTextResult[]
   let held: Array<HeldResult | Promise<HeldResult>>
   let uploads: Array<FileOutcome | Promise<FileOutcome>>
+  /** what the receiver answers each DELETE upload */
+  let cancels: CancelResult[]
   let progress: ProgressPayload[]
   /** what the check of a file's original answers */
   let unreadable: string | null | Promise<string | null>
@@ -55,6 +57,7 @@ describe('a sent file that waits (transfer-chat::REQ-012)', () => {
     texts = []
     held = []
     uploads = []
+    cancels = []
     progress = []
     unreadable = null
     chat = new ChatService({
@@ -83,8 +86,13 @@ describe('a sent file that waits (transfer-chat::REQ-012)', () => {
           log.push(`upload:${path}@${offset}`)
           onProgress?.(offset + 100, 1000)
           return uploads.shift() ?? { kind: 'done' }
+        },
+        cancelUpload: async (_t, sessionId, fileId, token) => {
+          log.push(`delete:${sessionId}:${fileId}:${token}`)
+          return cancels.shift() ?? { kind: 'unreachable', message: 'ECONNREFUSED' }
         }
       },
+      cancelReceived: async () => false,
       resolvePeer: (fp) =>
         online
           ? { target: { address: '1.1.1.1', port: 1, protocol: 'https', fingerprint: fp } as SendTarget, alias: `Dev-${fp}`, textsAlongsideFiles: true }
@@ -332,16 +340,96 @@ describe('a sent file that waits (transfer-chat::REQ-012)', () => {
     finish({ kind: 'done', sessionId: 'S', sent: [] })
     await file
   })
+
+  test.each([204, 404])(
+    'a file the user cancels while it waits ends as cancelled at once; the receiver is told once it is reachable, until it answers %i (AC-06)',
+    async (status) => {
+      sends = [stopped('x')]
+      const [msg] = await chat.sendFiles('P', ['/a.bin'])
+      online = false
+      expect(await chat.cancelFile(msg.id)).toMatchObject({ status: 'failed', errorReason: 'cancelled' })
+      expect(store.get(msg.id)).toMatchObject({ status: 'failed', errorReason: 'cancelled' })
+      await round()
+      expect(log).toEqual(['files:/a.bin'])
+      online = true
+      cancels = [{ kind: 'unreachable', message: 'ECONNREFUSED' }, { kind: 'status', status: 409 }, { kind: 'status', status }]
+      await round()
+      await round()
+      await round()
+      await round()
+      expect(log).toEqual(['files:/a.bin', `delete:S1:${msg.id}:T1`, `delete:S1:${msg.id}:T1`, `delete:S1:${msg.id}:T1`])
+      expect(timers).toEqual([])
+      expect(store.get(msg.id)).toMatchObject({ status: 'failed', errorReason: 'cancelled' })
+    }
+  )
+
+  test('a file being uploaded again has no cancel: it goes on and is delivered (Out of Scope: cancelling while transferred)', async () => {
+    sends = [stopped('x')]
+    const [msg] = await chat.sendFiles('P', ['/a.bin'])
+    let finish: (o: FileOutcome) => void = () => {}
+    held = [{ kind: 'held', offset: 400 }]
+    uploads = [new Promise<FileOutcome>((r) => (finish = r))]
+    await round()
+    expect(store.get(msg.id)?.status).toBe('accepted')
+    expect(await chat.cancelFile(msg.id)).toBeNull()
+    finish({ kind: 'done' })
+    for (let i = 0; i < 5; i++) await tick()
+    expect(store.get(msg.id)?.status).toBe('done')
+    await round()
+    expect(log.filter((l) => l.startsWith('delete:'))).toEqual([])
+  })
+
+  test.each(['checking its original', 'asking its receiver'])(
+    'a file cancelled while its resume is still %s is not uploaded, and its receiver is told (AC-06)',
+    async (step) => {
+      sends = [stopped('x')]
+      const [msg] = await chat.sendFiles('P', ['/a.bin'])
+      let finish: () => void = () => {}
+      if (step === 'checking its original') unreadable = new Promise((r) => (finish = () => r(null)))
+      held = [
+        step === 'asking its receiver'
+          ? new Promise<HeldResult>((r) => (finish = () => r({ kind: 'held', offset: 400 })))
+          : { kind: 'held', offset: 400 }
+      ]
+      await round()
+      await chat.cancelFile(msg.id)
+      finish()
+      for (let i = 0; i < 5; i++) await tick()
+      expect(store.get(msg.id)).toMatchObject({ status: 'failed', errorReason: 'cancelled' })
+      cancels = [{ kind: 'status', status: 204 }]
+      await round()
+      expect(log.filter((l) => l.startsWith('upload:'))).toEqual([])
+      expect(log.filter((l) => l.startsWith('delete:'))).toEqual([`delete:S1:${msg.id}:T1`])
+    }
+  )
+
+  test('telling the receiver of a cancel stops once the file\'s 24 hours from its stop are over (AC-05)', async () => {
+    sends = [stopped('x')]
+    const [msg] = await chat.sendFiles('P', ['/a.bin'])
+    online = false
+    await chat.cancelFile(msg.id)
+    clock += LIMIT - 1
+    await round()
+    expect(timers).toHaveLength(1)
+    clock += 1
+    await round()
+    expect(timers).toEqual([])
+  })
 })
 
 describe('a received file that waits (transfer-chat::REQ-012)', () => {
   let store: MessageStore
   let dir: string
   let chat: ChatService
+  /** the fileIds the receiver's transfer layer was asked to cancel, and what it answers */
+  let cancelledHere: string[]
+  let layerCancels: boolean
 
   beforeEach(() => {
     store = new MessageStore(':memory:')
     dir = mkdtempSync(join(tmpdir(), 'csr-'))
+    cancelledHere = []
+    layerCancels = true
     chat = new ChatService({
       store,
       settings: new SettingsStore(dir),
@@ -349,7 +437,12 @@ describe('a received file that waits (transfer-chat::REQ-012)', () => {
         sendFiles: async () => ({ kind: 'busy' }),
         sendText: async () => ({ kind: 'busy' }),
         queryOffset: async () => ({ kind: 'unreachable', message: 'unused' }),
-        uploadFrom: async () => ({ kind: 'failed', message: 'unused' })
+        uploadFrom: async () => ({ kind: 'failed', message: 'unused' }),
+        cancelUpload: async () => ({ kind: 'unreachable', message: 'unused' })
+      },
+      cancelReceived: async (fileId) => {
+        cancelledHere.push(fileId)
+        return layerCancels
       },
       resolvePeer: () => null,
       isReceiveDirWritable: () => true,
@@ -382,5 +475,27 @@ describe('a received file that waits (transfer-chat::REQ-012)', () => {
     expect(store.get(a.id)?.status).toBe('accepted')
     chat.handleFileFailed('f2', 'cancelled')
     expect(store.get(b.id)).toMatchObject({ status: 'failed', errorReason: 'cancelled' })
+  })
+  test('the user cancelling a waiting file ends it as cancelled once the transfer layer dropped it; a file not waiting is left alone (AC-06)', async () => {
+    chat.handleAutoAccept(
+      {
+        f1: { id: 'f1', fileName: 'a.bin', size: 10, fileType: 'application/octet-stream' },
+        f2: { id: 'f2', fileName: 'b.bin', size: 10, fileType: 'application/octet-stream' },
+        f3: { id: 'f3', fileName: 'c.bin', size: 10, fileType: 'application/octet-stream' }
+      },
+      { alias: 'Peer', version: '2.0', fingerprint: 'P' }
+    )
+    const byName = (n: string) => store.list().find((m) => m.fileName === n)!
+    const [a, b, c] = [byName('a.bin'), byName('b.bin'), byName('c.bin')]
+    chat.handleFilesWaiting(['f1', 'f3'], 5000)
+    expect(await chat.cancelFile(a.id)).toMatchObject({ status: 'failed', errorReason: 'cancelled' })
+    expect(cancelledHere).toEqual(['f1'])
+    expect(await chat.cancelFile(b.id)).toBeNull()
+    expect(store.get(b.id)?.status).toBe('accepted')
+    // the transfer layer found it no longer waiting (its transfer continued meanwhile)
+    layerCancels = false
+    expect(await chat.cancelFile(c.id)).toBeNull()
+    expect(cancelledHere).toEqual(['f1', 'f3'])
+    expect(store.get(c.id)?.status).toBe('waiting')
   })
 })

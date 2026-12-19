@@ -428,6 +428,34 @@ export async function queryOffset(
   })
 }
 
+/** The answer to a DELETE upload: a status the receiver gave, or that it could not be reached */
+export type CancelResult = { kind: 'status'; status: number } | { kind: 'unreachable'; message: string; code?: string }
+
+/** Tells the receiver this device cancelled a waiting file (DELETE upload, transfer-chat::REQ-012/AC-06) */
+export async function cancelUpload(
+  target: SendTarget,
+  sessionId: string,
+  fileId: string,
+  token: string
+): Promise<CancelResult> {
+  return new Promise((resolve) => {
+    const req = https.request(
+      { host: target.address, port: target.port, path: uploadPath(sessionId, fileId, token), method: 'DELETE', agent: pinnedAgent(target) },
+      (res) => {
+        res.resume()
+        resolve({ kind: 'status', status: res.statusCode ?? 0 })
+      }
+    )
+    const timer = setTimeout(() => req.destroy(new Error('request timeout')), T_SENDER_MS)
+    req.on('error', (err: NodeJS.ErrnoException) => {
+      clearTimeout(timer)
+      resolve({ kind: 'unreachable', message: err.message, code: err.code })
+    })
+    req.on('close', () => clearTimeout(timer))
+    req.end()
+  })
+}
+
 /**
  * Sends a waiting file from the bytes the receiver holds (transfer-chat::REQ-012/AC-02). The file's size
  * is read again: a file changed meanwhile goes as it is now, and the receiver's hash check fails it

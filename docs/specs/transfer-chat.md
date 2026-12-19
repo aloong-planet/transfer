@@ -199,6 +199,7 @@ On the desktop and on the iPhone alike ([ios-client::REQ-002/AC-04](ios-client.m
 | 传输中途连接断开 | transfer-chat::REQ-012;对端不支持续传时 transfer-chat::REQ-015 | 〔测〕 |
 | A waiting file whose original the sender deleted or moved meanwhile | It fails on the sender's side as section D's local-file row says, and the receiver goes on waiting as transfer-chat::REQ-012/AC-07 says for a transfer it finds gone | 〔测〕 |
 | A waiting file whose original the sender changed meanwhile | It continues, and the completed file fails its SHA-256 check (transfer-chat::REQ-013/AC-02); a resend then starts from zero | 〔测〕 |
+| Either side cancels the last waiting file of a transfer (transfer-chat::REQ-012/AC-06) in which a file arrived whole but its answer did not reach the sender | That file stays received on both sides: the sender's ask about it is answered as received, and its confirmation is taken without making the receiver busy | 〔测〕 |
 
 ### C. 落盘
 

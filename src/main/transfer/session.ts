@@ -69,7 +69,7 @@ export interface SweepResult {
 export type ResumeAnswer =
   | { kind: 'held'; resumed?: string[] } // the bytes held (partialOf); `resumed`: the files of a waiting transfer that continues now
   | { kind: 'received'; size: number; resumed?: string[] } // the file arrived whole; `resumed` as for held
-  | { kind: 'reject'; status: 403 | 404 | 409 }
+  | { kind: 'reject'; status: 403 | 404 | 409 | 410 }
 
 // ── prepare-upload 决策结果 ────────────────────────────────
 export type PrepareDecision =
@@ -113,6 +113,11 @@ export class SessionManager {
    * not keep the receiver busy (transfer-chat::REQ-012/AC-04).
    */
   private readonly waiting = new Map<string, Session>()
+  /**
+   * Files of a waiting transfer the receiver cancelled, by sessionId and fileId: the sender asking about
+   * one learns it with 410 (transfer-chat::REQ-012/AC-06) until that transfer's 24 hours are over
+   */
+  private readonly cancelled = new Map<string, { token: string; stoppedAt: number }>()
   private readonly now: () => number
   private readonly dialogTimeoutMs: number
   private readonly idleTimeoutMs: number
@@ -217,6 +222,13 @@ export class SessionManager {
    * 且仅 active 阶段、fileId ∈ 接受集合。重复已收 fileId → 幂等(accept + alreadyReceived)。
    */
   onUpload(sessionId: string, fileId: string, token: string, remoteIp: string): UploadDecision {
+    // A waiting transfer with nothing left to resume takes, from any address presenting the token, the upload
+    // by which its sender confirms a file that arrived whole, without taking the receiver
+    // (transfer-chat::REQ-012/AC-01, AC-03, AC-04)
+    const w = this.waiting.get(sessionId)
+    if (w && w.pending.size === 0 && w.accepted.get(fileId) === token) {
+      return { kind: 'accept', fileMeta: w.requested.get(fileId)!, alreadyReceived: true, peerFp: w.fingerprint }
+    }
     const s = this.session
     // 无会话 / 非本会话 / 非 active(含 pending 门控)→ 403
     if (!s || s.sessionId !== sessionId || s.phase !== 'active') {
@@ -263,6 +275,7 @@ export class SessionManager {
    * keeps the rule that the address must match too.
    */
   resumeQuery(sessionId: string, fileId: string, token: string, remoteIp: string): ResumeAnswer {
+    if (this.cancelled.get(cancelledKey(sessionId, fileId))?.token === token) return { kind: 'reject', status: 410 }
     const active = this.session?.sessionId === sessionId && this.session.phase === 'active' ? this.session : null
     const s = active ?? this.waiting.get(sessionId)
     if (!s) return { kind: 'reject', status: 404 }
@@ -273,6 +286,8 @@ export class SessionManager {
     const received = !s.pending.has(fileId)
     const size = s.requested.get(fileId)?.size ?? 0
     if (active && received) return { kind: 'received', size }
+    // Only files that arrived whole are left: confirming them does not take the receiver (transfer-chat::REQ-012/AC-04)
+    if (!active && s.pending.size === 0) return { kind: 'received', size, resumed: [] }
     if (active) {
       // The sender asks again: the request it had in flight for this file is gone on its side. Drop
       // it here too, so that no late byte lands after the answer; it asks again shortly.
@@ -328,7 +343,7 @@ export class SessionManager {
 
   /**
    * The sender cancelled a file of a transfer (DELETE upload, transfer-chat::REQ-012/AC-06): it ends, and
-   * so does the transfer once no file is left. Returns its partial for the caller to delete.
+   * the transfer goes on as `afterCancel` says. Returns its partial for the caller to delete.
    */
   cancelFile(sessionId: string, fileId: string, token: string):
     | { kind: 'cancelled'; partial: PartialFile | undefined }
@@ -342,11 +357,48 @@ export class SessionManager {
     const abort = s.uploads.get(fileId)
     s.uploads.delete(fileId)
     abort?.()
-    if (s.pending.size === 0) {
-      if (this.session === s) this.clear()
-      else this.waiting.delete(sessionId)
-    }
+    this.afterCancel(s)
     return { kind: 'cancelled', partial }
+  }
+
+  /**
+   * The receiver cancels one of its waiting files (transfer-chat::REQ-012/AC-06): it ends, and its transfer
+   * goes on as `afterCancel` says. A file of the current transfer is not waiting and stays as it is.
+   * Returns its partial for the caller to delete (transfer-chat::REQ-013/AC-02).
+   */
+  cancelWaiting(fileId: string): { kind: 'cancelled'; partial: PartialFile | undefined } | { kind: 'not-waiting' } {
+    const s = [...this.waiting.values()].find((w) => w.pending.has(fileId))
+    const token = s?.accepted.get(fileId)
+    if (!s || token === undefined) return { kind: 'not-waiting' }
+    const partial = s.partials.get(fileId)
+    s.pending.delete(fileId)
+    s.accepted.delete(fileId)
+    s.partials.delete(fileId)
+    this.cancelled.set(cancelledKey(s.sessionId, fileId), { token, stoppedAt: s.stoppedAt ?? this.now() })
+    this.afterCancel(s)
+    return { kind: 'cancelled', partial }
+  }
+
+  /**
+   * Once a cancel leaves no file of a transfer to resume, the transfer ends, unless a file that arrived whole
+   * is left: its sender may not have had the answer and confirms it later (transfer-chat::REQ-012/AC-01). The
+   * transfer then waits, out of the receiver's way, until its 24 hours are over (transfer-chat::REQ-012/AC-04).
+   */
+  private afterCancel(s: Session): void {
+    if (s.pending.size > 0) return
+    const current = this.session === s
+    if (s.accepted.size === 0) {
+      if (current) this.clear()
+      else this.waiting.delete(s.sessionId)
+      return
+    }
+    if (!current) return
+    s.stoppedAt ??= this.now()
+    this.abortUploads(s)
+    s.phase = 'waiting'
+    this.waiting.set(s.sessionId, s)
+    this.session = null
+    this.transferId = null
   }
 
   /**
@@ -443,6 +495,9 @@ export class SessionManager {
       this.waiting.delete(w.sessionId)
       result.waitExpired.push(this.stoppedFiles(w, w.stoppedAt ?? now))
     }
+    for (const [key, c] of [...this.cancelled]) {
+      if (now - c.stoppedAt >= this.waitMaxMs) this.cancelled.delete(key)
+    }
     return result
   }
 
@@ -467,4 +522,8 @@ export class SessionManager {
     this.session = null
     this.transferId = null
   }
+}
+
+function cancelledKey(sessionId: string, fileId: string): string {
+  return `${sessionId}\n${fileId}`
 }
