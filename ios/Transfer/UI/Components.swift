@@ -43,6 +43,8 @@ extension SendFailure {
         case .localNetworkDenied: "failed.localNetworkDenied"
         case .noWiFi: "failed.noWiFi"
         case .network: "failed.network"
+        case .interrupted: "failed.interrupted"
+        case .cancelled: "status.cancelled"
         }
     }
 }
@@ -52,6 +54,8 @@ extension Message {
     var statusText: LocalizedStringKey? {
         switch status {
         case .transferring: if case .text = content { "status.sending" } else { nil }
+        // Said in the file's card, in place of its progress (transfer-chat::REQ-012/AC-01)
+        case .waiting: nil
         case .awaitingAnswer: "status.awaiting"
         case .done: nil
         case .declined: "status.declined"
@@ -60,6 +64,7 @@ extension Message {
         case .receiveFailed(.storage): "failed.storage"
         case .receiveFailed(.checksum): "failed.checksum"
         case .receiveFailed(.interrupted): "failed.interrupted"
+        case .receiveFailed(.cancelled): "status.cancelled"
         }
     }
 

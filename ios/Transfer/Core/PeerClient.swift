@@ -10,11 +10,66 @@ struct PeerAddress: Hashable, Sendable {
 enum SendFailure: String, Codable, Error {
     case offline, timeout, refused, certificate, busy, rejected, protocolMismatch, pinRequired, rateLimited, peerError
     case fileMissing, localNetworkDenied, noWiFi, network
+    /// The file's transfer stopped and could not go on (transfer-chat::REQ-012/AC-05, transfer-chat::REQ-012/AC-07)
+    case interrupted
+    /// The receiver cancelled the waiting file (transfer-chat::REQ-012/AC-06)
+    case cancelled
 }
 
 struct OutgoingFile: Sendable {
     let id: String
     let url: URL
+    /// Made for the file when it is first sent, carried by a resend of it (ADR-0028)
+    var resumeKey = UUID().uuidString.lowercased()
+}
+
+/// How one file of a send to a receiver that resumes ended
+enum FileOutcome: Equatable, Sendable {
+    case done
+    /// Its connection broke: it waits for the receiver (transfer-chat::REQ-012/AC-01)
+    case waiting
+    case failed(SendFailure)
+}
+
+/// How a send of files ended
+enum FilesResult: Equatable, Sendable {
+    /// Every accepted file is with the receiver
+    case done
+    /// A receiver that resumes, and not every file arrived: file id -> its token and how it ended
+    case stopped(session: String, files: [String: StoppedFile])
+
+    struct StoppedFile: Equatable, Sendable {
+        let token: String
+        let outcome: FileOutcome
+    }
+}
+
+/// What a receiver answers when asked how many bytes it holds for a file (HEAD upload, ADR-0028)
+enum HeldAnswer: Equatable, Sendable {
+    case held(Int64)
+    /// 409 busy, 410 cancelled, 404 gone, 403 refused, or another status
+    case status(Int)
+    /// The receiver could not be reached
+    case unreachable
+
+    /// What a waiting sent file does next on this answer
+    enum Step: Equatable, Sendable {
+        case sendRest(from: Int64)
+        case fail(SendFailure)
+        case waitForNextRound
+    }
+
+    var step: Step {
+        switch self {
+        case .held(let bytes): .sendRest(from: bytes)
+        // The receiver cancelled it (transfer-chat::REQ-012/AC-06)
+        case .status(410): .fail(.cancelled)
+        // The receiver no longer knows it (transfer-chat::REQ-012/AC-07)
+        case .status(404): .fail(.interrupted)
+        // Busy, refused or out of reach: asked again on the next round
+        default: .waitForNextRound
+        }
+    }
 }
 
 /// Requests to peers. Every request checks the peer's certificate against its fingerprint (ADR-0004); only the first
@@ -90,42 +145,152 @@ final class PeerClient: @unchecked Sendable {
         _ = try await prepare([id: meta], at: address, fingerprint, own)
     }
 
-    /// Sends the files and returns when every one is with the peer. `answered` is called once the peer has accepted
-    /// them, before the bytes go out.
+    /// Sends the files and returns when every one is with the peer, or, to a receiver that resumes, when each has ended
+    /// one way or another. `answered` is called once the peer has accepted them, before the bytes go out.
+    @discardableResult
     func sendFiles(
         _ files: [OutgoingFile], to address: PeerAddress, fingerprint: String, as own: DeviceInfo,
         answered: @escaping @Sendable () -> Void = {},
         progress: @escaping @Sendable (_ fileId: String, _ fraction: Double) -> Void
-    ) async throws {
+    ) async throws -> FilesResult {
         var metas: [String: FileMeta] = [:]
         for file in files {
             do {
                 let (size, sha256) = try await Self.digest(file.url)
                 metas[file.id] = FileMeta(
                     id: file.id, fileName: file.url.lastPathComponent, size: size,
-                    fileType: "application/octet-stream", sha256: sha256
+                    fileType: "application/octet-stream", sha256: sha256, resumeKey: file.resumeKey
                 )
             } catch { throw SendFailure.fileMissing }
         }
-        guard let answer = try await prepare(metas, at: address, fingerprint, own) else { return }
+        guard let answer = try await prepare(metas, at: address, fingerprint, own) else { return .done }
         answered()
-        let session = session(for: fingerprint)
-        try await withThrowingTaskGroup(of: Void.self) { group in
+        let target = Target(address: address, fingerprint: fingerprint, session: answer.sessionId)
+        // A receiver that answers `resume` resumes (ADR-0028); with any other the send fails as a whole, as before
+        // (transfer-chat::REQ-015)
+        guard let resume = answer.resume else {
+            try await withThrowingTaskGroup(of: Void.self) { group in
+                for file in files {
+                    guard let token = answer.files[file.id] else { continue }
+                    group.addTask {
+                        try await self.upload(file.url, target, file.id, token, offset: nil) { progress(file.id, $0) }
+                    }
+                }
+                try await group.waitForAll()
+            }
+            return .done
+        }
+        let sent = await withTaskGroup(of: (String, FilesResult.StoppedFile).self) { group in
             for file in files {
                 guard let token = answer.files[file.id] else { continue }
-                let request = request(address, LocalSend.upload, query: [
-                    "sessionId": answer.sessionId, "fileId": file.id, "token": token
-                ], timeout: LocalSend.uploadIdle, type: "application/octet-stream")
+                // A resent file continues from the bytes the receiver holds for it (transfer-chat::REQ-014/AC-04)
+                let held = resume[file.id] ?? 0
                 group.addTask {
-                    let pin = CertificatePin(expected: fingerprint) { progress(file.id, $0) }
-                    do {
-                        let (_, response) = try await session.upload(for: request, fromFile: file.url, delegate: pin)
-                        try Self.check((response as? HTTPURLResponse)?.statusCode ?? 0)
-                    } catch { throw self.classify(error, pin) }
+                    let outcome = await self.outcome(file.url, target, file.id, token, offset: held > 0 ? held : nil) {
+                        progress(file.id, $0)
+                    }
+                    return (file.id, .init(token: token, outcome: outcome))
                 }
             }
-            try await group.waitForAll()
+            var all: [String: FilesResult.StoppedFile] = [:]
+            for await (id, file) in group { all[id] = file }
+            return all
         }
+        if sent.values.allSatisfy({ $0.outcome == .done }) { return .done }
+        return .stopped(session: answer.sessionId, files: sent)
+    }
+
+    /// Where a file of an accepted send goes
+    struct Target: Sendable {
+        let address: PeerAddress
+        let fingerprint: String
+        let session: String
+    }
+
+    /// Asks the receiver how many bytes it holds for a waiting file (transfer-chat::REQ-012/AC-02)
+    func heldBytes(_ target: Target, fileId: String, token: String) async -> HeldAnswer {
+        let request = request(target.address, LocalSend.upload, query: [
+            "sessionId": target.session, "fileId": fileId, "token": token
+        ], method: "HEAD", timeout: LocalSend.connectTimeout)
+        let pin = CertificatePin(expected: target.fingerprint)
+        guard let (_, response) = try? await session(for: target.fingerprint).data(for: request, delegate: pin),
+              let http = response as? HTTPURLResponse else { return .unreachable }
+        if http.statusCode == 204, let text = http.value(forHTTPHeaderField: "Upload-Offset"),
+           text.allSatisfy(\.isNumber), let held = Int64(text) { return .held(held) }
+        return .status(http.statusCode)
+    }
+
+    /// Sends a waiting file from the bytes the receiver holds (transfer-chat::REQ-012/AC-02). The file goes as it is
+    /// now: one changed meanwhile fails the receiver's checksum (transfer-chat::REQ-013/AC-02).
+    func sendRest(
+        of url: URL, _ target: Target, fileId: String, token: String, from offset: Int64,
+        progress: @escaping @Sendable (Double) -> Void
+    ) async -> FileOutcome {
+        await outcome(url, target, fileId, token, offset: offset, progress)
+    }
+
+    /// One file's upload to a receiver that resumes. A connection that breaks (a network error, the idle timeout, the
+    /// receiver holding other bytes than offered) makes it wait; a file that cannot be read, or an answer that refuses
+    /// it, fails it.
+    private func outcome(
+        _ url: URL, _ target: Target, _ fileId: String, _ token: String, offset: Int64?,
+        _ progress: @escaping @Sendable (Double) -> Void
+    ) async -> FileOutcome {
+        do {
+            try await upload(url, target, fileId, token, offset: offset, progress)
+            return .done
+        } catch let failure as SendFailure {
+            switch failure {
+            case .fileMissing, .certificate: return .failed(failure)
+            case .busy where offset != nil: return .waiting
+            case .timeout, .refused, .offline, .network, .noWiFi, .localNetworkDenied: return .waiting
+            default: return .failed(failure)
+            }
+        } catch {
+            return .waiting
+        }
+    }
+
+    /// Uploads a file, from `offset` on with `Upload-Offset` when given. Progress is the share of the whole file.
+    private func upload(
+        _ url: URL, _ target: Target, _ fileId: String, _ token: String, offset: Int64?,
+        _ progress: @escaping @Sendable (Double) -> Void
+    ) async throws {
+        var request = request(target.address, LocalSend.upload, query: [
+            "sessionId": target.session, "fileId": fileId, "token": token
+        ], timeout: LocalSend.uploadIdle, type: "application/octet-stream")
+        let from = offset ?? 0
+        let size: Int64
+        do {
+            size = try (FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.int64Value ?? 0
+        } catch { throw SendFailure.fileMissing }
+        guard from <= size else { throw SendFailure.fileMissing }
+        if let offset { request.setValue(String(offset), forHTTPHeaderField: "Upload-Offset") }
+        let pin = CertificatePin(expected: target.fingerprint) { fraction in
+            guard size > 0 else { return progress(1) }
+            progress((Double(from) + fraction * Double(size - from)) / Double(size))
+        }
+        let session = session(for: target.fingerprint)
+        do {
+            let response: URLResponse
+            if from == 0 {
+                (_, response) = try await session.upload(for: request, fromFile: url, delegate: pin)
+            } else {
+                // URLSession sends a file only whole: the rest goes as a stream that starts at the offset
+                pin.bodyStream = { Self.stream(url, from: from) }
+                request.httpBodyStream = Self.stream(url, from: from)
+                request.setValue(String(size - from), forHTTPHeaderField: "Content-Length")
+                (_, response) = try await session.data(for: request, delegate: pin)
+            }
+            try Self.check((response as? HTTPURLResponse)?.statusCode ?? 0)
+        } catch { throw classify(error, pin) }
+    }
+
+    private static func stream(_ url: URL, from offset: Int64) -> InputStream? {
+        let stream = InputStream(url: url)
+        // A file stream starts reading where this property says when it is set before the stream is opened
+        stream?.setProperty(NSNumber(value: offset), forKey: .fileCurrentOffsetKey)
+        return stream
     }
 
     /// Nil when the peer wants nothing uploaded, which is the answer to a text
@@ -234,6 +399,8 @@ final class PeerClient: @unchecked Sendable {
 private final class CertificatePin: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
     private let expected: String?
     private let onProgress: (@Sendable (Double) -> Void)?
+    /// A new body for a request sent from a stream, when URLSession has to send it again
+    var bodyStream: (() -> InputStream?)?
     private let lock = NSLock()
     private var _seen: String?
     private var _mismatch = false
@@ -263,6 +430,10 @@ private final class CertificatePin: NSObject, URLSessionTaskDelegate, @unchecked
             _mismatch = !trusted
         }
         return trusted ? (.useCredential, URLCredential(trust: trust)) : (.cancelAuthenticationChallenge, nil)
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, needNewBodyStream completionHandler: @escaping (InputStream?) -> Void) {
+        completionHandler(bodyStream?())
     }
 
     func urlSession(

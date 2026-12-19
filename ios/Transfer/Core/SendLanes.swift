@@ -16,7 +16,7 @@ final class SendLanes {
     /// Sends the files and calls `answered` once the receiver has accepted them, before the bytes go out
     typealias FilesSender = @MainActor (
         _ files: [OutgoingFile], _ peer: String, _ address: PeerAddress, _ answered: @escaping @Sendable () -> Void
-    ) async throws -> Void
+    ) async throws -> FilesResult
 
     private enum Lane { case text, attachment }
     private struct LaneKey: Hashable {
@@ -51,16 +51,33 @@ final class SendLanes {
     }
 
     /// Queues files, in one request, in their device's attachment lane.
-    func files(_ files: [OutgoingFile], to peer: String) -> Task<Void, Error> {
+    func files(_ files: [OutgoingFile], to peer: String) -> Task<FilesResult, Error> {
         enqueue(.attachment, peer) { [self] in try await deliver(files, to: peer) }
     }
 
-    private func enqueue(_ lane: Lane, _ peer: String, _ work: @escaping @MainActor () async throws -> Void) -> Task<Void, Error> {
+    /// Queues the continuation of waiting files in their device's attachment lane, so that it does not run into an
+    /// attachment send of this phone to it (transfer-chat::REQ-012/AC-02). Texts refused as busy meanwhile wait for it
+    /// (transfer-chat::REQ-016/AC-04).
+    func resume(to peer: String, _ work: @escaping @MainActor (PeerAddress) async -> Void) -> Task<Void, Error> {
+        enqueue(.attachment, peer) { [self] in
+            guard let target = resolve(peer) else { return }
+            let send = AttachmentSend()
+            send.answered.open()
+            attachments[peer] = send
+            defer {
+                if attachments[peer] === send { attachments[peer] = nil }
+                send.over.open()
+            }
+            await work(target.address)
+        }
+    }
+
+    private func enqueue<T: Sendable>(_ lane: Lane, _ peer: String, _ work: @escaping @MainActor () async throws -> T) -> Task<T, Error> {
         let key = LaneKey(lane: lane, peer: peer)
         let previous = lanes[key]
-        let send = Task { @MainActor in
+        let send = Task { @MainActor () async throws -> T in
             await previous?.value
-            try await work()
+            return try await work()
         }
         lanes[key] = Task { _ = await send.result }
         return send
@@ -84,7 +101,9 @@ final class SendLanes {
         }
     }
 
-    private func deliver(_ files: [OutgoingFile], to peer: String) async throws {
+    /// Returns when the send is over; a file that waits for its connection does not hold the lane
+    /// (transfer-chat::REQ-016/AC-02)
+    private func deliver(_ files: [OutgoingFile], to peer: String) async throws -> FilesResult {
         guard let target = resolve(peer) else { throw SendFailure.offline }
         let send = AttachmentSend()
         attachments[peer] = send
@@ -93,7 +112,7 @@ final class SendLanes {
             send.answered.open()
             send.over.open()
         }
-        try await sendFiles(files, peer, target.address) { Task { @MainActor in send.answered.open() } }
+        return try await sendFiles(files, peer, target.address) { Task { @MainActor in send.answered.open() } }
     }
 }
 

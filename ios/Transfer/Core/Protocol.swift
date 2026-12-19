@@ -23,6 +23,10 @@ enum LocalSend {
     static let uploadIdle: TimeInterval = 45
     /// Receiver's idle timeout for a session: the time since bytes last arrived, never a total duration
     static let sessionIdle: TimeInterval = 30
+    /// How long a file waits for its connection from when it stopped (transfer-chat::REQ-012/AC-05)
+    static let waitLimit: TimeInterval = 24 * 60 * 60
+    /// How often a waiting sent file looks again for its receiver, as the desktop does
+    static let resumeRetry: TimeInterval = 5
     static let registerTimeout: TimeInterval = 3
     /// Interval between announcements. The desktop shows a device as offline after 15 s of silence.
     static let heartbeat: TimeInterval = 5
@@ -79,6 +83,8 @@ struct FileMeta: Codable, Sendable {
     var sha256: String?
     /// The text itself when the "file" is a text message
     var preview: String?
+    /// The resume extension (ADR-0028): made for a file when it is first sent, carried by a resend of it
+    var resumeKey: String?
 }
 
 struct PrepareUploadRequest: Codable, Sendable {
@@ -102,6 +108,8 @@ struct PrepareUploadResponse: Codable, Sendable {
     var sessionId: String
     /// File id -> upload token, for the accepted files only
     var files: [String: String]
+    /// Only from a receiver that resumes, to a sender that does (ADR-0028): file id -> bytes held
+    var resume: [String: Int64]?
 }
 
 enum Fingerprint {

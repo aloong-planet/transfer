@@ -45,7 +45,7 @@ A Transfer app for the iPhone that talks to Transfer on Windows and macOS over t
 - ios-client::REQ-004/AC-01: The app is on the network while it is in front, and in the background until 5 seconds after the last transfer is over. A transfer that begins within that time is taken like any other.
 - ios-client::REQ-004/AC-02: The screen does not lock by itself during a transfer.
 - ios-client::REQ-004/AC-03: On iOS 26 and later, file transfers that began in front go on in the background until they are over. iOS shows 正在传输文件 / Transferring files with the progress and the number of files left, and reports a failure when a file failed; a declined file is no failure.
-- ios-client::REQ-004/AC-04: When the user ends the background transfer, what is under way fails. When iOS ends it, and on earlier versions when the time iOS allows is over, what is under way waits for the connection (ios-client::REQ-011/AC-02).
+- ios-client::REQ-004/AC-04: When the background transfer ends, whether the user or iOS ends it, and on earlier versions when the time iOS allows is over, what is under way waits for the connection (ios-client::REQ-011/AC-02).
 
 ### ios-client::REQ-005 Language and appearance
 
@@ -101,6 +101,21 @@ A Transfer app for the iPhone that talks to Transfer on Windows and macOS over t
 - Another app holds port 53317: the next free port is used and is the one stated to peers.
 - The computer's certificate is not the saved one: nothing is sent, and the message fails with 证书不匹配 / Certificate mismatch.
 - The app is closed during a transfer: at the next start the message shows as failed, and a request that had no answer as expired.
+
+## Implementation Decisions
+
+Conversations are kept in `messages.json` in the app's Application Support folder, a JSON array with one object per message. Resuming adds these fields and values to a message:
+
+| Field | Type | Meaning | In data written by an earlier version, or read by one |
+|---|---|---|---|
+| `resumeKey` | string, optional | A file's resume key ([ADR-0028](../adr/0028-resume-transfers-by-receiver-offset.md)): a sent file's own, or the one a received file came with | Absent: read as none |
+| `sha256` | string, optional | A received file: the SHA-256 its sender stated | Absent: read as none |
+| `partialPath` | string, optional | A received file that stopped: the name of the file holding its kept bytes, in the `Incoming` folder of Application Support | Absent: read as none |
+| `stoppedAt` | number, optional | When the file's transfer stopped, in seconds since 2001-01-01 00:00 UTC | Absent: read as none; at the start a received file with kept bytes and no time takes the time they were last written |
+| `status` | `{"waiting":{}}` | A file waiting for its connection | An earlier version leaves out a message whose status it does not know |
+| `status` | `{"receiveFailed":{"_0":"cancelled"}}` | A received file its sender cancelled | As above |
+
+At the start, files in the `Incoming` folder that no message names are deleted.
 
 ## Out of Scope
 
