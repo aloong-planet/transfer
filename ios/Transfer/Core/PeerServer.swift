@@ -271,13 +271,27 @@ final class PeerServer {
     /// DELETE upload: the sender cancelled a waiting file (transfer-chat::REQ-012/AC-06)
     private func cancelFile(_ request: HTTPRequest, _ delegate: PeerServerDelegate) -> HTTPResponse {
         guard let query = UploadQuery(request) else { return HTTPResponse(status: 400) }
-        guard let partial = sessions.cancelFile(sessionId: query.session, fileId: query.file, token: query.token) else {
+        guard let partial = sessions.cancelFile(sessionId: query.session, fileId: query.file, token: query.token, now: now()) else {
             return HTTPResponse(status: 404)
         }
         // transfer-chat::REQ-013/AC-02: the bytes held go at once
         if let partial { try? FileManager.default.removeItem(at: partial) }
         delegate.fileFailed(session: query.session, fileId: query.file, .cancelled)
         return HTTPResponse(status: 204)
+    }
+
+    /// The user cancels a waiting file this phone receives (transfer-chat::REQ-012/AC-06): its kept bytes go at once
+    /// (transfer-chat::REQ-013/AC-02), and its sender asking about it learns it. Nil when the file does not wait.
+    func cancelWaiting(session: String, fileId: String) -> SessionManager.OwnCancel? {
+        guard let cancel = sessions.cancelWaiting(sessionId: session, fileId: fileId, now: now()) else { return nil }
+        if let partial = cancel.partial { try? FileManager.default.removeItem(at: partial) }
+        return cancel
+    }
+
+    /// A cancel of this phone's kept from before a restart: its sender asking about the file learns it until the 24
+    /// hours from `stoppedAt` are over (transfer-chat::REQ-012/AC-05, AC-06)
+    func rememberCancel(session: String, fileId: String, token: String, stoppedAt: Date) {
+        sessions.rememberCancel(sessionId: session, fileId: fileId, token: token, stoppedAt: stoppedAt)
     }
 
     private func bytesArrived(session: String, fileId: String, received: Int64, total: Int64, report: Bool) {

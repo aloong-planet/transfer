@@ -76,9 +76,12 @@ extension WholeApp {
         /// The phone, as receiver, takes 300 000 bytes from a sender that resumes; the time in the background ends once
         /// 100 000 of them are kept, and the phone is back in front with the file waiting
         private func withWaitingReceive(
-            _ body: (_ sender: RawSender, _ answer: PrepareUploadResponse, _ data: Data, _ received: () -> Message?) async throws -> Void
+            storage: Storage = Storage(),
+            _ body: (
+                _ model: AppModel, _ sender: RawSender, _ answer: PrepareUploadResponse, _ data: Data, _ received: () -> Message?
+            ) async throws -> Void
         ) async throws {
-            let model = AppModel(usesMulticast: false)
+            let model = AppModel(usesMulticast: false, storage: storage)
             let autoAccept = model.autoAccept
             model.autoAccept = true
             defer { model.autoAccept = autoAccept }
@@ -108,14 +111,14 @@ extension WholeApp {
             await cut.end()
 
             try await backInFront(model)
-            try await body(RawSender(port: model.port, as: own), answer, data, received)
+            try await body(model, RawSender(port: model.port, as: own), answer, data, received)
         }
 
         // ios-client::REQ-011/AC-02, transfer-chat::REQ-012/AC-01, REQ-013/AC-01 on the phone as receiver: the time in
         // the background ends while a file arrives; the file waits with its bytes kept in the app's own data, and once
         // the phone is back in front the sender continues from them
         @Test func aReceiveCutByTheEndOfTheBackgroundTimeWaitsAndGoesOn() async throws {
-            try await withWaitingReceive { sender, answer, data, received in
+            try await withWaitingReceive { _, sender, answer, data, received in
                 let held = try await sender.send(sender.request(answer, "HEAD"))
                 #expect(held.value(forHTTPHeaderField: "Upload-Offset") == "100000")
                 #expect(received()?.status == .transferring)
@@ -130,13 +133,122 @@ extension WholeApp {
         // transfer-chat::REQ-012/AC-06, REQ-013/AC-02 on the phone as receiver: the sender cancels the waiting file; it
         // shows as cancelled and its kept bytes go
         @Test func aWaitingReceiveTheSenderCancelsEnds() async throws {
-            try await withWaitingReceive { sender, answer, _, received in
+            try await withWaitingReceive { _, sender, answer, _, received in
                 let kept = AppFolders.incoming.appendingPathComponent(try #require(received()?.partialPath))
                 let cancelled = try await sender.send(sender.request(answer, "DELETE"))
                 #expect(cancelled.statusCode == 204)
                 #expect(received()?.status == .receiveFailed(.cancelled))
                 #expect(received()?.partialPath == nil)
                 #expect(!FileManager.default.fileExists(atPath: kept.path))
+            }
+        }
+
+        // transfer-chat::REQ-012/AC-06, REQ-013/AC-02 on the phone as receiver, and section D's row for the app that
+        // cancelled being closed before the other side learns of it: the user cancels the waiting file; it shows as
+        // cancelled, its kept bytes go, and its sender asking about it learns it, also after the app started again
+        @Test(arguments: [false, true])
+        func theReceiverCancelsAWaitingFileAndItsSenderLearnsIt(afterARestart restarts: Bool) async throws {
+            try await withStorage { storage in
+                try await withWaitingReceive(storage: storage) { model, sender, answer, _, received in
+                    let message = try #require(received())
+                    let kept = AppFolders.incoming.appendingPathComponent(try #require(message.partialPath))
+                    model.cancel(message)
+                    #expect(received()?.status == .receiveFailed(.cancelled))
+                    #expect(received()?.partialPath == nil)
+                    #expect(!FileManager.default.fileExists(atPath: kept.path))
+                    var asked = sender
+                    var again: AppModel?
+                    if restarts {
+                        model.enterBackground()
+                        let started = AppModel(usesMulticast: false, storage: storage)
+                        again = started
+                        try await backInFront(started)
+                        asked = RawSender(port: started.port, as: sender.info)
+                    }
+                    defer { again?.enterBackground() }
+                    let held = try await asked.send(asked.request(answer, "HEAD"))
+                    #expect(held.statusCode == 410)
+                }
+            }
+        }
+
+        // transfer-chat::REQ-012/AC-06 on the phone as sender: the user cancels the waiting file; it shows as
+        // cancelled, and the receiver, reachable, is told at once and only once
+        @Test func theSenderCancelsAWaitingFileAndTheReceiverIsTold() async throws {
+            try await withStorage { storage in
+                try await withApp(storage: storage) { model, stub, peer in
+                    _ = try await sendThatWaits(model, stub, peer)
+                    model.cancel(try #require(model.conversation(peer).last))
+                    #expect(status(model, peer, .sent) == .failed(.cancelled))
+                    try await until("the receiver told") { stub.failures == [.cancelled] }
+                    try await until("the kept cancel dropped") { storage.loadCancels().isEmpty }
+                    model.resumeRound()
+                    try await settle()
+                    #expect(stub.deletes == 1)
+                }
+            }
+        }
+
+        /// Sends a file that waits, takes its receiver away, and cancels the file: the receiver cannot be told yet.
+        /// Returns when the file stopped, and where the receiver was.
+        private func cancelWhileTheReceiverIsAway(_ model: AppModel, _ stub: StubReceiver, _ peer: String) async throws -> (Date, Int) {
+            _ = try await sendThatWaits(model, stub, peer)
+            let sent = try #require(model.conversation(peer).last)
+            let port = try #require(stub.selfInfo.port)
+            stub.stop()
+            model.cancel(sent)
+            #expect(status(model, peer, .sent) == .failed(.cancelled))
+            // The receiver is told at once, and nothing listens: that attempt ends refused before a receiver is back
+            // at the address, so that it cannot reach the one a test starts there
+            try await Task.sleep(for: .milliseconds(500))
+            return (try #require(sent.stoppedAt), port)
+        }
+
+        // Section D's row for the app that cancelled being closed before the other side learns of it, on the phone as
+        // sender: after it started again, it tells the receiver once that is reachable
+        @Test func aCancelTheReceiverWasNotToldOfIsToldAfterARestart() async throws {
+            try await withStorage { storage in
+                try await withApp(storage: storage) { model, stub, peer in
+                    let (_, port) = try await cancelWhileTheReceiverIsAway(model, stub, peer)
+                    model.enterBackground()
+                    let again = AppModel(usesMulticast: false, storage: storage)
+                    let back = try StubReceiver(statesMarker: true)
+                    try await back.start(exactly: port)
+                    defer { back.stop() }
+                    try await backInFront(again)
+                    defer { again.enterBackground() }
+                    try await until("the receiver reachable") { again.device(peer)?.isOnline == true }
+                    again.resumeRound()
+                    try await until("the receiver told") { back.deletes == 1 }
+                    try await until("the kept cancel dropped") { storage.loadCancels().isEmpty }
+                }
+            }
+        }
+
+        // transfer-chat::REQ-012/AC-05, AC-06 on the phone as sender: a cancel the receiver could not be told of is told
+        // within the file's 24 hours from its stop, and dropped untold after them
+        @Test(arguments: [(LocalSend.waitLimit - 1, true), (LocalSend.waitLimit, false)])
+        func aSentCancelIsToldOnlyWithinTheFilesTwentyFourHours(after: TimeInterval, told: Bool) async throws {
+            try await withStorage { storage in
+                try await withApp(storage: storage) { model, stub, peer in
+                    let (stopped, port) = try await cancelWhileTheReceiverIsAway(model, stub, peer)
+                    let back = try StubReceiver(statesMarker: true)
+                    try await back.start(exactly: port)
+                    defer { back.stop() }
+                    if told {
+                        try await until("the receiver told") {
+                            model.resumeRound(now: stopped + after)
+                            return back.deletes == 1
+                        }
+                    } else {
+                        try await until("the kept cancel dropped") {
+                            model.resumeRound(now: stopped + after)
+                            return storage.loadCancels().isEmpty
+                        }
+                        try await settle()
+                        #expect(back.deletes == 0)
+                    }
+                }
             }
         }
 
@@ -197,6 +309,27 @@ struct WaitingSendTests {
         #expect(answer.step == step)
     }
 
+    // transfer-chat::REQ-012/AC-06: a cancel is told once the receiver's answer shows it knows of it
+    @Test(arguments: [
+        (CancelAnswer.status(204), true), (.status(404), true),
+        (.status(409), false), (.status(403), false), (.status(500), false), (.unreachable, false)
+    ])
+    func aCancelIsToldOnAnAnswerThatKnowsOfIt(_ answer: CancelAnswer, _ told: Bool) {
+        #expect(answer.isTold == told)
+    }
+
+    // transfer-chat::REQ-012/AC-06: only a waiting file has 取消 / Cancel, on both sides
+    @Test(arguments: [
+        (Message.Status.waiting, true), (.transferring, false), (.awaitingAnswer, false), (.done, false),
+        (.failed(.interrupted), false), (.receiveFailed(.cancelled), false)
+    ])
+    func onlyAWaitingFileCanBeCancelled(_ status: Message.Status, _ cancellable: Bool) {
+        for direction in [Message.Direction.sent, .received] {
+            let message = Message(direction: direction, peer: "p", content: .file(name: "a.bin", size: 1, path: nil), status: status)
+            #expect(message.canBeCancelled == cancellable)
+        }
+    }
+
     // transfer-chat::REQ-012/AC-05: the 24 hours count from when the file stopped
     @Test func aWaitingSendIsOverAfterItsTwentyFourHours() {
         let stopped = Date(timeIntervalSinceReferenceDate: 1000)
@@ -231,5 +364,25 @@ struct StoredMessagesTests {
         (cancelled.id, cancelled.status) = (UUID(), .receiveFailed(.cancelled))
         Storage(folder: folder).save(messages: [waiting, cancelled])
         #expect(Storage(folder: folder).loadMessages() == [waiting, cancelled])
+    }
+
+    /// The kept cancels (section D) come back as written; an entry an earlier or later version wrote that this one
+    /// cannot read is left out, and the rest still read
+    @Test func keptCancelsReadBackAndAnUnreadableEntryIsLeftOut() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let stopped = Date(timeIntervalSinceReferenceDate: 1000)
+        let sent = KeptCancel(direction: .sent, peer: "AAAA", sessionId: "s1", fileId: "f1", token: "t1", stoppedAt: stopped)
+        let received = KeptCancel(direction: .received, peer: "BBBB", sessionId: "s2", fileId: "f2", token: "t2", stoppedAt: stopped)
+        Storage(folder: folder).save(cancels: [sent, received])
+        #expect(Storage(folder: folder).loadCancels() == [sent, received])
+
+        let written = #"""
+        [{"direction":"sent","peer":"AAAA","sessionId":"s1","fileId":"f1","token":"t1","stoppedAt":1000},
+         {"direction":"elsewhere","peer":"CCCC","sessionId":"s3","fileId":"f3","token":"t3","stoppedAt":1000}]
+        """#
+        try Data(written.utf8).write(to: folder.appendingPathComponent("cancels.json"))
+        #expect(Storage(folder: folder).loadCancels() == [sent])
     }
 }

@@ -60,6 +60,11 @@ final class AppModel: PeerServerDelegate {
     @ObservationIgnored private var flowing: Set<UUID> = []
     @ObservationIgnored private var resumingPeers: Set<String> = []
     @ObservationIgnored private var resumer: Task<Void, Never>?
+    /// Files the user cancelled while they waited, by "session\nfile", until the other side knows of it
+    /// (transfer-chat::REQ-012/AC-06); saved at every change, so that a restart keeps them
+    @ObservationIgnored private var keptCancels: [String: KeptCancel] = [:]
+    /// The kept cancels of sent files whose receiver is being told
+    @ObservationIgnored private var telling: Set<String> = []
     @ObservationIgnored private lazy var lanes = SendLanes(
         resolve: { [weak self] peer in
             self?.device(peer).map {
@@ -111,6 +116,16 @@ final class AppModel: PeerServerDelegate {
         where !kept.contains(url.lastPathComponent) {
             try? FileManager.default.removeItem(at: url)
         }
+        // A cancel the other side did not learn of yet outlives the restart for its 24 hours (transfer-chat section D)
+        let cancels = storage.loadCancels()
+        let now = Date()
+        for cancel in cancels where !cancel.isOver(at: now) {
+            keptCancels[cancel.key] = cancel
+            if cancel.direction == .received {
+                peerServer.rememberCancel(session: cancel.sessionId, fileId: cancel.fileId, token: cancel.token, stoppedAt: cancel.stoppedAt)
+            }
+        }
+        if keptCancels.count != cancels.count { saveCancels() }
         peerServer.delegate = self
         activity.onExpired = { [weak self] in self?.backgroundTimeEnded() }
         notifier.onOpen = { [weak self] in self?.requestedPeer = $0 }
@@ -564,6 +579,7 @@ final class AppModel: PeerServerDelegate {
     /// One retry round (transfer-chat::REQ-012/AC-02, transfer-chat::REQ-012/AC-05): a file past its 24 hours fails as
     /// interrupted; the waiting files of each device that is online go on in that device's attachment lane.
     func resumeRound(now: Date = Date()) {
+        tellCancels(now: now)
         for (id, waiting) in waitingSends where !flowing.contains(id) && waiting.isOver(at: now) {
             waitingSends[id] = nil
             finish(id, .failed(.interrupted))
@@ -624,6 +640,70 @@ final class AppModel: PeerServerDelegate {
         if (progress[id] ?? 0) > before { next.stoppedAt = Date() }
         settle(id, outcome, next)
         transfersChanged()
+    }
+
+    // MARK: Cancelling
+
+    /// Cancels a waiting file (transfer-chat::REQ-012/AC-06). A sent one's receiver is told once it is reachable; a
+    /// received one's kept bytes go at once (transfer-chat::REQ-013/AC-02) and its sender learns it when it asks.
+    func cancel(_ message: Message) {
+        guard message.canBeCancelled else { return }
+        switch message.direction {
+        case .sent:
+            guard let waiting = waitingSends[message.id], !flowing.contains(message.id) else { return }
+            waitingSends[message.id] = nil
+            finish(message.id, .failed(.cancelled))
+            keep(KeptCancel(
+                direction: .sent, peer: waiting.peer, sessionId: waiting.session, fileId: waiting.fileId,
+                token: waiting.token, stoppedAt: waiting.stoppedAt
+            ))
+            tellCancels(now: Date())
+        case .received:
+            guard let key = waitingReceives.first(where: { $0.value == message.id })?.key,
+                  let slash = key.firstIndex(of: "/") else { return }
+            let session = String(key[..<slash]), fileId = String(key[key.index(after: slash)...])
+            guard let cancel = peerServer.cancelWaiting(session: session, fileId: fileId) else { return }
+            waitingReceives[key] = nil
+            update(message.id) { $0.partialPath = nil }
+            finish(message.id, .receiveFailed(.cancelled))
+            keep(KeptCancel(
+                direction: .received, peer: message.peer, sessionId: session, fileId: fileId, token: cancel.token,
+                stoppedAt: cancel.stoppedAt
+            ))
+        }
+    }
+
+    /// Tells the receivers that can be reached of the sent files cancelled meanwhile; a kept cancel past the file's 24
+    /// hours goes (transfer-chat::REQ-012/AC-05)
+    private func tellCancels(now: Date) {
+        for (key, cancel) in keptCancels where cancel.isOver(at: now) && !telling.contains(key) {
+            keptCancels[key] = nil
+            saveCancels()
+        }
+        for (key, cancel) in keptCancels where cancel.direction == .sent && !telling.contains(key) {
+            guard let device = device(cancel.peer), device.isOnline else { continue }
+            telling.insert(key)
+            let target = PeerClient.Target(
+                address: PeerAddress(host: device.address, port: device.port), fingerprint: cancel.peer, session: cancel.sessionId
+            )
+            Task {
+                let answer = await client.cancel(target, fileId: cancel.fileId, token: cancel.token)
+                telling.remove(key)
+                if answer.isTold, keptCancels[key] == cancel {
+                    keptCancels[key] = nil
+                    saveCancels()
+                }
+            }
+        }
+    }
+
+    private func keep(_ cancel: KeptCancel) {
+        keptCancels[cancel.key] = cancel
+        saveCancels()
+    }
+
+    private func saveCancels() {
+        storage.save(cancels: keptCancels.values.sorted { $0.key < $1.key })
     }
 
     private func sendProgress(_ fileId: String, _ fraction: Double) {

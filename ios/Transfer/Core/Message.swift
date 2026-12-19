@@ -44,6 +44,27 @@ struct Message: Identifiable, Codable, Equatable, Sendable {
     }
 
     var isUnfinished: Bool { status == .transferring || status == .waiting || status == .awaitingAnswer }
+
+    /// Only a waiting file can be cancelled, on both sides (transfer-chat::REQ-012/AC-06)
+    var canBeCancelled: Bool { status == .waiting }
+}
+
+/// A file the user cancelled while it waited, kept until the other side knows of it (transfer-chat::REQ-012/AC-06):
+/// a sent file's until its receiver has been told, a received file's to answer its sender, either at most for the 24
+/// hours from the file's stop (transfer-chat::REQ-012/AC-05). It outlives a restart of the app.
+struct KeptCancel: Codable, Equatable, Sendable {
+    enum Direction: String, Codable, Sendable { case sent, received }
+    let direction: Direction
+    /// The other device's fingerprint
+    let peer: String
+    let sessionId: String
+    let fileId: String
+    let token: String
+    let stoppedAt: Date
+
+    var key: String { "\(sessionId)\n\(fileId)" }
+
+    func isOver(at now: Date) -> Bool { now.timeIntervalSince(stoppedAt) >= LocalSend.waitLimit }
 }
 
 enum AppFolders {
@@ -140,10 +161,12 @@ struct HostInput: Equatable {
 struct Storage {
     private let devicesURL: URL
     private let messagesURL: URL
+    private let cancelsURL: URL
 
     init(folder: URL = AppFolders.support) {
         devicesURL = folder.appendingPathComponent("devices.json")
         messagesURL = folder.appendingPathComponent("messages.json")
+        cancelsURL = folder.appendingPathComponent("cancels.json")
     }
 
     private struct Lenient<T: Decodable>: Decodable {
@@ -158,7 +181,9 @@ struct Storage {
 
     func loadDevices() -> [Device] { load(devicesURL) }
     func loadMessages() -> [Message] { load(messagesURL) }
+    func loadCancels() -> [KeptCancel] { load(cancelsURL) }
 
     func save(devices: [Device]) { try? JSONEncoder().encode(devices).write(to: devicesURL, options: .atomic) }
     func save(messages: [Message]) { try? JSONEncoder().encode(messages).write(to: messagesURL, options: .atomic) }
+    func save(cancels: [KeptCancel]) { try? JSONEncoder().encode(cancels).write(to: cancelsURL, options: .atomic) }
 }
