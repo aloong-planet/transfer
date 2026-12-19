@@ -1,6 +1,6 @@
 # iPhone app
 
-> Related: ADR-0002 (a device is identified by the fingerprint of its certificate) · ADR-0004 (HTTPS with pinned self-signed certificates) · ADR-0005 (no subnet scanning) · ADR-0020 (idle timeouts) · ADR-0026 (how the iPhone app finds devices) · ADR-0027 (background transfers and notifications)
+> Related: ADR-0002 (a device is identified by the fingerprint of its certificate) · ADR-0004 (HTTPS with pinned self-signed certificates) · ADR-0005 (no subnet scanning) · ADR-0020 (idle timeouts) · ADR-0026 (how the iPhone app finds devices) · ADR-0027 (background transfers and notifications) · ADR-0028 (resuming an interrupted transfer)
 
 ## Problem Statement
 An iPhone cannot exchange messages or files with a Windows computer directly; they go through another app's servers.
@@ -45,7 +45,7 @@ A Transfer app for the iPhone that talks to Transfer on Windows and macOS over t
 - ios-client::REQ-004/AC-01: The app is on the network while it is in front, and in the background until 5 seconds after the last transfer is over. A transfer that begins within that time is taken like any other.
 - ios-client::REQ-004/AC-02: The screen does not lock by itself during a transfer.
 - ios-client::REQ-004/AC-03: On iOS 26 and later, file transfers that began in front go on in the background until they are over. iOS shows 正在传输文件 / Transferring files with the progress and the number of files left, and reports a failure when a file failed; a declined file is no failure.
-- ios-client::REQ-004/AC-04: When iOS or the user ends the background transfer, and on earlier versions when the time iOS allows is over, what is under way fails.
+- ios-client::REQ-004/AC-04: When the user ends the background transfer, what is under way fails. When iOS ends it, and on earlier versions when the time iOS allows is over, what is under way waits for the connection (ios-client::REQ-011/AC-02).
 
 ### ios-client::REQ-005 Language and appearance
 
@@ -88,6 +88,11 @@ A Transfer app for the iPhone that talks to Transfer on Windows and macOS over t
 - ios-client::REQ-010/AC-03: 全部 / All, 图片与视频 / Photos & Videos, 文件 / Documents and 其他 / Other narrow the list by the file name's extension: documents are PDF, text, word processing, spreadsheets, presentations, e-books, archives and installers; audio and whatever is not recognized is other. Photos and videos are shown as a grid of pictures.
 - ios-client::REQ-010/AC-04: Search narrows the chosen kind to the files whose name, or whose device's name, contains what was typed. Among the files of one device it goes by the file name only.
 - ios-client::REQ-010/AC-05: A file deleted or added in the Files app is gone from or in the list when the user comes back to Transfer.
+
+### ios-client::REQ-011 Resuming an interrupted transfer
+
+- ios-client::REQ-011/AC-01: Sending and receiving, the phone waits for a broken connection, keeps the bytes of a file that stopped, and resumes, as [transfer-chat::REQ-012](transfer-chat.md), [transfer-chat::REQ-013](transfer-chat.md), [transfer-chat::REQ-014/AC-04](transfer-chat.md) to [transfer-chat::REQ-014/AC-06](transfer-chat.md) and [transfer-chat::REQ-015](transfer-chat.md) say.
+- ios-client::REQ-011/AC-02: A transfer under way when iOS suspends the app, or ends its background transfer, waits for the connection and continues once the app is in front again; it does not count as the app being closed.
 
 ## Failure Modes and Boundaries
 

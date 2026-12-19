@@ -19,7 +19,7 @@ We choose **option 1**, and remove the memory ceiling with it, since only fixing
 - The sender computes sha256 chunk by chunk, so peak memory does not depend on file size.
 - The receiving session's idle timer refreshes on every byte, on the write-to-disk path and on the idempotent-retransmit path that discards the body alike, and every new path that receives or sends upload bytes refreshes it too.
 - The sender's timeout for one upload is an idle timeout of 45 seconds, not a 5-minute total.
-- The order of the two ends' thresholds is locked into a guard test: the sender's must exceed the receiver's upper bound for judging idle, `T_IDLE_MS + T_SWEEP_MS` (the sweep interval is part of it), plus a 5-second margin. The session's owner, the receiver, then cleans up first and the sender gets a clear connection error, where the other way round the sender gives up first and the receiver keeps an orphan session holding the single-session lock until its own timeout.
+- The order of the two ends' thresholds is locked into a guard test: the sender's must exceed the receiver's upper bound for judging idle, `T_IDLE_MS + T_SWEEP_MS` (the sweep interval is part of it), plus a 5-second margin. The session's owner, the receiver, then lets go of the broken upload and its single-session lock first (ADR-0028), where the other way round the sender gives up first and the receiver keeps an orphan session holding the single-session lock until its own timeout.
 
 ## Consequences
 

@@ -3,6 +3,7 @@
 > 关联决策:[ADR-0003](../adr/0003-chat-persistence-node-sqlite.md)(聊天持久化)、
 > [ADR-0004](../adr/0004-https-self-signed-tofu.md)(TOFU pinning)、
 > [ADR-0020](../adr/0020-upload-idle-timeout-not-total.md)(超时改空闲语义)
+> [ADR-0028](../adr/0028-resume-transfers-by-receiver-offset.md) (resuming an interrupted transfer)
 >
 > ⚠️ **这是一份存量逆向 spec**:模块先有实现、后补 spec(2026-08-21)。下面的边界穷举取自
 > 三个独立来源——现行实现、`docs/DESIGN.md` 早期的失败模式表、以及**测试用例名**(它们记录的是
@@ -118,6 +119,37 @@ The thumbnail's tooltip reads 点击查看原图 · 右键或长按可复制、�
 | Document | doc, docx, txt, md, rtf | `file-text` |
 | Spreadsheet | xls, xlsx, csv | `file-spreadsheet` |
 
+### transfer-chat::REQ-012 A broken transfer waits for its connection
+
+Between two Transfer apps that both resume transfers (transfer-chat::REQ-015), on the desktop and on the iPhone alike:
+
+- transfer-chat::REQ-012/AC-01: When the connection of a file transfer breaks before every accepted file has arrived, the transfer does not fail. Each side, once its idle timeout (ADR-0020) expires or its connection fails, shows every file not yet received with its progress bar where it stopped and 等待连接… / Waiting for connection… in place of the speed. Files already received stay received.
+- transfer-chat::REQ-012/AC-02: A waiting file continues by itself as soon as the two apps reach each other again, without asking the receiver again, from the bytes the receiver holds; its progress bar goes on from where it stopped.
+- transfer-chat::REQ-012/AC-03: The sender may come back from another address on the LAN: a waiting file continues as long as the sender presents that file's token. A file in progress keeps the rule that the token and the address must both match (section B).
+- transfer-chat::REQ-012/AC-04: A waiting transfer does not keep the receiver busy: a request from another device meanwhile is asked or accepted as usual. When the waiting transfer could continue while the receiver is busy with another request (section A), it goes on waiting until that one is over.
+- transfer-chat::REQ-012/AC-05: A file waits for at most 24 hours from when it stopped. Then it fails on both sides with 传输中断 / Transfer interrupted.
+- transfer-chat::REQ-012/AC-06: Only a waiting file has the text button 取消 / Cancel, on both sides; pressing it ends that file as 已取消 / Cancelled, and the receiver deletes the bytes it holds. The other side shows the file as 已取消 / Cancelled once the two apps reach each other again; until then it goes on waiting.
+- transfer-chat::REQ-012/AC-07: When an app is closed, its waiting files and the files it was transferring show as failed with 传输中断 / Transfer interrupted at its next start. The other side goes on waiting until it reaches the app again and finds the transfer gone, when it shows 传输中断 / Transfer interrupted, until a resend takes the file over (transfer-chat::REQ-014/AC-05), or until the 24 hours of transfer-chat::REQ-012/AC-05 are over.
+
+### transfer-chat::REQ-013 The receiver keeps a partial file
+
+- transfer-chat::REQ-013/AC-01: The bytes of a file that stopped before it was complete, whether waiting or failed, are kept for 24 hours from when the transfer stopped, then deleted, also when the app was not running at that moment (at its next start). On the desktop they stay in the folder the file was being received into, under a temporary name ending in `.part`; on the iPhone they are in the app's own data and not in the app's folder in the Files app.
+- transfer-chat::REQ-013/AC-02: The kept bytes are deleted at once when the file is cancelled (transfer-chat::REQ-012/AC-06), and when the completed file's SHA-256 differs from the sender's, which fails it as in section C.
+- transfer-chat::REQ-013/AC-03: A resumed file is completed in the folder its kept bytes are in, even when the receive folder was changed meanwhile; later files go to the receive folder in force. When that folder is no longer available, the file starts from zero in the receive folder in force.
+
+### transfer-chat::REQ-014 Resending a failed message
+
+- transfer-chat::REQ-014/AC-01: On the desktop a sent message that failed, text or file, has the text button 重新发送 / Resend. A declined message has none.
+- transfer-chat::REQ-014/AC-02: Pressing it removes the failed message and sends its text, or its file only, again to the same device as a new message at the bottom of the conversation, after the sends to that device already queued (section D).
+- transfer-chat::REQ-014/AC-03: The resend is asked or accepted without asking as any send is (transfer-chat::REQ-008).
+- transfer-chat::REQ-014/AC-04: A resent file continues from the bytes the receiver still holds for it (transfer-chat::REQ-013) when its size and SHA-256 are what they were; otherwise it starts from zero. This holds for 重新发送 / Send again on the iPhone too ([ios-client::REQ-002/AC-05](ios-client.md)).
+- transfer-chat::REQ-014/AC-05: When the receiver still shows that file's earlier transfer as waiting, that message is removed once the resend takes over its bytes, and only the new message remains.
+- transfer-chat::REQ-014/AC-06: Dropping, pasting or choosing the same file again is a new send and starts from zero.
+
+### transfer-chat::REQ-015 Resuming needs both ends to be Transfer (direct acceptance)
+
+transfer-chat::REQ-012, transfer-chat::REQ-013, transfer-chat::REQ-014/AC-04 and transfer-chat::REQ-014/AC-05 apply only when both ends answer the resume extension (ADR-0028). With a peer that does not, such as another LocalSend app, a file whose connection breaks fails once the idle timeout expires and its temporary file is deleted, and a resend starts from zero.
+
 ## 失败模式与边界穷举
 
 标注约定:**〔测〕**=有自动化用例驱动;**〔门〕**=由门禁/护栏守住;**〔缺〕**=已知未覆盖,理由见「已知缺口」;**〔人工〕**=manual check with a reviewable record (screenshot or measurement).
@@ -142,18 +174,20 @@ The thumbnail's tooltip reads 点击查看原图 · 右键或长按可复制、�
 
 | 边界 | 期望行为 | 覆盖 |
 |---|---|---|
-| 挂起期(尚未接受)就来传文件 | 403——此时还没有有效 token | 〔测〕 |
+| 挂起期(尚未接受)就来传文件 | 403 | 〔测〕 |
 | token / 来源 IP / 文件标识 任一不匹配 | 403 | 〔测〕 |
 | 多个文件同时传 | 各传各的,互不干扰;**全部收完**才算这次传输完成 | 〔测〕 |
 | 重复传一个**已经收到**的文件 | 幂等:丢弃重复内容,不重复落盘,仍回成功 | 〔测〕 |
-| 单个文件传输耗时超过空闲阈值 | **不算空闲**。凡消费请求体的路径都要刷新计时器——包括上面那条把内容直接丢弃的幂等路径,漏一条,该路径上的长传输会被静默清掉,而同会话其他文件跟着陪葬 | 〔测〕 |
-| 真的没有字节在动 | 仍必须按空闲清理——修误判很容易滑成把闸拆了,两者在正向用例上表现一模一样 | 〔测〕 |
-| 发送方那侧长时间没有字节被传输层接受 | 按空闲失败。注意这个信号**比"每个 chunk 一次"粗得多**(见 ADR-0020),定阈值要按"已缓冲字节 ÷ 对端消费速率"估 | 〔测〕 |
-| 对端收完了却迟不回应 | 仍要失败——这是防"接收方异常挂起时发送方永挂" | 〔测〕 |
-| 两端同时判定超时 | 序关系锁死:发送方阈值 > 接收方判空闲的**上界**(含扫描粒度)+ 余量,让会话的所有者先清理 | 〔门〕 |
+| 单个文件传输耗时超过空闲阈值 | **不算空闲**:收到的每个字节都算有字节在动,包括上面那条被丢弃的重复内容 | 〔测〕 |
+| 真的没有字节在动 | 按空闲处理,见「传输中途连接断开」 | 〔测〕 |
+| 发送方那侧长时间没有字节被传输层接受 | 按空闲处理,见「传输中途连接断开」 | 〔测〕 |
+| 对端收完了却迟不回应 | 按空闲处理,见「传输中途连接断开」 | 〔测〕 |
+| 两端同时判定超时 | 接收方先放手,两端阈值的序关系见 ADR-0020 | 〔门〕 |
 | 传输中途发送方主动取消 | 停止接收、删除临时文件、清理会话、通知本地界面 | 〔测〕 |
-| 取消时某个文件**已经落盘完成** | 删不掉(已不在临时名之列)。落盘完成后会校验会话是否还在,不在则不上报完成,避免"取消后又说成功" | 〔测〕 |
-| 传输中途连接断开 | 由空闲超时清理,临时文件随之删除 | 〔测〕 |
+| 取消时某个文件**已经落盘完成** | 该文件留下;取消之后才落盘完成的文件不报告为已接收 | 〔测〕 |
+| 传输中途连接断开 | transfer-chat::REQ-012;对端不支持续传时 transfer-chat::REQ-015 | 〔测〕 |
+| A waiting file whose original the sender deleted or moved meanwhile | It fails on the sender's side as section D's local-file row says, and the receiver goes on waiting as transfer-chat::REQ-012/AC-07 says for a transfer it finds gone | 〔测〕 |
+| A waiting file whose original the sender changed meanwhile | It continues, and the completed file fails its SHA-256 check (transfer-chat::REQ-013/AC-02); a resend then starts from zero | 〔测〕 |
 
 ### C. 落盘
 
@@ -274,6 +308,27 @@ Image copy and orientation (transfer-chat::US-001, transfer-chat::REQ-001 to REQ
 - **The menu is placed by a pure function** of the pointer position, the menu's measured size and the window size: flip left / up when crossing the right / bottom edge, then clamp to a 4px margin. The menu is measured where its width is not constrained, so it never wraps before being placed.
 - **Copy text**: one new dictionary entry for the menu item and the reworded tooltip, each in zh and en.
 
+Resuming an interrupted transfer (transfer-chat::REQ-012 to transfer-chat::REQ-015, ADR-0028). The extension adds to LocalSend v2; a peer that does not know it ignores the added fields and never makes the added requests:
+
+| Exchange | Contract |
+|---|---|
+| `POST /api/localsend/v2/prepare-upload`, request | Each entry of `files` from a Transfer sender carries `resumeKey`, a random string made for that file when it is first sent and carried by a resend of it (transfer-chat::REQ-014/AC-04), never by another send. |
+| `POST /api/localsend/v2/prepare-upload`, answer | A receiver that resumes adds `resume`, an object from each accepted file's `fileId` to the number of bytes it holds for that file under the sender's fingerprint and `resumeKey`, with the same size and `sha256` (0 when it holds none). A sender that finds `resume` treats the receiver as one that resumes. |
+| `HEAD /api/localsend/v2/upload?sessionId=…&fileId=…&token=…` | Asks how many bytes the receiver holds. 204 with the header `Upload-Offset: <bytes>`; 409 while the receiver is busy with another request (transfer-chat::REQ-012/AC-04); 410 when the file was cancelled; 404 when the receiver no longer knows the session or the file. The address is not checked for a waiting file (transfer-chat::REQ-012/AC-03). |
+| `POST /api/localsend/v2/upload?…` with the header `Upload-Offset: <bytes>` | The body is the file from that byte on. 409 with `Upload-Offset` set to the bytes held when it differs from them. A request without the header is a plain upload from the first byte, and the receiver drops any bytes it held for the file. |
+| `DELETE /api/localsend/v2/upload?sessionId=…&fileId=…&token=…` | The sender cancelled that waiting file (transfer-chat::REQ-012/AC-06); sent once the receiver is reachable again. 204, and 404 when the receiver no longer knows it. |
+
+Persisted on the desktop: four nullable columns of the messages table (ADR-0021). A version that does not know `waiting`, `interrupted` or `cancelled` reads them as values outside the union, which section H covers.
+
+| Column | Type | Meaning |
+|---|---|---|
+| `resume_key` | TEXT | A sent file: the `resumeKey` it carries. A received file: the sender's `resumeKey`. |
+| `partial_path` | TEXT | A received file that stopped before it was complete: where its kept bytes are, while they are kept. |
+| `sha256` | TEXT | A received file: the SHA-256 the sender stated, which a resend must match to continue. |
+| `stopped_at` | INTEGER | Milliseconds since the epoch when the file's transfer stopped, from which the 24 hours of transfer-chat::REQ-012/AC-05 and transfer-chat::REQ-013/AC-01 count. |
+
+`status` gains `waiting`, and `error_reason` gains `interrupted` (传输中断 / Transfer interrupted) and `cancelled` (已取消 / Cancelled). At start a `waiting` message turns `failed` with `interrupted`.
+
 ## 测试决策
 
 - **Image copy is tested end to end in a real Electron instance, through the menu** (seam chosen by the user, 2026-10-22). Quiet test instances run no discovery, so the test opens a chat itself: the app runs on a temporary user-data directory whose message store is seeded with image messages pointing at fixture files the test generates (a PNG, and a JPEG whose EXIF is shaped like a real phone photo's but tagged with a non-default orientation), and the main process then sends the renderer a device-list update — the channel discovery uses in the product — naming the peer of those messages. The test opens that chat, right-clicks a thumbnail, chooses 复制图片 and reads the system clipboard back from the main process to check the copied image's size and orientation. The same setup checks the menu's items and order, the tooltip (in both languages), the edge flip, and the thumbnail's orientation and width. The hidden test window takes no real pointer input, so right-clicks and clicks are dispatched as DOM events.
@@ -289,9 +344,10 @@ Image copy and orientation (transfer-chat::US-001, transfer-chat::REQ-001 to REQ
 
 ## 明确不做的
 
-- **断点续传**:中断即整体重发。
 - **独立的传输历史页面**:历史就是聊天流。
 - **取消已落盘的文件**:取消只能删掉还没写完的。
+- **Cancelling a file while it is being transferred**: only a waiting file has 取消 / Cancel (transfer-chat::REQ-012/AC-06): a transfer in progress ends by itself, a waiting one can last up to 24 hours.
+- **Resending a declined message on the desktop**: the receiver declined it; to offer it again the user sends the file again, from zero.
 - **一次性 token / 防重放**:同 token 重传已收文件按幂等处理;跨会话的 token 因绑定会话与来源 IP 而自然失效。
 - **防主动冒充**:身份广播本身是明文,同网段的主动攻击者可以冒充任意对端(与官方 LocalSend 同级局限,见 ADR-0004)。**接收确认是唯一的人肉防线**,请在可信局域网使用。
 - **PIN 校验**:只识别对端要求 PIN 并提示,不实现。
