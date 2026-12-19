@@ -157,8 +157,9 @@ On the desktop and on the iPhone alike ([ios-client::REQ-002/AC-04](ios-client.m
 
 - transfer-chat::REQ-016/AC-01: Sends from this device to one device go in two lanes: the text lane for text messages, and the attachment lane for everything sent as files, images, screenshots and pasted images included, and a text sent as a file (section E). Within a lane the sends to that device go out one after another in the order they were made. The two lanes do not wait for each other, so a text sent after an attachment can reach the receiver before it.
 - transfer-chat::REQ-016/AC-02: A waiting file (transfer-chat::REQ-012) does not hold its device's attachment lane: the next attachment to that device goes out at once.
-- transfer-chat::REQ-016/AC-03: The receiver takes a text message whatever its single session is doing: while it asks the user about a request, and while it receives files, from the same device or another.
+- transfer-chat::REQ-016/AC-03: The receiver takes a text message whatever its single session is doing: while it asks the user about a request, and while it receives files, from the same device or another. A request awaiting the user's answer stays as it was when a text arrives, also one from the text's own device.
 - transfer-chat::REQ-016/AC-04: When a receiver refuses a text message as busy while an attachment send from this device to it is being asked about or transferred, the text is sent again by itself once that send is over: delivered, failed, declined, expired or waiting. With no such send in progress, busy fails the text (section D).
+- transfer-chat::REQ-016/AC-05: Transfer states in its device info that it takes texts alongside files. Toward a receiver whose last device info did not state it, a text waits while an attachment send from this device to that receiver awaits the receiver's answer; once that send is transferring, transfer-chat::REQ-016/AC-04 applies.
 
 ## 失败模式与边界穷举
 
@@ -170,7 +171,7 @@ On the desktop and on the iPhone alike ([ios-client::REQ-002/AC-04](ios-client.m
 |---|---|---|
 | 首个协商请求到达 | 创建挂起会话,在聊天流里问用户,占用单会话锁 | 〔测〕 |
 | 会话占用期间,**别的设备**再来发文件 | 返回 busy(409),不打断进行中的会话 | 〔测〕 |
-| 会话占用期间,**同一设备同一身份**重试 | 覆盖旧的挂起会话,不返回 409 | 〔测〕 |
+| 会话占用期间,**同一设备同一身份**重试文件请求 | 覆盖旧的挂起会话,不返回 409;同一设备发来的文本不算重试(transfer-chat::REQ-016/AC-03) | 〔测〕 |
 | 用户全部接受 | 为每个文件各发一个 token,进入传输态 | 〔测〕 |
 | 用户**部分**接受 | 只为被接受的文件发 token;待收集合 = 拿到 token 的那批,**不是**请求列表全集 | 〔测〕 |
 | 用户拒绝 | 403,立即清理会话 | 〔测〕 |
@@ -327,6 +328,8 @@ Resuming an interrupted transfer (transfer-chat::REQ-012 to transfer-chat::REQ-0
 | `HEAD /api/localsend/v2/upload?sessionId=…&fileId=…&token=…` | Asks how many bytes the receiver holds. 204 with the header `Upload-Offset: <bytes>`; 409 while the receiver is busy with another request (transfer-chat::REQ-012/AC-04); 410 when the file was cancelled; 404 when the receiver no longer knows the session or the file. The address is not checked for a waiting file (transfer-chat::REQ-012/AC-03). |
 | `POST /api/localsend/v2/upload?…` with the header `Upload-Offset: <bytes>` | The body is the file from that byte on. 409 with `Upload-Offset` set to the bytes held when it differs from them. A request without the header is a plain upload from the first byte, and the receiver drops any bytes it held for the file. |
 | `DELETE /api/localsend/v2/upload?sessionId=…&fileId=…&token=…` | The sender cancelled that waiting file (transfer-chat::REQ-012/AC-06); sent once the receiver is reachable again. 204, and 404 when the receiver no longer knows it. |
+
+Two lanes (transfer-chat::REQ-016). Every device info Transfer sends, the announcement and the body and answer of `POST /api/localsend/v2/register`, carries `textsAlongsideFiles: true` ([discovery::REQ-001/AC-02](discovery.md)). A device info without that field, or with any other value, does not state it.
 
 Persisted on the desktop: four nullable columns of the messages table (ADR-0021). A version that does not know `waiting`, `interrupted` or `cancelled` reads them as values outside the union, which section H covers.
 
