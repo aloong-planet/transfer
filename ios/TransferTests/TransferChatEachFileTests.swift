@@ -49,5 +49,26 @@ extension WholeApp {
                 #expect(status(ids["left.bin"], model, peer) == .declined)
             }
         }
+
+        // transfer-chat::REQ-012/AC-06, transfer-chat::REQ-018/AC-01: a file shown waiting while another of its send
+        // still goes out can be cancelled, and stays cancelled once the send ends
+        @Test func aFileWaitingWhileItsSendGoesOnCanBeCancelledAndStaysCancelled() async throws {
+            try await withApp(statesMarker: true) { model, stub, peer in
+                let ids = try send(["cut.bin", "held.bin"], model, to: peer)
+                stub.cutsFile = ids["cut.bin"]?.uuidString.lowercased()
+                stub.holdsFile = ids["held.bin"]?.uuidString.lowercased()
+                try await until("the ask") { stub.asks.count == 1 }
+                stub.answer(0, true)
+                try await until("the cut file waiting") { status(ids["cut.bin"], model, peer) == .waiting }
+                try await until("the other upload held") { stub.heldUploads.count == 1 }
+                let waiting = try #require(model.conversation(peer).first { $0.id == ids["cut.bin"] })
+                model.cancel(waiting)
+                #expect(status(ids["cut.bin"], model, peer) == .failed(.cancelled))
+                stub.releaseUploads()
+                try await until("the other file delivered") { status(ids["held.bin"], model, peer) == .done }
+                try await settle()
+                #expect(status(ids["cut.bin"], model, peer) == .failed(.cancelled))
+            }
+        }
     }
 }

@@ -261,9 +261,6 @@ final class PeerClient: @unchecked Sendable {
         await outcome(url, target, fileId, token, offset: offset, progress)
     }
 
-    /// One file's upload to a receiver that resumes. A connection that breaks (a network error, the idle timeout, the
-    /// receiver holding other bytes than offered) makes it wait; a file that cannot be read, or an answer that refuses
-    /// it, fails it.
     /// How a file sent to a receiver that does not resume ended: a broken upload fails it (transfer-chat::REQ-015)
     private func plainOutcome(
         _ url: URL, _ target: Target, _ fileId: String, _ token: String, _ progress: @escaping @Sendable (Double) -> Void
@@ -276,6 +273,9 @@ final class PeerClient: @unchecked Sendable {
         }
     }
 
+    /// One file's upload to a receiver that resumes. A connection that breaks (a network error, the idle timeout, the
+    /// receiver holding other bytes than offered) makes it wait; a file that cannot be read, or an answer that refuses
+    /// it, fails it.
     private func outcome(
         _ url: URL, _ target: Target, _ fileId: String, _ token: String, offset: Int64?,
         _ progress: @escaping @Sendable (Double) -> Void

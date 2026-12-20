@@ -21,6 +21,8 @@ final class StubReceiver: PeerServerDelegate {
     var holdsFile: String?
     /// The id of a file the answer to a request leaves out, as a receiver that accepts only some files does
     var declinesFile: String?
+    /// The id of a file whose upload has its connection dropped as it comes, which makes it wait at a sender that resumes
+    var cutsFile: String?
     private(set) var heldUploads: [CheckedContinuation<Void, Never>] = []
     private(set) var received: [URL] = []
     private(set) var asks: [[String]] = []
@@ -57,6 +59,11 @@ final class StubReceiver: PeerServerDelegate {
         server = HTTPServer(identity: identity.secIdentity) { [weak self] request in
             if request.path == LocalSend.upload, request.method == "DELETE" { await self?.countDelete() }
             if request.path == LocalSend.upload, request.method == "POST" { await self?.uploadCame(request.headers["upload-offset"]) }
+            if request.path == LocalSend.upload, request.method == "POST", let cut = await self?.cutsFile,
+               request.query["fileId"] == cut {
+                request.abort()
+                return HTTPResponse(status: 500, closes: true)
+            }
             if request.path == LocalSend.upload { await self?.beforeUpload(of: request.query["fileId"]) }
             let response = await routes.handle(request)
             if request.path == LocalSend.upload, request.method == "POST" { await self?.uploadEnded() }
