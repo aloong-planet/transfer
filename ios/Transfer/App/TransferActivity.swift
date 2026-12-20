@@ -37,10 +37,21 @@ struct TransferBatch {
     }
 }
 
+/// What keeps the app running in the background while files go over
+@MainActor
+protocol BackgroundActivity: AnyObject {
+    /// iOS or the user ended it before the transfers were over
+    var onExpired: (() -> Void)? { get set }
+    /// iOS keeps the app running
+    var isRunning: Bool { get }
+    func begin()
+    func end()
+}
+
 /// Keeps the app running in the background while files go over, with the progress iOS shows for it (iOS 26 and later).
 /// It can only begin in the foreground, so one activity covers everything until no transfer is left (ADR-0027).
 @MainActor
-final class TransferActivity {
+final class TransferActivity: BackgroundActivity {
     /// iOS or the user ended it before the transfers were over
     var onExpired: (() -> Void)?
     /// iOS keeps the app running

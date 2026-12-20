@@ -190,3 +190,11 @@ private final class RequestBox: @unchecked Sendable {
         if let id { PHImageManager.default().cancelImageRequest(id) }
     }
 }
+
+extension SendFailure {
+    /// Why an item could not be taken from the library: the download from iCloud only when the library stated the item
+    /// is not on the phone, anything else unreadable (ios-client::REQ-002/AC-13)
+    static func ofTaking(_ error: Error) -> SendFailure {
+        error as? SendFailure == .iCloudDownload ? .iCloudDownload : .unreadable
+    }
+}

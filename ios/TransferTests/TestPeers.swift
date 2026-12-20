@@ -154,16 +154,41 @@ final class StubReceiver: PeerServerDelegate {
     func claimKept(fingerprint: String, meta: FileMeta) -> URL? { nil }
 }
 
+/// A folder of its own for the app's saved data, so that a test can start the app again on what it saved
+func withStorage(_ body: (Storage) async throws -> Void) async throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    try await body(Storage(folder: folder))
+}
+
+/// Stands in for the activity that keeps the app running in the background, which iOS grants as soon as it begins
+@MainActor
+final class FakeActivity: BackgroundActivity {
+    var onExpired: (() -> Void)?
+    private(set) var isRunning = false
+    /// The files it covers, as they stand
+    var state: () -> TransferBatch = { TransferBatch(messages: [], progress: [:]) }
+
+    func begin() { isRunning = true }
+    func end() { isRunning = false }
+}
+
 /// The whole app, in front, with a stand-in receiver added as a device
 @MainActor
 func withApp(
     statesMarker: Bool = true, storage: Storage = Storage(), library: PhotoLibrary = PhotoKitLibrary(),
-    _ body: (AppModel, StubReceiver, String) async throws -> Void
+    activity: FakeActivity? = nil, _ body: (AppModel, StubReceiver, String) async throws -> Void
 ) async throws {
     let stub = try StubReceiver(statesMarker: statesMarker)
     let port = try await stub.start()
     defer { stub.stop() }
-    let model = AppModel(usesMulticast: false, storage: storage, library: library)
+    let model = activity.map { fake in
+        AppModel(usesMulticast: false, storage: storage, library: library) { state in
+            fake.state = state
+            return fake
+        }
+    } ?? AppModel(usesMulticast: false, storage: storage, library: library)
     model.enterForeground()
     defer { model.enterBackground() }
     try await until("the phone's server") { model.isRunning }

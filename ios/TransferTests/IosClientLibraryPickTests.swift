@@ -288,12 +288,11 @@ extension WholeApp {
         }
 
         // ios-client::REQ-002/AC-13
-        @Test(arguments: [(true, SendFailure.iCloudDownload), (false, SendFailure.unreadable)])
-        func anItemThatCannotBeTakenFailsWithWhy(inCloud: Bool, failure: SendFailure) async throws {
-            let library = FakeLibrary(["a": .init(name: "IMG_0012.MOV", inCloud: inCloud, fails: true)])
+        @Test func anItemThatCannotBeTakenFailsWithWhy() async throws {
+            let library = FakeLibrary(["a": .init(name: "IMG_0012.MOV", inCloud: true, fails: true)])
             try await withPickApp(library) { model, stub, peer in
                 try await model.sendPicked([pick("a")], to: peer)
-                try await until("the failure") { model.conversation(peer).last?.status == .failed(failure) }
+                try await until("the failure") { model.conversation(peer).last?.status == .failed(.iCloudDownload) }
                 #expect(model.taking.isEmpty)
                 #expect(stub.asks.isEmpty)
             }
@@ -336,6 +335,40 @@ extension WholeApp {
             }
         }
 
+        // ios-client::REQ-004/AC-03: a pick's files are covered from when they appear until they are sent, whether
+        // taken from the library or handed over by the picker
+        @Test(arguments: [true, false])
+        func aPickKeepsTheAppGoingInTheBackgroundUntilItsFilesAreSent(fromLibrary: Bool) async throws {
+            let library = FakeLibrary(["a": .init(name: "IMG_0018.MOV")])
+            library.grantsAccess = fromLibrary
+            let handOver = HandOver("IMG_0018.MOV")
+            handOver.release()
+            let activity = FakeActivity()
+            try await withStorage { storage in try await withApp(storage: storage, library: library, activity: activity) { model, stub, peer in
+                try await model.sendPicked([pick("a", handOver)], to: peer)
+                try await until("the ask") { stub.asks.count == 1 }
+                #expect(activity.isRunning)
+                #expect(activity.state().remaining == 1)
+                stub.answer(0, true)
+                try await until("the file done") { model.conversation(peer).last?.status == .done }
+                #expect(!activity.isRunning)
+            } }
+        }
+
+        // ios-client::REQ-004/AC-05: removing the device ends the taking of its items as a transfer
+        @Test func removingADeviceWhileItsItemIsTakenEndsTheTransfer() async throws {
+            let library = FakeLibrary(["a": .init(name: "IMG_0019.MOV", inCloud: true, held: true)])
+            let activity = FakeActivity()
+            try await withStorage { storage in try await withApp(storage: storage, library: library, activity: activity) { model, _, peer in
+                try await model.sendPicked([pick("a")], to: peer)
+                try await until("the download") { library.isWaiting("a") }
+                #expect(UIApplication.shared.isIdleTimerDisabled)
+                model.removeDevice(try #require(model.device(peer)))
+                try await until("the download stopped") { library.cancelled == ["a"] }
+                try await until("no transfer") { !UIApplication.shared.isIdleTimerDisabled && !activity.isRunning }
+            } }
+        }
+
         // The app closed while an item was taken (ios-client, Failure Modes and Boundaries)
         @Test func anItemTakenWhenTheAppClosedHasFailedAtTheNextStartAndCanBeSentAgain() async throws {
             try await withStorage { storage in
@@ -350,6 +383,16 @@ extension WholeApp {
                 #expect(model.canResend(message))
             }
         }
+    }
+}
+
+/// Why an item could not be taken (ios-client::REQ-002/AC-13)
+struct TakingFailureTests {
+    @Test func saysICloudOnlyWhenTheLibraryStatedTheDownloadFailed() {
+        #expect(SendFailure.ofTaking(SendFailure.iCloudDownload) == .iCloudDownload)
+        #expect(SendFailure.ofTaking(SendFailure.unreadable) == .unreadable)
+        #expect(SendFailure.ofTaking(CocoaError(.fileReadUnknown)) == .unreadable)
+        #expect(SendFailure.ofTaking(CancellationError()) == .unreadable)
     }
 }
 

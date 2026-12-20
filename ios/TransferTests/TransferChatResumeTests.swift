@@ -2,14 +2,6 @@ import Foundation
 import Testing
 @testable import Transfer
 
-/// A folder of its own for the app's saved data, so that a test can start the app again on what it saved
-func withStorage(_ body: (Storage) async throws -> Void) async throws {
-    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-    defer { try? FileManager.default.removeItem(at: folder) }
-    try await body(Storage(folder: folder))
-}
-
 /// Resuming in the whole app (ADR-0028): what the phone does when iOS ends its time in the background in the middle of
 /// a transfer, and what it finds of the previous run at its start. The background task's expiry does not say whether
 /// the user or iOS ended it, and every end waits alike (ios-client::REQ-004/AC-04).

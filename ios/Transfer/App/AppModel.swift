@@ -96,9 +96,12 @@ final class AppModel: PeerServerDelegate {
         }
     )
     @ObservationIgnored private var sendsInProgress = 0
+    /// Picks whose messages show and whose request has not gone out yet
+    @ObservationIgnored private var picksUnderWay = 0
     @ObservationIgnored private var background: UIBackgroundTaskIdentifier = .invalid
     @ObservationIgnored private var inForeground = false
-    @ObservationIgnored private lazy var activity = TransferActivity { [weak self] in
+    @ObservationIgnored private let makeActivity: @MainActor (@escaping () -> TransferBatch) -> BackgroundActivity
+    @ObservationIgnored private lazy var activity = makeActivity { [weak self] in
         guard let self else { return TransferBatch(messages: [], progress: [:]) }
         return TransferBatch(messages: messages.filter { self.batch.contains($0.id) }, progress: progress)
     }
@@ -108,10 +111,15 @@ final class AppModel: PeerServerDelegate {
     @ObservationIgnored private let notifier = Notifier()
     @ObservationIgnored private var saveTask: Task<Void, Never>?
 
-    init(usesMulticast: Bool = true, storage: Storage = Storage(), library: PhotoLibrary = PhotoKitLibrary()) {
+    /// `activity` makes what keeps the app running in the background, from the state of the files it covers
+    init(
+        usesMulticast: Bool = true, storage: Storage = Storage(), library: PhotoLibrary = PhotoKitLibrary(),
+        activity makeActivity: @escaping @MainActor (@escaping () -> TransferBatch) -> BackgroundActivity = { TransferActivity(state: $0) }
+    ) {
         self.usesMulticast = usesMulticast
         self.storage = storage
         self.library = library
+        self.makeActivity = makeActivity
         let defaults = UserDefaults.standard
         let chosenName = defaults.string(forKey: "deviceName")
         deviceName = chosenName ?? PhoneModel.name ?? UIDevice.current.name
@@ -254,8 +262,9 @@ final class AppModel: PeerServerDelegate {
         for id in takes.keys { stopTaking(id, .failed(.interrupted)) }
     }
 
-    /// Taking a picked item from the library counts as a transfer (ios-client::REQ-004/AC-05)
-    private var isTransferring: Bool { sendsInProgress > 0 || !receiving.isEmpty || incoming != nil || !takes.isEmpty }
+    /// A pick counts as a transfer from when its messages show, its taking from the library included
+    /// (ios-client::REQ-004/AC-05), until its request is sent
+    private var isTransferring: Bool { sendsInProgress > 0 || picksUnderWay > 0 || !receiving.isEmpty || incoming != nil }
 
     /// Called with the files of every transfer that begins
     private func filesBegan(_ ids: [UUID]) {
@@ -612,6 +621,7 @@ final class AppModel: PeerServerDelegate {
                 ordered.append((id, Task { await self.taken(id, take, to: peer) }))
             }
         }
+        picksUnderWay += 1
         filesBegan(ordered.map(\.id))
         transfersChanged()
         Task { await sendWhenTaken(ordered, to: peer) }
@@ -636,13 +646,18 @@ final class AppModel: PeerServerDelegate {
             preparing.insert(id)
             return url
         case .failure(let error):
-            finish(id, .failed(error as? SendFailure == .iCloudDownload ? .iCloudDownload : .unreadable))
+            finish(id, .failed(.ofTaking(error)))
             return nil
         }
     }
 
     /// Waits until each item of a pick has been taken, cancelled or has failed, then sends what was taken in one request
     private func sendWhenTaken(_ ordered: [(id: UUID, file: Task<URL?, Never>)], to peer: String) async {
+        // Its request, once sent, is a transfer of its own
+        defer {
+            picksUnderWay -= 1
+            transfersChanged()
+        }
         var files: [(id: UUID, url: URL)] = []
         for (id, file) in ordered {
             if let url = await file.value { files.append((id, url)) }
