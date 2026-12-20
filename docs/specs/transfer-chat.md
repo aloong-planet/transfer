@@ -165,8 +165,16 @@ On the desktop and on the iPhone alike ([ios-client::REQ-002/AC-04](ios-client.m
 
 On the desktop and on the iPhone alike:
 
-- transfer-chat::REQ-017/AC-01: A sent file shows 准备中… / Preparing… in place of 发送中 / Sending until the sending app has read every file of its send to compute its SHA-256 and the request goes to the receiver; from then on it shows 发送中 / Sending until the transfer ends. On the iPhone a file also shows 准备中… / Preparing… while it waits in the attachment lane (transfer-chat::REQ-016/AC-01); on the desktop such a file is not in the conversation yet.
+- transfer-chat::REQ-017/AC-01: A sent file shows 准备中… / Preparing… in place of 发送中 / Sending until the sending app has read every file of its send to compute its SHA-256 and the request goes to the receiver; from then on it shows 发送中 / Sending until its own transfer ends (transfer-chat::REQ-018/AC-01). On the iPhone a file also shows 准备中… / Preparing… while it waits in the attachment lane (transfer-chat::REQ-016/AC-01); on the desktop such a file is not in the conversation yet.
 - transfer-chat::REQ-017/AC-02: A file of the send that cannot be read stops showing 准备中… / Preparing… and fails as section D's local-file row says.
+
+### transfer-chat::REQ-018 Each file of a send ends on its own
+
+On the desktop and on the iPhone alike, with every receiver:
+
+- transfer-chat::REQ-018/AC-01: A sent file shows how it ended as soon as its own upload ends, while the other files of its send go on: 已送达 / Delivered once the receiver has taken it whole, failed with its reason (section D), or waiting (transfer-chat::REQ-012/AC-01). A file that shows 已送达 / Delivered stays so whatever happens to the other files of its send.
+- transfer-chat::REQ-018/AC-02: With a receiver that does not resume (transfer-chat::REQ-015), a file that fails neither stops nor fails the other files of its send: they go on, and each ends as transfer-chat::REQ-018/AC-01 says.
+- transfer-chat::REQ-018/AC-03: A file of the send that the receiver did not accept shows 被拒绝 / Declined as soon as the receiver answers.
 
 ## 失败模式与边界穷举
 
