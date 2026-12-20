@@ -542,7 +542,7 @@ settings.ts            # 自动接收开关+阈值(持久化,复用 identity.jso
 | pending 消息在 App 重启后 | transfer_id 失效,重启时把所有 pending 标为 expired(挂起会话已随进程消失) |
 | **运行中 recv 挂起超时** | **ChatService 自管 timer**(T_ACCEPT_MS)到点 → `finishPending('expired')` → reject resolver(→403)+ 消息标 `expired` + 发 `message:upserted`(②-A:不靠 sweep) |
 | 同一对端并发 prepare-upload | 保留单会话 409;**发送方本地串行化**排队(§11.2.3),撞 409 则标 `failed(busy)` 气泡显示"对方正忙" |
-| 发送方本地文件 upload 前被删、移动或不可读 | 读文件失败按错误码归类:被删或移动(`ENOENT`)→ `failed(file-missing)`,显示"文件已不存在或被移动";没有读取权限(`EACCES`/`EPERM`)→ `failed(no-permission)`。只这一个文件失败,同批其他文件照常发送(transfer-chat spec 第 D 节"本地文件") |
+| 发送方本地文件 upload 前被删、移动或不可读 | 读文件失败按错误码归类:被删或移动(`ENOENT`)→ `failed(file-missing)`,显示"文件已不存在或被移动";没有读取权限(`EACCES`/`EPERM`)→ `failed(no-permission)`。请求发出之后才失败的,只这一个文件失败,同批其他文件照常发送;在读它算 SHA-256 时(请求发出之前)就失败的,整批一起失败,原因同上 |
 | 对端 alias 变化 | 历史气泡显示**当时**的 alias(冗余存,不回填);设备列表显示**最新** alias |
 
 ### 11.7 验收标准(聊天 UI)
