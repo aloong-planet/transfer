@@ -381,6 +381,7 @@ The table `kept_cancels` holds, for each file the user cancelled while it waited
 - **独立的传输历史页面**:历史就是聊天流。
 - **取消已落盘的文件**:取消只能删掉还没写完的。
 - **Cancelling a file while it is being transferred**: only a waiting file has 取消 / Cancel (transfer-chat::REQ-012/AC-06): a transfer in progress ends by itself, a waiting one can last up to 24 hours.
+- **Pausing a file being sent**, on the desktop and on the iPhone: the owner decided against it. A file being sent goes on until it ends or waits for its connection, and a waiting file can be cancelled (transfer-chat::REQ-012/AC-06).
 - **Resending a declined message on the desktop**: the receiver declined it; to offer it again the user sends the file again, from zero.
 - **一次性 token / 防重放**:同 token 重传已收文件按幂等处理;跨会话的 token 因绑定会话与来源 IP 而自然失效。
 - **防主动冒充**:身份广播本身是明文,同网段的主动攻击者可以冒充任意对端(与官方 LocalSend 同级局限,见 ADR-0004)。**接收确认是唯一的人肉防线**,请在可信局域网使用。
