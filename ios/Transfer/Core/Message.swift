@@ -35,6 +35,8 @@ struct Message: Identifiable, Codable, Equatable, Sendable {
     var partialPath: String?
     /// When the file's transfer stopped; its 24 hours count from here (transfer-chat::REQ-012/AC-05)
     var stoppedAt: Date?
+    /// A sent photo or video: the local identifier of the library item it is taken from (ios-client::REQ-002/AC-08)
+    var libraryItem: String?
 
     var fileURL: URL? {
         guard case .file(_, _, let path?) = content else { return nil }

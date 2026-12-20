@@ -92,6 +92,7 @@ private struct ChatListRow: View {
     /// How far the file under way has come
     private var progress: Double? {
         guard let message = chat.shown, message.status == .transferring, message.fileName != nil else { return nil }
+        if case .downloading(let fraction) = model.taking[message.id] { return fraction }
         return model.progress[message.id] ?? 0
     }
 
@@ -130,6 +131,10 @@ private struct ChatListRow: View {
     private var preview: some View {
         if let message = chat.shown {
             switch (message.status, message.direction) {
+            case (.transferring, .sent) where model.taking[message.id].isDownloading:
+                // In place of the file's percentage (ios-client::REQ-009/AC-05)
+                let percent = (progress ?? 0).formatted(.percent.precision(.fractionLength(0)))
+                Text("chats.downloading \(percent) \(message.summary)").foregroundStyle(.accent)
             case (.transferring, let direction) where message.fileName != nil:
                 let percent = (model.progress[message.id] ?? 0).formatted(.percent.precision(.fractionLength(0)))
                 Text(direction == .sent ? "chats.sending \(percent) \(message.summary)" : "chats.receiving \(percent) \(message.summary)")

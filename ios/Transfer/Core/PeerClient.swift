@@ -14,6 +14,9 @@ enum SendFailure: String, Codable, Error {
     case interrupted
     /// The receiver cancelled the waiting file (transfer-chat::REQ-012/AC-06)
     case cancelled
+    /// A picked item's download from iCloud failed, after the library stated it is not on the phone, and one that could
+    /// not be taken from the library otherwise (ios-client::REQ-002/AC-13)
+    case iCloudDownload, unreadable
 }
 
 struct OutgoingFile: Sendable {

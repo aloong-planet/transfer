@@ -29,6 +29,13 @@ A Transfer app for the iPhone that talks to Transfer on Windows and macOS over t
 - ios-client::REQ-002/AC-06: Photos picked in the panel are numbered in the order picked and go out in that order with the send button, after the text in the message field when there is one. What is chosen in 全部照片 / All Photos or 文件 / Files goes out at once. Closing the panel, or going back to the message field, drops what was picked.
 - ios-client::REQ-002/AC-07: Send is available when there is a text or a picked photo.
 - ios-client::REQ-002/AC-02: A video from the photo library goes in the format the library stores it, HEVC included. A photo goes as JPEG, keeping its EXIF orientation, unless it is a JPEG, PNG or GIF, which goes as it is.
+- ios-client::REQ-002/AC-08: The first time the user sends a photo or video from the library, the app asks for access to the library: 用于读取你要发送的照片和视频，并在它们需要从 iCloud 下载时显示进度。 / Used to read the photos and videos you send, and to show their progress when they download from iCloud. With access to an item, full or limited to a selection that includes it, the app takes the item from the library itself. Its message appears as soon as it is picked, or the first time once the question is answered. It shows the file name, and the size once the file is taken. The file goes under its name in the library, with the extension of the format it goes in (ios-client::REQ-002/AC-02), and as edited when it was edited.
+- ios-client::REQ-002/AC-09: While the library downloads the item from iCloud, its message shows 正在从 iCloud 下载 N% / Downloading from iCloud N%, and its card shows that progress. Only an item the library has stated is not on the phone shows it. While the file is taken in any other way, the message shows 准备中… / Preparing…, which then goes on as [transfer-chat::REQ-017/AC-01](transfer-chat.md) says.
+- ios-client::REQ-002/AC-10: Without access to an item, refused or limited to a selection without it, the system picker hands the item over. 正在准备文件… / Preparing files… shows above the message field until it has, and nothing mentions iCloud. The messages of a pick with such items appear once the picker has handed them over, all together, in the order picked.
+- ios-client::REQ-002/AC-11: The photos and videos of one pick go to the receiver in one request, once each of them has been taken, cancelled or has failed.
+- ios-client::REQ-002/AC-12: While an item is taken from the library, its message offers 取消 / Cancel. Cancelling stops the download, and the message shows 已取消 / Cancelled.
+- ios-client::REQ-002/AC-13: An item whose download from iCloud fails, after the library stated that it is not on the phone, fails with 无法从 iCloud 下载 / Couldn't download from iCloud. An item that cannot be taken for any other reason fails with 无法读取所选的文件 / Couldn't read the selected files.
+- ios-client::REQ-002/AC-14: 重新发送 / Send again on a photo or video whose file was not taken takes the item from the library again, as ios-client::REQ-002/AC-08 to ios-client::REQ-002/AC-13 say.
 - ios-client::REQ-002/AC-03: A text longer than 32 KiB in UTF-8 is sent as a `.txt` file.
 - ios-client::REQ-002/AC-04: Sends to one device go in a text lane and an attachment lane, as [transfer-chat::REQ-016/AC-01](transfer-chat.md), [transfer-chat::REQ-016/AC-02](transfer-chat.md), [transfer-chat::REQ-016/AC-04](transfer-chat.md) and [transfer-chat::REQ-016/AC-05](transfer-chat.md) say.
 - ios-client::REQ-002/AC-05: A file shows its progress. 已送达 / Delivered stands under the last message that arrived and under no other; a message that failed or was declined has the reason under it, and offers 重新发送 / Send again.
@@ -46,6 +53,7 @@ A Transfer app for the iPhone that talks to Transfer on Windows and macOS over t
 - ios-client::REQ-004/AC-02: The screen does not lock by itself during a transfer.
 - ios-client::REQ-004/AC-03: On iOS 26 and later, file transfers that began in front go on in the background until they are over. iOS shows 正在传输文件 / Transferring files with the progress and the number of files left, and reports a failure when a file failed; a declined file is no failure.
 - ios-client::REQ-004/AC-04: When the background transfer ends, whether the user or iOS ends it, and on earlier versions when the time iOS allows is over, what is under way waits for the connection (ios-client::REQ-011/AC-02).
+- ios-client::REQ-004/AC-05: Taking a picked item from the library (ios-client::REQ-002/AC-08) counts as a file transfer for ios-client::REQ-004/AC-01 to ios-client::REQ-004/AC-03. When the background transfer or the time iOS allows ends before the item is taken, its message fails with 传输中断 / Transfer interrupted.
 
 ### ios-client::REQ-005 Language and appearance
 
@@ -79,6 +87,7 @@ A Transfer app for the iPhone that talks to Transfer on Windows and macOS over t
 - ios-client::REQ-009/AC-01: The Chats tab lists the devices: the online ones first, and within each group the one with the latest message first, then by name.
 - ios-client::REQ-009/AC-02: A device's row shows whether it is online, the time of the last message (the day when it was not today), and one line: the file being transferred with its percentage, or else the last message. A line about a message that did not arrive, or that waits for the user's answer, says so.
 - ios-client::REQ-009/AC-03: In a conversation the time stands above the first message and above each one sent or received 5 minutes or more after the one before it, or on another day.
+- ios-client::REQ-009/AC-05: While a sent item downloads from iCloud (ios-client::REQ-002/AC-09), its device's line shows 正在从 iCloud 下载 N% / Downloading from iCloud N% with the file name, in place of the file's percentage.
 - ios-client::REQ-009/AC-04: A conversation's title shows whether the device is online. A button beside it opens the files that device sent, as the Files tab shows them.
 
 ### ios-client::REQ-010 The Files tab
@@ -101,6 +110,8 @@ A Transfer app for the iPhone that talks to Transfer on Windows and macOS over t
 - Another app holds port 53317: the next free port is used and is the one stated to peers.
 - The computer's certificate is not the saved one: nothing is sent, and the message fails with 证书不匹配 / Certificate mismatch.
 - The app is closed during a transfer: at the next start the message shows as failed, and a request that had no answer as expired.
+- The app is closed while a picked item is taken from the library: at the next start its message has failed with 传输中断 / Transfer interrupted, and ios-client::REQ-002/AC-14 applies.
+- A picked item is deleted from the library, or access to the library is taken away, before Send again: Send again finds an item that cannot be taken (ios-client::REQ-002/AC-13).
 
 ## Implementation Decisions
 
@@ -119,6 +130,14 @@ Conversations are kept in `messages.json` in the app's Application Support folde
 
 At the start, files in the `Incoming` folder that no message names are deleted.
 
+Taking a picked item from the library (ios-client::REQ-002/AC-08) adds these to a sent file's message. While the item is taken the message has the status `{"transferring":{}}` and its file has no `path`.
+
+| Field | Type | Meaning | In data written by an earlier version, or read by one |
+|---|---|---|---|
+| `libraryItem` | string, optional | The local identifier of the library item the file is taken from | Absent: read as none. An earlier version ignores it, and offers no Send again for a file that has no `path` |
+| `status` | `{"failed":{"_0":"iCloudDownload"}}` | The item's download from iCloud failed (ios-client::REQ-002/AC-13) | An earlier version leaves out a message whose status it does not know |
+| `status` | `{"failed":{"_0":"unreadable"}}` | The item could not be taken for another reason (ios-client::REQ-002/AC-13) | As above |
+
 The cancels of waiting files (transfer-chat::REQ-012/AC-06) are kept in `cancels.json` in the app's Application Support folder, beside `messages.json`. It is a JSON array with one object per cancelled file. Entries are kept and dropped as the desktop's table `kept_cancels` says ([transfer-chat](transfer-chat.md), Implementation Decisions). An entry this version cannot read, such as one with another `direction` or a missing field, is left out, and the others are read.
 
 | Field | Type | Meaning |
@@ -134,4 +153,6 @@ The cancels of waiting files (transfer-chat::REQ-012/AC-06) are kept in `cancels
 - Receiving with the app closed, or in the background with no transfer under way: iOS suspends the app and its sockets.
 - Scanning the subnet for devices: ADR-0005.
 - Screenshots, device aliases, and choosing the receive folder.
+- Saving received photos and videos to the Photos app: they stay in the app's folder (ios-client::REQ-003/AC-03), as the owner decided.
+- Pausing the download of a picked item from iCloud: it can only be cancelled (ios-client::REQ-002/AC-12).
 - The App Store: the app is installed from Xcode onto the owner's iPhone.

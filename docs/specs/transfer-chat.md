@@ -129,7 +129,7 @@ Between two Transfer apps that both resume transfers (transfer-chat::REQ-015), o
 - transfer-chat::REQ-012/AC-03: The sender may come back from another address on the LAN: a waiting file continues as long as the sender presents that file's token. A file in progress keeps the rule that the token and the address must both match (section B).
 - transfer-chat::REQ-012/AC-04: A waiting transfer does not keep the receiver busy: a request from another device meanwhile is asked or accepted as usual. When the waiting transfer could continue while the receiver is busy with another request (section A), it goes on waiting until that one is over.
 - transfer-chat::REQ-012/AC-05: A file waits for at most 24 hours from when it stopped. Then it fails on both sides with 传输中断 / Transfer interrupted.
-- transfer-chat::REQ-012/AC-06: Only a waiting file has the text button 取消 / Cancel, on both sides; pressing it ends that file as 已取消 / Cancelled, and the receiver deletes the bytes it holds. The other side shows the file as 已取消 / Cancelled once the two apps reach each other again; until then it goes on waiting.
+- transfer-chat::REQ-012/AC-06: Only a waiting file has the text button 取消 / Cancel, on both sides; pressing it ends that file as 已取消 / Cancelled, and the receiver deletes the bytes it holds. The other side shows the file as 已取消 / Cancelled once the two apps reach each other again; until then it goes on waiting. The one other file with that button is the iPhone's, in [ios-client::REQ-002/AC-12](ios-client.md).
 - transfer-chat::REQ-012/AC-07: When an app is closed, its waiting files and the files it was transferring show as failed with 传输中断 / Transfer interrupted at its next start. The other side goes on waiting: a sender until it reaches the receiver again and finds the transfer gone, when it shows 传输中断 / Transfer interrupted; a receiver until a resend takes the file over (transfer-chat::REQ-014/AC-05); either at most for the 24 hours of transfer-chat::REQ-012/AC-05.
 
 ### transfer-chat::REQ-013 The receiver keeps a partial file
@@ -381,6 +381,7 @@ The table `kept_cancels` holds, for each file the user cancelled while it waited
 - **独立的传输历史页面**:历史就是聊天流。
 - **取消已落盘的文件**:取消只能删掉还没写完的。
 - **Cancelling a file while it is being transferred**: only a waiting file has 取消 / Cancel (transfer-chat::REQ-012/AC-06): a transfer in progress ends by itself, a waiting one can last up to 24 hours.
+- **Pausing a file being sent**, on the desktop and on the iPhone: the owner decided against it. A file being sent goes on until it ends or waits for its connection, and a waiting file can be cancelled (transfer-chat::REQ-012/AC-06).
 - **Resending a declined message on the desktop**: the receiver declined it; to offer it again the user sends the file again, from zero.
 - **一次性 token / 防重放**:同 token 重传已收文件按幂等处理;跨会话的 token 因绑定会话与来源 IP 而自然失效。
 - **防主动冒充**:身份广播本身是明文,同网段的主动攻击者可以冒充任意对端(与官方 LocalSend 同级局限,见 ADR-0004)。**接收确认是唯一的人肉防线**,请在可信局域网使用。

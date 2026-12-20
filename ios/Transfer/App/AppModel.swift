@@ -19,6 +19,10 @@ final class AppModel: PeerServerDelegate {
     private(set) var progress: [UUID: Double] = [:]
     /// Sent files not yet read for their hash, whose request has not gone out (transfer-chat::REQ-017); not saved
     private(set) var preparing: Set<UUID> = []
+    /// Picked photos and videos being taken from the library (ios-client::REQ-002/AC-08); not saved
+    private(set) var taking: [UUID: TakingStep] = [:]
+    /// Device -> picks whose items the system picker is handing over (ios-client::REQ-002/AC-10)
+    private(set) var handingOver: [String: Int] = [:]
     private(set) var incoming: IncomingRequest?
     /// Set when the identity or the server could not be set up; nothing works then
     private(set) var startupFailed = false
@@ -39,6 +43,9 @@ final class AppModel: PeerServerDelegate {
     }
 
     @ObservationIgnored private let storage: Storage
+    @ObservationIgnored private let library: PhotoLibrary
+    /// The tasks taking picked items from the library, by message
+    @ObservationIgnored private var takes: [UUID: Task<URL, Error>] = [:]
     /// Off in tests: an announcement reaches everyone on the LAN, the user's own devices included
     @ObservationIgnored private let usesMulticast: Bool
     @ObservationIgnored private let client = PeerClient()
@@ -89,9 +96,12 @@ final class AppModel: PeerServerDelegate {
         }
     )
     @ObservationIgnored private var sendsInProgress = 0
+    /// Picks whose messages show and whose request has not gone out yet
+    @ObservationIgnored private var picksUnderWay = 0
     @ObservationIgnored private var background: UIBackgroundTaskIdentifier = .invalid
     @ObservationIgnored private var inForeground = false
-    @ObservationIgnored private lazy var activity = TransferActivity { [weak self] in
+    @ObservationIgnored private let makeActivity: @MainActor (@escaping () -> TransferBatch) -> BackgroundActivity
+    @ObservationIgnored private lazy var activity = makeActivity { [weak self] in
         guard let self else { return TransferBatch(messages: [], progress: [:]) }
         return TransferBatch(messages: messages.filter { self.batch.contains($0.id) }, progress: progress)
     }
@@ -101,9 +111,15 @@ final class AppModel: PeerServerDelegate {
     @ObservationIgnored private let notifier = Notifier()
     @ObservationIgnored private var saveTask: Task<Void, Never>?
 
-    init(usesMulticast: Bool = true, storage: Storage = Storage()) {
+    /// `activity` makes what keeps the app running in the background, from the state of the files it covers
+    init(
+        usesMulticast: Bool = true, storage: Storage = Storage(), library: PhotoLibrary = PhotoKitLibrary(),
+        activity makeActivity: @escaping @MainActor (@escaping () -> TransferBatch) -> BackgroundActivity = { TransferActivity(state: $0) }
+    ) {
         self.usesMulticast = usesMulticast
         self.storage = storage
+        self.library = library
+        self.makeActivity = makeActivity
         let defaults = UserDefaults.standard
         let chosenName = defaults.string(forKey: "deviceName")
         deviceName = chosenName ?? PhoneModel.name ?? UIDevice.current.name
@@ -237,10 +253,18 @@ final class AppModel: PeerServerDelegate {
     /// (ios-client::REQ-011/AC-02)
     func backgroundTimeEnded() {
         guard !inForeground else { return }
+        interruptTakes()
         stopNetwork()
     }
 
-    private var isTransferring: Bool { sendsInProgress > 0 || !receiving.isEmpty || incoming != nil }
+    /// The time in the background is over: what is still taken from the library cannot go on (ios-client::REQ-004/AC-05)
+    private func interruptTakes() {
+        for id in takes.keys { stopTaking(id, .failed(.interrupted)) }
+    }
+
+    /// A pick counts as a transfer from when its messages show, its taking from the library included
+    /// (ios-client::REQ-004/AC-05), until its request is sent
+    private var isTransferring: Bool { sendsInProgress > 0 || picksUnderWay > 0 || !receiving.isEmpty || incoming != nil }
 
     /// Called with the files of every transfer that begins
     private func filesBegan(_ ids: [UUID]) {
@@ -259,7 +283,10 @@ final class AppModel: PeerServerDelegate {
             background = UIApplication.shared.beginBackgroundTask { [weak self] in
                 MainActor.assumeIsolated {
                     guard let self else { return }
-                    if !self.activity.isRunning { self.stopNetwork() }
+                    if !self.activity.isRunning {
+                        self.interruptTakes()
+                        self.stopNetwork()
+                    }
                     self.flush()
                     self.endBackgroundTask()
                 }
@@ -449,6 +476,8 @@ final class AppModel: PeerServerDelegate {
         devices.removeAll { $0.fingerprint == device.fingerprint }
         for message in conversation(device.fingerprint) where message.direction == .sent {
             waitingSends[message.id] = nil
+            takes.removeValue(forKey: message.id)?.cancel()
+            taking[message.id] = nil
             discardOutgoing(message)
         }
         messages.removeAll { $0.peer == device.fingerprint }
@@ -485,19 +514,22 @@ final class AppModel: PeerServerDelegate {
     /// bytes it holds (transfer-chat::REQ-014/AC-04); any other with a new one
     private func sendFiles(_ files: [(url: URL, resumeKey: String?)], to peer: String) {
         guard !files.isEmpty else { return }
-        let items = files.map { url, resumeKey in
-            let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
-            let content = Message.Content.file(name: url.lastPathComponent, size: Int64(size), path: OutgoingFiles.path(of: url))
-            var message = Message(direction: .sent, peer: peer, content: content, status: .transferring)
-            message.resumeKey = resumeKey ?? UUID().uuidString.lowercased()
-            return (message, url)
-        }
+        let items = files.map { url, resumeKey in (sentFile(url, resumeKey: resumeKey, to: peer), url) }
         items.forEach { append($0.0) }
         // Preparing until the request goes out, waiting in the attachment lane included (transfer-chat::REQ-017/AC-01)
         preparing.formUnion(items.map(\.0.id))
         filesBegan(items.map(\.0.id))
         let files = items.map { OutgoingFile(id: $0.0.id.uuidString.lowercased(), url: $0.1, resumeKey: $0.0.resumeKey!) }
         trackFiles(items.map { ($0.0.id, $0.1) }, to: peer, lanes.files(files, to: peer))
+    }
+
+    /// The message of a file in the outgoing folder as it is sent, with its own resume key unless it has one
+    private func sentFile(_ url: URL, resumeKey: String? = nil, to peer: String) -> Message {
+        let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+        let content = Message.Content.file(name: url.lastPathComponent, size: Int64(size), path: OutgoingFiles.path(of: url))
+        var message = Message(direction: .sent, peer: peer, content: content, status: .transferring)
+        message.resumeKey = resumeKey ?? UUID().uuidString.lowercased()
+        return message
     }
 
     /// Sends what failed once more
@@ -507,9 +539,14 @@ final class AppModel: PeerServerDelegate {
             remove(message)
             sendText(text, to: message.peer)
         case .file:
-            guard let url = message.fileURL else { return }
-            remove(message)
-            sendFiles([(url, message.resumeKey)], to: message.peer)
+            if let url = message.fileURL {
+                remove(message)
+                sendFiles([(url, message.resumeKey)], to: message.peer)
+            } else if let item = message.libraryItem, case .file(let name, _, _) = message.content {
+                // Never taken, or its copy is gone: taken from the library again (ios-client::REQ-002/AC-14)
+                remove(message)
+                sendFromLibrary([(item, nil)], names: [item: name], to: message.peer)
+            }
         }
     }
 
@@ -517,10 +554,135 @@ final class AppModel: PeerServerDelegate {
         guard message.direction == .sent else { return false }
         switch message.status {
         case .failed, .declined:
-            if case .file = message.content { return message.fileURL != nil }
+            if case .file = message.content { return message.fileURL != nil || message.libraryItem != nil }
             return true
         default: return false
         }
+    }
+
+    /// Sends photos and videos picked from the library (ios-client::REQ-002/AC-08 to ios-client::REQ-002/AC-11). Each
+    /// carries its library identifier, when the picker gave one, and how the picker hands it over. Items the library can
+    /// give are taken from it; the others the picker hands over first, and only then do the messages of the pick appear,
+    /// in the order picked. Throws when the picker could not hand an item over, and then nothing of the pick is sent.
+    func sendPicked(_ items: [(item: String?, handOver: () async throws -> URL)], to peer: String) async throws {
+        guard !items.isEmpty else { return }
+        var names: [Int: String] = [:]
+        if await library.requestAccess() {
+            for (index, picked) in items.enumerated() {
+                if let item = picked.item, let name = await library.name(of: item) { names[index] = name }
+            }
+        }
+        var handed: [Int: URL] = [:]
+        let handOvers = items.indices.filter { names[$0] == nil }
+        if !handOvers.isEmpty {
+            handingOver[peer, default: 0] += 1
+            defer {
+                handingOver[peer, default: 1] -= 1
+                if handingOver[peer] == 0 { handingOver[peer] = nil }
+            }
+            for index in handOvers { handed[index] = try await items[index].handOver() }
+        }
+        sendFromLibrary(items.indices.map { index in
+            if let url = handed[index] { return (nil, url) }
+            return (items[index].item, nil)
+        }, names: names.reduce(into: [:]) { result, entry in
+            if let item = items[entry.key].item { result[item] = entry.value }
+        }, to: peer)
+    }
+
+    /// Shows the messages of a pick at once, takes its library items, and sends what could be taken in one request
+    /// once each item has been taken, cancelled or has failed (ios-client::REQ-002/AC-11)
+    /// `names` holds the name each library item goes under. An item gone from the library, or out of reach since it was
+    /// picked, fails when it is taken (ios-client::REQ-002/AC-13).
+    private func sendFromLibrary(_ entries: [(item: String?, url: URL?)], names: [String: String], to peer: String) {
+        var ordered: [(id: UUID, file: Task<URL?, Never>)] = []
+        for entry in entries {
+            if let url = entry.url {
+                let message = sentFile(url, to: peer)
+                append(message)
+                preparing.insert(message.id)
+                ordered.append((message.id, Task { url }))
+            } else if let item = entry.item {
+                var message = Message(direction: .sent, peer: peer, content: .file(name: names[item] ?? "", size: 0, path: nil), status: .transferring)
+                message.resumeKey = UUID().uuidString.lowercased()
+                message.libraryItem = item
+                append(message)
+                taking[message.id] = .reading
+                let id = message.id
+                let take = Task { [library, weak self] in
+                    try await library.take(item) { fraction in
+                        Task { @MainActor [weak self] in
+                            guard self?.taking[id] != nil else { return }
+                            self?.taking[id] = .downloading(fraction)
+                        }
+                    }
+                }
+                takes[id] = take
+                ordered.append((id, Task { await self.taken(id, take, to: peer) }))
+            }
+        }
+        picksUnderWay += 1
+        filesBegan(ordered.map(\.id))
+        transfersChanged()
+        Task { await sendWhenTaken(ordered, to: peer) }
+    }
+
+    /// Shows how the taking of a library item ended, as soon as it has: the file taken, or nil
+    private func taken(_ id: UUID, _ take: Task<URL, Error>, to peer: String) async -> URL? {
+        let result = await take.result
+        // Cancelled, interrupted or removed meanwhile: its outcome is already shown
+        guard takes[id] == take else {
+            if case .success(let url) = result { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+            return nil
+        }
+        takes[id] = nil
+        taking[id] = nil
+        defer { transfersChanged() }
+        switch result {
+        case .success(let url):
+            let content = sentFile(url, to: peer).content
+            update(id) { $0.content = content }
+            // Read for its hash before its request goes out (transfer-chat::REQ-017/AC-01)
+            preparing.insert(id)
+            return url
+        case .failure(let error):
+            finish(id, .failed(.ofTaking(error)))
+            return nil
+        }
+    }
+
+    /// Waits until each item of a pick has been taken, cancelled or has failed, then sends what was taken in one request
+    private func sendWhenTaken(_ ordered: [(id: UUID, file: Task<URL?, Never>)], to peer: String) async {
+        // Its request, once sent, is a transfer of its own
+        defer {
+            picksUnderWay -= 1
+            transfersChanged()
+        }
+        var files: [(id: UUID, url: URL)] = []
+        for (id, file) in ordered {
+            if let url = await file.value { files.append((id, url)) }
+        }
+        // Sent ones whose message is gone, with its device, are not sent
+        files.removeAll { file in !messages.contains { $0.id == file.id && $0.status == .transferring } }
+        guard !files.isEmpty else { return }
+        let outgoing = files.compactMap { file in
+            messages.first { $0.id == file.id }.map { OutgoingFile(id: file.id.uuidString.lowercased(), url: file.url, resumeKey: $0.resumeKey!) }
+        }
+        trackFiles(files, to: peer, lanes.files(outgoing, to: peer))
+    }
+
+    /// Ends the taking of a picked item with `status`
+    private func stopTaking(_ id: UUID, _ status: Message.Status) {
+        guard let task = takes.removeValue(forKey: id) else { return }
+        task.cancel()
+        taking[id] = nil
+        finish(id, status)
+        transfersChanged()
+    }
+
+    /// A waiting file, and a picked item while it is taken from the library (ios-client::REQ-002/AC-12)
+    func canCancel(_ message: Message) -> Bool {
+        message.canBeCancelled || taking[message.id] != nil
     }
 
     /// Shows how a queued send ends on its messages
@@ -663,6 +825,7 @@ final class AppModel: PeerServerDelegate {
     /// Cancels a waiting file (transfer-chat::REQ-012/AC-06). A sent one's receiver is told once it is reachable; a
     /// received one's kept bytes go at once (transfer-chat::REQ-013/AC-02) and its sender learns it when it asks.
     func cancel(_ message: Message) {
+        if taking[message.id] != nil { return stopTaking(message.id, .failed(.cancelled)) }
         guard message.canBeCancelled else { return }
         switch message.direction {
         case .sent:
@@ -908,6 +1071,8 @@ final class AppModel: PeerServerDelegate {
 
     func remove(_ message: Message) {
         waitingSends[message.id] = nil
+        takes.removeValue(forKey: message.id)?.cancel()
+        taking[message.id] = nil
         messages.removeAll { $0.id == message.id }
         scheduleSave()
     }
@@ -972,5 +1137,19 @@ enum OutgoingFiles {
         let folder = AppFolders.outgoing.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         return folder
+    }
+}
+
+/// How far a picked item is in being taken from the library (ios-client::REQ-002/AC-09)
+enum TakingStep: Equatable {
+    /// Read from the phone, or an edit rendered: shown as 准备中… / Preparing…
+    case reading
+    /// Downloaded from iCloud, after the library stated it is not on the phone, with the share done
+    case downloading(Double)
+}
+
+extension TakingStep? {
+    var isDownloading: Bool {
+        if case .downloading = self { true } else { false }
     }
 }

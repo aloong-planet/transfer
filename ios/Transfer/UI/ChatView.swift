@@ -73,7 +73,7 @@ struct ChatView: View {
         }
         .photosPicker(
             isPresented: $picking, selection: $photos, matching: .any(of: [.images, .videos]),
-            preferredItemEncoding: .current
+            preferredItemEncoding: .current, photoLibrary: .shared()
         )
         .onChange(of: photos) {
             guard !photos.isEmpty else { return }
@@ -94,7 +94,8 @@ struct ChatView: View {
 
     private var inputBar: some View {
         VStack(spacing: 0) {
-            if preparing > 0 {
+            // Files being copied, or picked items the system picker hands over (ios-client::REQ-002/AC-10)
+            if preparing > 0 || model.handingOver[peer] != nil {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
                     Text("chat.preparing").font(.caption).foregroundStyle(.inkSecondary)
@@ -131,12 +132,13 @@ struct ChatView: View {
         .background(.appBackground)
     }
 
-    /// The system's own picker, so the app needs no access to the photo library
+    /// The system's own picker; with the shared library its items carry their identifiers, so that what the app may
+    /// read is taken from the library itself (ios-client::REQ-002/AC-08)
     private var tray: some View {
         VStack(spacing: 12) {
             PhotosPicker(
                 selection: $picked, selectionBehavior: .continuousAndOrdered, matching: .any(of: [.images, .videos]),
-                preferredItemEncoding: .current
+                preferredItemEncoding: .current, photoLibrary: .shared()
             ) { EmptyView() }
                 .photosPickerStyle(.compact)
                 .photosPickerDisabledCapabilities(.selectionActions)
@@ -181,13 +183,14 @@ struct ChatView: View {
     }
 
     private func sendPhotos(_ items: [PhotosPickerItem]) {
-        prepare {
-            var urls: [URL] = []
-            for item in items {
+        let picks = items.map { item in
+            (item: item.itemIdentifier, handOver: { () async throws -> URL in
                 guard let file = try await item.loadTransferable(type: PickedMedia.self) else { throw CocoaError(.fileReadUnknown) }
-                urls.append(file.url)
-            }
-            return urls
+                return file.url
+            })
+        }
+        Task {
+            do { try await model.sendPicked(picks, to: peer) } catch { importFailed = true }
         }
     }
 
@@ -253,13 +256,14 @@ private struct MessageRow: View {
                 .padding(.horizontal, 15).padding(.vertical, 10)
                 .modifier(Bubble(isMine: isMine))
                 .contextMenu { Button("chat.copy") { UIPasteboard.general.string = text } }
-        case .file(let name, let size, _):
+        case .file(let name, let size, let path):
             let url = message.fileURL
             Button { preview = url } label: {
                 if let url, message.status == .done, FileKind(name).isImage {
                     Thumbnail(url: url).accessibilityLabel(name)
                 } else {
-                    fileCard(name, size)
+                    // A sent item never taken from the library has no size yet (ios-client::REQ-002/AC-08)
+                    fileCard(name, message.direction == .sent && path == nil ? nil : size)
                 }
             }
             .buttonStyle(BubbleButtonStyle())
@@ -268,25 +272,40 @@ private struct MessageRow: View {
         }
     }
 
-    private func fileCard(_ name: String, _ size: Int64) -> some View {
+    /// The share of an item's download from iCloud, which the card's ring shows in place of the transfer's
+    private var downloaded: Double? {
+        if case .downloading(let fraction) = model.taking[message.id] { fraction } else { nil }
+    }
+
+    private func fileCard(_ name: String, _ size: Int64?) -> some View {
+        let shownSize = (size ?? 0).fileSize
         let isMoving = message.status == .transferring
         // A waiting file keeps its bar where it stopped (transfer-chat::REQ-012/AC-01)
         let isWaiting = message.status == .waiting
         return HStack(spacing: 11) {
-            FileTile(name: name, progress: isMoving || isWaiting ? progress ?? 0 : nil)
+            FileTile(name: name, progress: isMoving || isWaiting ? downloaded ?? progress ?? 0 : nil)
             VStack(alignment: .leading, spacing: 1) {
                 Text(name).font(.subheadline).fontWeight(.semibold).foregroundStyle(.ink).lineLimit(2).truncationMode(.middle)
                 if isWaiting {
                     Text("status.waiting").font(.footnote).foregroundStyle(.inkSecondary)
+                } else if case .downloading(let fraction) = model.taking[message.id] {
+                    // Only once the library stated the item is not on the phone (ios-client::REQ-002/AC-09)
+                    let percent = fraction.formatted(.percent.precision(.fractionLength(0)))
+                    Text("chat.downloading \(percent)").font(.footnote).foregroundStyle(.accent)
+                } else if model.taking[message.id] != nil {
+                    Text("status.preparing").font(.footnote).foregroundStyle(.inkSecondary)
+                } else if isMoving && model.preparing.contains(message.id) && message.libraryItem != nil {
+                    // Taken from the library, its size is known from here (ios-client::REQ-002/AC-08)
+                    Text("status.preparingSize \(shownSize)").font(.footnote).foregroundStyle(.inkSecondary)
                 } else if isMoving && model.preparing.contains(message.id) {
                     // Read for its hash before its request goes out (transfer-chat::REQ-017/AC-01)
                     Text("status.preparing").font(.footnote).foregroundStyle(.inkSecondary)
                 } else if isMoving {
                     let percent = (progress ?? 0).formatted(.percent.precision(.fractionLength(0)))
-                    Text(isMine ? "chat.sending \(percent) \(size.fileSize)" : "chat.receiving \(percent) \(size.fileSize)")
+                    Text(isMine ? "chat.sending \(percent) \(shownSize)" : "chat.receiving \(percent) \(shownSize)")
                         .font(.footnote).foregroundStyle(.accent)
-                } else {
-                    Text(size.fileSize).font(.footnote).foregroundStyle(.inkSecondary)
+                } else if size != nil {
+                    Text(shownSize).font(.footnote).foregroundStyle(.inkSecondary)
                 }
             }
             Spacer(minLength: 0)
@@ -299,8 +318,9 @@ private struct MessageRow: View {
 
     @ViewBuilder
     private var footer: some View {
-        if message.canBeCancelled {
-            // Only a waiting file can be cancelled, on both sides (transfer-chat::REQ-012/AC-06); its card says it waits
+        if model.canCancel(message) {
+            // A waiting file, on both sides (transfer-chat::REQ-012/AC-06), and a picked item while it is taken from the
+            // library (ios-client::REQ-002/AC-12); its card says which
             Button { model.cancel(message) } label: {
                 // Easier to hit than the text is tall, as 重新发送 / Send again
                 Text("common.cancel").fontWeight(.semibold).padding(12).contentShape(.rect)

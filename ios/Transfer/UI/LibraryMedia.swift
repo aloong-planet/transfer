@@ -9,8 +9,8 @@ enum LibraryMedia {
     static func copyPhoto(_ source: URL) throws -> URL {
         guard let image = CGImageSourceCreateWithURL(source as CFURL, nil),
               let type = CGImageSourceGetType(image).flatMap({ UTType($0 as String) }),
-              ![UTType.jpeg, .png, .gif].contains(type) else { return try OutgoingFiles.copy(of: source) }
-        let name = source.deletingPathExtension().appendingPathExtension(UTType.jpeg.preferredFilenameExtension ?? "jpeg").lastPathComponent
+              goesAsJPEG(type) else { return try OutgoingFiles.copy(of: source) }
+        let name = sentPhotoName(source.lastPathComponent, type: type)
         return try OutgoingFiles.create(named: name) { target in
             guard let destination = CGImageDestinationCreateWithURL(target as CFURL, UTType.jpeg.identifier as CFString, 1, nil) else {
                 throw CocoaError(.fileWriteUnknown)
@@ -19,4 +19,12 @@ enum LibraryMedia {
             guard CGImageDestinationFinalize(destination) else { throw CocoaError(.fileWriteUnknown) }
         }
     }
+
+    /// The name a photo of this type goes under: a JPEG's in place of any other format but PNG and GIF
+    static func sentPhotoName(_ name: String, type: UTType?) -> String {
+        guard let type, goesAsJPEG(type) else { return name }
+        return ((name as NSString).deletingPathExtension as NSString).appendingPathExtension(UTType.jpeg.preferredFilenameExtension ?? "jpeg") ?? name
+    }
+
+    private static func goesAsJPEG(_ type: UTType) -> Bool { ![UTType.jpeg, .png, .gif].contains(type) }
 }
