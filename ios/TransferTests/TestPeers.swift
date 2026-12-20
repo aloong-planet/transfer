@@ -157,12 +157,13 @@ final class StubReceiver: PeerServerDelegate {
 /// The whole app, in front, with a stand-in receiver added as a device
 @MainActor
 func withApp(
-    statesMarker: Bool = true, storage: Storage = Storage(), _ body: (AppModel, StubReceiver, String) async throws -> Void
+    statesMarker: Bool = true, storage: Storage = Storage(), library: PhotoLibrary = PhotoKitLibrary(),
+    _ body: (AppModel, StubReceiver, String) async throws -> Void
 ) async throws {
     let stub = try StubReceiver(statesMarker: statesMarker)
     let port = try await stub.start()
     defer { stub.stop() }
-    let model = AppModel(usesMulticast: false, storage: storage)
+    let model = AppModel(usesMulticast: false, storage: storage, library: library)
     model.enterForeground()
     defer { model.enterBackground() }
     try await until("the phone's server") { model.isRunning }

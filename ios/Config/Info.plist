@@ -15,6 +15,9 @@
 	<!-- No code here saves to the photo library: Save Image and Save Video in the share sheet do, and crash without this -->
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>Used to save the pictures and videos you receive to your photo library.</string>
+	<!-- Picked photos and videos are taken from the library, which says when one downloads from iCloud (PhotoLibrary) -->
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>Used to read the photos and videos you send, and to show their progress when they download from iCloud.</string>
 	<!-- Transfers that go on in the background (TransferActivity) -->
 	<key>BGTaskSchedulerPermittedIdentifiers</key>
 	<array>

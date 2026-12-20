@@ -261,6 +261,23 @@
         }
       }
     },
+    "chat.downloading %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Downloading from iCloud %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在从 iCloud 下载 %@"
+          }
+        }
+      }
+    },
     "chat.empty" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -444,6 +461,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "等你确认接收:%@"
+          }
+        }
+      }
+    },
+    "chats.downloading %@ %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Downloading from iCloud %1$@ · %2$@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在从 iCloud 下载 %1$@ · %2$@"
           }
         }
       }
@@ -891,6 +925,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "文件已不存在或被移动"
+          }
+        }
+      }
+    },
+    "failed.iCloudDownload" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Couldn't download from iCloud"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法从 iCloud 下载"
           }
         }
       }
@@ -1773,6 +1824,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "准备中…"
+          }
+        }
+      }
+    },
+    "status.preparingSize %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Preparing… · %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "准备中… · %@"
           }
         }
       }

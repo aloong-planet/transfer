@@ -45,6 +45,9 @@ extension SendFailure {
         case .network: "failed.network"
         case .interrupted: "failed.interrupted"
         case .cancelled: "status.cancelled"
+        case .iCloudDownload: "failed.iCloudDownload"
+        // As the alert when the picker could not hand a file over says it
+        case .unreadable: "chat.importFailed"
         }
     }
 }
