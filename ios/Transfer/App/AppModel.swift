@@ -65,6 +65,8 @@ final class AppModel: PeerServerDelegate {
     @ObservationIgnored private var waitingReceives: [String: UUID] = [:]
     /// Message -> where it goes on, for sent files that wait for their receiver
     @ObservationIgnored private var waitingSends: [UUID: WaitingSend] = [:]
+    /// Sent files that ended before the rest of their send did (transfer-chat::REQ-018), until it ends
+    @ObservationIgnored private var endedEarly: Set<UUID> = []
     /// Waiting sent files being sent again, and the devices whose waiting files are being looked at
     @ObservationIgnored private var flowing: Set<UUID> = []
     @ObservationIgnored private var resumingPeers: Set<String> = []
@@ -89,7 +91,14 @@ final class AppModel: PeerServerDelegate {
             let ids = files.compactMap { UUID(uuidString: $0.id) }
             return try await client.sendFiles(
                 files, to: address, fingerprint: peer, as: own,
-                prepared: { await self?.endPreparing(ids) }, answered: answered
+                prepared: { await self?.endPreparing(ids) }, answered: answered,
+                accepted: { accepted in await self?.decline(files.map(\.id).filter { !accepted.contains($0) }) },
+                ended: { session, fileId, file in
+                    guard let url = files.first(where: { $0.id == fileId })?.url else { return }
+                    await self?.fileEnded(fileId, file.outcome, WaitingSend(
+                        peer: peer, session: session, fileId: fileId, token: file.token, url: url, stoppedAt: Date()
+                    ))
+                }
             ) { fileId, fraction in
                 Task { @MainActor in self?.sendProgress(fileId, fraction) }
             }
@@ -703,13 +712,33 @@ final class AppModel: PeerServerDelegate {
         }
     }
 
-    /// Shows how a queued send of files ends on its messages: to a receiver that resumes, each file by its own outcome
+    /// A file of a send the receiver did not accept is declined at its answer (transfer-chat::REQ-018/AC-03)
+    private func decline(_ fileIds: [String]) {
+        for case let id? in fileIds.map({ UUID(uuidString: $0) }) where messages.contains(where: { $0.id == id }) {
+            endedEarly.insert(id)
+            finish(id, .declined)
+        }
+    }
+
+    /// A file of a send ends as soon as its own upload does, while the others go on (transfer-chat::REQ-018/AC-01).
+    /// A waiting one goes on in the retry rounds, which run in its device's attachment lane: after this send.
+    private func fileEnded(_ fileId: String, _ outcome: FileOutcome, _ waiting: WaitingSend) {
+        guard let id = UUID(uuidString: fileId), messages.contains(where: { $0.id == id }) else { return }
+        endedEarly.insert(id)
+        settle(id, outcome, waiting)
+    }
+
+    /// Shows how a queued send of files ends on its messages, each file by its own outcome; a file that ended on its
+    /// own before keeps how it ended
     private func trackFiles(_ items: [(id: UUID, url: URL)], to peer: String, _ send: Task<FilesResult, Error>) {
         sendsInProgress += 1
         transfersChanged()
         Task {
+            defer { endedEarly.subtract(items.map(\.id)) }
             do {
-                switch try await send.value {
+                let result = try await send.value
+                let items = items.filter { !endedEarly.contains($0.id) }
+                switch result {
                 case .done:
                     for item in items { finish(item.id, .done) }
                 case .stopped(let session, let files):
@@ -727,7 +756,9 @@ final class AppModel: PeerServerDelegate {
                 }
             } catch {
                 let failure = error as? SendFailure ?? .network
-                for item in items { finish(item.id, failure == .rejected ? .declined : .failed(failure)) }
+                for item in items where !endedEarly.contains(item.id) {
+                    finish(item.id, failure == .rejected ? .declined : .failed(failure))
+                }
             }
             sendsInProgress -= 1
             transfersChanged()

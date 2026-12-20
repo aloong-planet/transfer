@@ -38,7 +38,8 @@ enum FileOutcome: Equatable, Sendable {
 enum FilesResult: Equatable, Sendable {
     /// Every accepted file is with the receiver
     case done
-    /// A receiver that resumes, and not every file arrived: file id -> its token and how it ended
+    /// Not every accepted file arrived: file id -> its token and how it ended, waiting only with a receiver that
+    /// resumes (transfer-chat::REQ-018/AC-02)
     case stopped(session: String, files: [String: StoppedFile])
 
     struct StoppedFile: Equatable, Sendable {
@@ -161,14 +162,18 @@ final class PeerClient: @unchecked Sendable {
         _ = try await prepare([id: meta], at: address, fingerprint, own)
     }
 
-    /// Sends the files and returns when every one is with the peer, or, to a receiver that resumes, when each has ended
-    /// one way or another. `prepared` is awaited once every file has been read for its hash, before the request goes out
-    /// (transfer-chat::REQ-017/AC-01); `answered` is called once the peer has accepted them, before the bytes go out.
+    /// Sends the files and returns when each accepted one has ended one way or another. `prepared` is awaited once every
+    /// file has been read for its hash, before the request goes out (transfer-chat::REQ-017/AC-01); `answered` is called
+    /// once the peer has accepted them, and `accepted` awaited with the ids of the files it accepted, before the bytes go
+    /// out (transfer-chat::REQ-018/AC-03); `ended` is awaited as each accepted file ends, while the others go on
+    /// (transfer-chat::REQ-018/AC-01).
     @discardableResult
     func sendFiles(
         _ files: [OutgoingFile], to address: PeerAddress, fingerprint: String, as own: DeviceInfo,
         prepared: @escaping @Sendable () async -> Void = {},
         answered: @escaping @Sendable () -> Void = {},
+        accepted: @escaping @Sendable (Set<String>) async -> Void = { _ in },
+        ended: @escaping @Sendable (_ session: String, _ fileId: String, FilesResult.StoppedFile) async -> Void = { _, _, _ in },
         progress: @escaping @Sendable (_ fileId: String, _ fraction: Double) -> Void
     ) async throws -> FilesResult {
         var metas: [String: FileMeta] = [:]
@@ -184,31 +189,28 @@ final class PeerClient: @unchecked Sendable {
         await prepared()
         guard let answer = try await prepare(metas, at: address, fingerprint, own) else { return .done }
         answered()
+        await accepted(Set(files.map(\.id).filter { answer.files[$0] != nil }))
         let target = Target(address: address, fingerprint: fingerprint, session: answer.sessionId)
-        // A receiver that answers `resume` resumes (ADR-0028); with any other the send fails as a whole, as before
-        // (transfer-chat::REQ-015)
-        guard let resume = answer.resume else {
-            try await withThrowingTaskGroup(of: Void.self) { group in
-                for file in files {
-                    guard let token = answer.files[file.id] else { continue }
-                    group.addTask {
-                        try await self.upload(file.url, target, file.id, token, offset: nil) { progress(file.id, $0) }
-                    }
-                }
-                try await group.waitForAll()
-            }
-            return .done
-        }
+        // A receiver that answers `resume` resumes (ADR-0028); with any other a file whose upload breaks fails
+        // (transfer-chat::REQ-015). Either way each file ends by its own outcome (transfer-chat::REQ-018/AC-02).
+        let resume = answer.resume
         let sent = await withTaskGroup(of: (String, FilesResult.StoppedFile).self) { group in
             for file in files {
                 guard let token = answer.files[file.id] else { continue }
-                // A resent file continues from the bytes the receiver holds for it (transfer-chat::REQ-014/AC-04)
-                let held = resume[file.id] ?? 0
                 group.addTask {
-                    let outcome = await self.outcome(file.url, target, file.id, token, offset: held > 0 ? held : nil) {
-                        progress(file.id, $0)
+                    let outcome: FileOutcome
+                    if let resume {
+                        // A resent file continues from the bytes the receiver holds for it (transfer-chat::REQ-014/AC-04)
+                        let held = resume[file.id] ?? 0
+                        outcome = await self.outcome(file.url, target, file.id, token, offset: held > 0 ? held : nil) {
+                            progress(file.id, $0)
+                        }
+                    } else {
+                        outcome = await self.plainOutcome(file.url, target, file.id, token) { progress(file.id, $0) }
                     }
-                    return (file.id, .init(token: token, outcome: outcome))
+                    let result = FilesResult.StoppedFile(token: token, outcome: outcome)
+                    await ended(answer.sessionId, file.id, result)
+                    return (file.id, result)
                 }
             }
             var all: [String: FilesResult.StoppedFile] = [:]
@@ -262,6 +264,18 @@ final class PeerClient: @unchecked Sendable {
     /// One file's upload to a receiver that resumes. A connection that breaks (a network error, the idle timeout, the
     /// receiver holding other bytes than offered) makes it wait; a file that cannot be read, or an answer that refuses
     /// it, fails it.
+    /// How a file sent to a receiver that does not resume ended: a broken upload fails it (transfer-chat::REQ-015)
+    private func plainOutcome(
+        _ url: URL, _ target: Target, _ fileId: String, _ token: String, _ progress: @escaping @Sendable (Double) -> Void
+    ) async -> FileOutcome {
+        do {
+            try await upload(url, target, fileId, token, offset: nil, progress)
+            return .done
+        } catch {
+            return .failed(error as? SendFailure ?? .network)
+        }
+    }
+
     private func outcome(
         _ url: URL, _ target: Target, _ fileId: String, _ token: String, offset: Int64?,
         _ progress: @escaping @Sendable (Double) -> Void

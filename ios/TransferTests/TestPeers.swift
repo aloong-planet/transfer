@@ -17,6 +17,10 @@ final class StubReceiver: PeerServerDelegate {
     var holds = true
     /// Uploads wait in `heldUploads` until the test lets them go on
     var holdsUploads = false
+    /// The id of a file whose uploads wait in `heldUploads` while the others go on
+    var holdsFile: String?
+    /// The id of a file the answer to a request leaves out, as a receiver that accepts only some files does
+    var declinesFile: String?
     private(set) var heldUploads: [CheckedContinuation<Void, Never>] = []
     private(set) var received: [URL] = []
     private(set) var asks: [[String]] = []
@@ -53,9 +57,14 @@ final class StubReceiver: PeerServerDelegate {
         server = HTTPServer(identity: identity.secIdentity) { [weak self] request in
             if request.path == LocalSend.upload, request.method == "DELETE" { await self?.countDelete() }
             if request.path == LocalSend.upload, request.method == "POST" { await self?.uploadCame(request.headers["upload-offset"]) }
-            if request.path == LocalSend.upload { await self?.beforeUpload() }
+            if request.path == LocalSend.upload { await self?.beforeUpload(of: request.query["fileId"]) }
             let response = await routes.handle(request)
             if request.path == LocalSend.upload, request.method == "POST" { await self?.uploadEnded() }
+            if request.path == LocalSend.prepareUpload, let declined = await self?.declinesFile,
+               var answer = try? JSONDecoder().decode(PrepareUploadResponse.self, from: response.body) {
+                answer.files[declined] = nil
+                return .json(answer)
+            }
             return response
         }
     }
@@ -99,6 +108,7 @@ final class StubReceiver: PeerServerDelegate {
 
     func releaseUploads() {
         holdsUploads = false
+        holdsFile = nil
         heldUploads.forEach { $0.resume() }
         heldUploads = []
     }
@@ -120,8 +130,8 @@ final class StubReceiver: PeerServerDelegate {
         return names.compactMap { try? FileManager.default.attributesOfItem(atPath: partial.appendingPathComponent($0).path)[.size] as? Int }
     }
 
-    private func beforeUpload() async {
-        if holdsUploads { await withCheckedContinuation { heldUploads.append($0) } }
+    private func beforeUpload(of fileId: String?) async {
+        if holdsUploads || (fileId != nil && fileId == holdsFile) { await withCheckedContinuation { heldUploads.append($0) } }
         guard !holds else { return }
         await textCame(within: 3)
         events.append("upload")

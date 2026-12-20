@@ -26,6 +26,8 @@ final class LoopbackTests: PeerServerDelegate {
     var asking: [CheckedContinuation<Bool, Never>] = []
     /// Uploads wait in `uploading` until the test lets them go on
     var holdsUploads = false
+    /// The id of a file whose uploads wait in `uploading` while the others go on
+    var holdsFile: String?
     var uploading: [CheckedContinuation<Void, Never>] = []
     var texts: [String] = []
     var received: [String: URL] = [:]
@@ -53,8 +55,8 @@ final class LoopbackTests: PeerServerDelegate {
         return await withCheckedContinuation { asking.append($0) }
     }
 
-    func beforeUpload() async {
-        guard holdsUploads else { return }
+    func beforeUpload(of fileId: String?) async {
+        guard holdsUploads || (fileId != nil && fileId == holdsFile) else { return }
         await withCheckedContinuation { uploading.append($0) }
     }
     func fileProgress(session: String, fileId: String, received: Int64, total: Int64) { progress.append(received) }
@@ -83,7 +85,7 @@ final class LoopbackTests: PeerServerDelegate {
         routes.delegate = self
         self.routes = routes
         let server = HTTPServer(identity: identity.secIdentity) { [weak self] request in
-            if request.path == LocalSend.upload { await self?.beforeUpload() }
+            if request.path == LocalSend.upload { await self?.beforeUpload(of: request.query["fileId"]) }
             let response = await routes.handle(request)
             guard request.path == LocalSend.prepareUpload, await self?.dropsResume == true,
                   var answer = try? JSONDecoder().decode(PrepareUploadResponse.self, from: response.body) else { return response }
@@ -478,8 +480,8 @@ final class LoopbackTests: PeerServerDelegate {
         }
     }
 
-    // transfer-chat::REQ-015: toward a receiver that does not answer `resume`, a cut send fails as a whole, as before
-    @Test func toAReceiverThatDoesNotResumeACutSendFails() async throws {
+    // transfer-chat::REQ-015: toward a receiver that does not answer `resume`, a cut file fails rather than waits
+    @Test func toAReceiverThatDoesNotResumeACutFileFails() async throws {
         try await withServer { address, fingerprint in
             dropsResume = true
             holdsUploads = true
@@ -489,9 +491,74 @@ final class LoopbackTests: PeerServerDelegate {
             client.reset()
             holdsUploads = false
             uploading[0].resume()
-            await #expect(throws: SendFailure.self) { try await sending.value }
+            guard case .stopped(_, let files) = try await sending.value, case .failed = files["plain.bin"]?.outcome else {
+                Issue.record("the cut file did not fail")
+                return
+            }
         }
     }
+
+    // transfer-chat::REQ-018/AC-02: toward a receiver that does not resume, a file that fails neither fails nor stops
+    // the others
+    @Test func toAReceiverThatDoesNotResumeAFailedFileLeavesTheOthers() async throws {
+        try await withServer { address, fingerprint in
+            dropsResume = true
+            let keep = try file("keep.bin", Data(count: 500_000))
+            let gone = try file("gone.bin", Data(count: 10))
+            let ends = Ends()
+            let result = try await client.sendFiles(
+                [keep, gone], to: address, fingerprint: fingerprint, as: own,
+                // its original goes after its hash was read, before the files go out (section D, local file)
+                accepted: { _ in try? FileManager.default.removeItem(at: gone.url) },
+                ended: { _, id, file in ends.add(id, file.outcome) }
+            ) { _, _ in }
+            #expect(ends.all == ["gone.bin": .failed(.fileMissing), "keep.bin": .done])
+            #expect(ends.order.first == "gone.bin")
+            guard case .stopped(_, let files) = result else {
+                Issue.record("not stopped: \(result)")
+                return
+            }
+            #expect(files.mapValues(\.outcome) == ["gone.bin": .failed(.fileMissing), "keep.bin": .done])
+            #expect(received["keep.bin"] != nil)
+        }
+    }
+
+    // transfer-chat::REQ-018/AC-01, AC-03: each accepted file's end is reported while the others still go out, and the
+    // files accepted are reported at the answer
+    @Test func aFilesEndIsReportedWhileAnotherStillGoesOut() async throws {
+        try await withServer { address, fingerprint in
+            holdsFile = "second.bin"
+            let ends = Ends()
+            let accepted = Ends()
+            let first = try file("first.bin", Data(count: 1000))
+            let second = try file("second.bin", Data(count: 1000))
+            let sending = Task {
+                try await client.sendFiles(
+                    [first, second], to: address, fingerprint: fingerprint, as: own,
+                    accepted: { ids in for id in ids { accepted.add(id, .done) } },
+                    ended: { _, id, file in ends.add(id, file.outcome) }
+                ) { _, _ in }
+            }
+            try await until("the first file's end") { ends.all["first.bin"] == .done }
+            #expect(Set(accepted.all.keys) == ["first.bin", "second.bin"])
+            #expect(ends.all["second.bin"] == nil)
+            try await until("the second upload held") { uploading.count == 1 }
+            holdsFile = nil
+            uploading[0].resume()
+            #expect(try await sending.value == .done)
+            #expect(ends.all == ["first.bin": .done, "second.bin": .done])
+        }
+    }
+}
+
+/// Ends reported by the client, as they come from its tasks
+private final class Ends: @unchecked Sendable {
+    private let lock = NSLock()
+    private var values: [String: FileOutcome] = [:]
+    private var ids: [String] = []
+    func add(_ id: String, _ outcome: FileOutcome) { lock.withLock { values[id] = outcome; ids.append(id) } }
+    var all: [String: FileOutcome] { lock.withLock { values } }
+    var order: [String] { lock.withLock { ids } }
 }
 
 /// Progress reports, as they come from URLSession's queue
