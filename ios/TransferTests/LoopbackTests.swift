@@ -41,6 +41,8 @@ final class LoopbackTests: PeerServerDelegate {
     var routes: PeerServer?
     /// Leaves `resume` out of the answer to prepare-upload, as a receiver does that does not resume
     var dropsResume = false
+    /// The uploads the server has answered, a cut one included
+    var uploadsAnswered = 0
 
     private let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     private let partialFolder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -59,6 +61,7 @@ final class LoopbackTests: PeerServerDelegate {
         guard holdsUploads || (fileId != nil && fileId == holdsFile) else { return }
         await withCheckedContinuation { uploading.append($0) }
     }
+    private func uploadAnswered() { uploadsAnswered += 1 }
     func fileProgress(session: String, fileId: String, received: Int64, total: Int64) { progress.append(received) }
     func fileReceived(session: String, fileId: String, at url: URL) { received[fileId] = url }
     func fileFailed(session: String, fileId: String, _ failure: ReceiveFailure) { failures[fileId] = failure }
@@ -87,6 +90,7 @@ final class LoopbackTests: PeerServerDelegate {
         let server = HTTPServer(identity: identity.secIdentity) { [weak self] request in
             if request.path == LocalSend.upload { await self?.beforeUpload(of: request.query["fileId"]) }
             let response = await routes.handle(request)
+            if request.path == LocalSend.upload, request.method == "POST" { await self?.uploadAnswered() }
             guard request.path == LocalSend.prepareUpload, await self?.dropsResume == true,
                   var answer = try? JSONDecoder().decode(PrepareUploadResponse.self, from: response.body) else { return response }
             answer.resume = nil
@@ -447,6 +451,9 @@ final class LoopbackTests: PeerServerDelegate {
                 return
             }
             #expect(stopped.outcome == .waiting)
+            // The receiver counts the bytes it holds once it finds the connection cut, which can come after the sender's
+            // end of it
+            try await until("the receiver's end of the cut upload") { uploadsAnswered == 1 }
             idleOut()
             let target = PeerClient.Target(address: address, fingerprint: fingerprint, session: session)
             let held = await client.heldBytes(target, fileId: "waits.bin", token: stopped.token)
