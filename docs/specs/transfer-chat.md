@@ -161,6 +161,13 @@ On the desktop and on the iPhone alike ([ios-client::REQ-002/AC-04](ios-client.m
 - transfer-chat::REQ-016/AC-04: When a receiver refuses a text message as busy while an attachment send from this device to it is being asked about or transferred, the text is sent again by itself once that send is over: delivered, failed, declined, expired or waiting. With no such send in progress, busy fails the text (section D).
 - transfer-chat::REQ-016/AC-05: Transfer states in its device info that it takes texts alongside files. Toward a receiver whose last device info did not state it, a text waits while an attachment send from this device to that receiver awaits the receiver's answer; once that send is transferring, transfer-chat::REQ-016/AC-04 applies.
 
+### transfer-chat::REQ-017 A sent file says it is preparing until its request goes out
+
+On the desktop and on the iPhone alike:
+
+- transfer-chat::REQ-017/AC-01: A sent file shows 准备中… / Preparing… in place of 发送中 / Sending until the sending app has read every file of its send to compute its SHA-256 and the request goes to the receiver; from then on it shows 发送中 / Sending until the transfer ends. On the iPhone a file also shows 准备中… / Preparing… while it waits in the attachment lane (transfer-chat::REQ-016/AC-01); on the desktop such a file is not in the conversation yet.
+- transfer-chat::REQ-017/AC-02: A file of the send that cannot be read stops showing 准备中… / Preparing… and fails as section D's local-file row says.
+
 ## 失败模式与边界穷举
 
 标注约定:**〔测〕**=有自动化用例驱动;**〔门〕**=由门禁/护栏守住;**〔缺〕**=已知未覆盖,理由见「已知缺口」;**〔人工〕**=manual check with a reviewable record (screenshot or measurement).
@@ -251,7 +258,7 @@ On the desktop and on the iPhone alike ([ios-client::REQ-002/AC-04](ios-client.m
 | 传输中显示速度 | 进度事件不带时间戳,速度按两帧之间的字节增量算并**平滑**——瞬时增量会在几十到几百 MB/s 之间乱跳 | 〔测〕 |
 | 第一帧还算不出速度 | 该位留空,**不得显示 0 MB/s** ——那会让人以为卡住了 | 〔测〕 |
 | 时间差为 0 / 时钟回拨 / 字节倒退 | 一律保持上次读数,不产生 Infinity 或负速度 | 〔测〕 |
-| 用时的计时起点 | 发送方是**点发送那一刻**(含发送前算摘要那段,那正是大文件"点了没反应"的几十秒);接收方是**点接收那一刻**(此前是用户自己在犹豫,不算传输) | 〔测〕 |
+| 用时的计时起点 | 发送方是**点发送那一刻**(含发送前算摘要那段,即 transfer-chat::REQ-017 的 准备中…);接收方是**点接收那一刻**(此前是用户自己在犹豫,不算传输) | 〔测〕 |
 | 传输中的用时 | 随进度帧刷新,所以它在走;帧停了数字也停——那时传输本就卡住,停住是诚实的 | 〔缺〕 |
 | 终态的用时 | 定格落库,**已有值不覆盖**(幂等重传、重复 respond 不得改写) | 〔测〕 |
 | 没发生过传输的终态 | 拒绝、过期不记耗时——一个字节都没传过,给它一个耗时是编造 | 〔测〕 |
@@ -393,7 +400,7 @@ The table `kept_cancels` holds, for each file the user cancelled while it waited
 - **两端用真实常量值的联动没测**。生产是发送方 45 秒、接收方 30 秒 + 5 秒扫描,自动化测试全用注入的小值;真断线时"谁先放弃"只在推理层面成立。**补测条件**:一条独立于默认 CI 的长跑用例。
 - **GB 级端到端没测**。
 - **组批前的可发性校验对"发送后才出现的错误"无能为力**(比如组批后文件才被删)。
-- **大文件计算校验值期间界面无反馈**,用户会觉得点了没反应。**部分缓解**:计时从点发送算起,所以那段时间会计入用时——但传输中的用时靠进度帧驱动,而算摘要期间还没有帧,所以那几十秒里数字仍不动。
+- **大文件计算校验值期间用时不走**。气泡显示 准备中… / Preparing…(transfer-chat::REQ-017),计时也从点发送算起;但传输中的用时靠进度帧驱动,而算摘要期间还没有帧,所以那段时间里数字不动。
 - **The Show in Folder button of a long text that did not arrive (transfer-chat::REQ-006/AC-03) does not go when its file is deleted.** The file is looked for when the message is shown or changes status, not continuously: a `.txt` deleted while its message stays on screen keeps the button until the message is shown again, and clicking it then opens nothing.
 
 - **历史 schema 快照靠人在下次改表时记得追加**。

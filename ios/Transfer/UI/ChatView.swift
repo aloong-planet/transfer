@@ -278,6 +278,9 @@ private struct MessageRow: View {
                 Text(name).font(.subheadline).fontWeight(.semibold).foregroundStyle(.ink).lineLimit(2).truncationMode(.middle)
                 if isWaiting {
                     Text("status.waiting").font(.footnote).foregroundStyle(.inkSecondary)
+                } else if isMoving && model.preparing.contains(message.id) {
+                    // Read for its hash before its request goes out (transfer-chat::REQ-017/AC-01)
+                    Text("status.preparing").font(.footnote).foregroundStyle(.inkSecondary)
                 } else if isMoving {
                     let percent = (progress ?? 0).formatted(.percent.precision(.fractionLength(0)))
                     Text(isMine ? "chat.sending \(percent) \(size.fileSize)" : "chat.receiving \(percent) \(size.fileSize)")
