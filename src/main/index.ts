@@ -652,7 +652,8 @@ app.whenReady().then(async () => {
       onDevicesUpdated: (devices) => send(EVT.devicesUpdated, devices),
       onMessageUpserted: (msg) => send(EVT.messageUpserted, msg),
       onMessageRemoved: (id) => send(EVT.messageRemoved, id),
-      onProgress: (p) => send(EVT.progress, p)
+      onProgress: (p) => send(EVT.progress, p),
+      onPreparing: (p) => send(EVT.preparing, p)
     }
   })
 

@@ -159,10 +159,12 @@ final class PeerClient: @unchecked Sendable {
     }
 
     /// Sends the files and returns when every one is with the peer, or, to a receiver that resumes, when each has ended
-    /// one way or another. `answered` is called once the peer has accepted them, before the bytes go out.
+    /// one way or another. `prepared` is awaited once every file has been read for its hash, before the request goes out
+    /// (transfer-chat::REQ-017/AC-01); `answered` is called once the peer has accepted them, before the bytes go out.
     @discardableResult
     func sendFiles(
         _ files: [OutgoingFile], to address: PeerAddress, fingerprint: String, as own: DeviceInfo,
+        prepared: @escaping @Sendable () async -> Void = {},
         answered: @escaping @Sendable () -> Void = {},
         progress: @escaping @Sendable (_ fileId: String, _ fraction: Double) -> Void
     ) async throws -> FilesResult {
@@ -176,6 +178,7 @@ final class PeerClient: @unchecked Sendable {
                 )
             } catch { throw SendFailure.fileMissing }
         }
+        await prepared()
         guard let answer = try await prepare(metas, at: address, fingerprint, own) else { return .done }
         answered()
         let target = Target(address: address, fingerprint: fingerprint, session: answer.sessionId)

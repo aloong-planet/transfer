@@ -19,6 +19,8 @@ export const EVT = {
   messageRemoved: 'message:removed',
   /** 传输进度(不落库,§12.3) */
   progress: 'transfer:progress',
+  /** Sent files start or stop being read for their hash before the request goes out (not stored, transfer-chat::REQ-017) */
+  preparing: 'transfer:preparing',
   /** 截图:main → overlay,进入会话(带 shotId),overlay 按复位清单复位并拉背景 */
   shotShow: 'shot:show',
   /** 截图:main → overlay,会话结束,overlay 清空状态(回等待态,防下次 show 闪旧框) */
@@ -28,6 +30,11 @@ export const EVT = {
   /** 界面语言变化(setLanguage 后 main 广播 effective):所有 window 据此热切换,含常驻 overlay */
   languageChanged: 'language:changed'
 } as const
+
+export interface PreparingPayload {
+  messageIds: string[]
+  preparing: boolean
+}
 
 export interface ProgressPayload {
   messageId: string

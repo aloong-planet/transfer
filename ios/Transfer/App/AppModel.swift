@@ -17,6 +17,8 @@ final class AppModel: PeerServerDelegate {
     private(set) var messages: [Message] = []
     /// Message id -> fraction, for the transfers in progress
     private(set) var progress: [UUID: Double] = [:]
+    /// Sent files not yet read for their hash, whose request has not gone out (transfer-chat::REQ-017); not saved
+    private(set) var preparing: Set<UUID> = []
     private(set) var incoming: IncomingRequest?
     /// Set when the identity or the server could not be set up; nothing works then
     private(set) var startupFailed = false
@@ -77,7 +79,11 @@ final class AppModel: PeerServerDelegate {
         },
         sendFiles: { [weak self, client] files, peer, address, answered in
             guard let own = self?.selfInfo else { throw SendFailure.offline }
-            return try await client.sendFiles(files, to: address, fingerprint: peer, as: own, answered: answered) { fileId, fraction in
+            let ids = files.compactMap { UUID(uuidString: $0.id) }
+            return try await client.sendFiles(
+                files, to: address, fingerprint: peer, as: own,
+                prepared: { await self?.endPreparing(ids) }, answered: answered
+            ) { fileId, fraction in
                 Task { @MainActor in self?.sendProgress(fileId, fraction) }
             }
         }
@@ -487,6 +493,8 @@ final class AppModel: PeerServerDelegate {
             return (message, url)
         }
         items.forEach { append($0.0) }
+        // Preparing until the request goes out, waiting in the attachment lane included (transfer-chat::REQ-017/AC-01)
+        preparing.formUnion(items.map(\.0.id))
         filesBegan(items.map(\.0.id))
         let files = items.map { OutgoingFile(id: $0.0.id.uuidString.lowercased(), url: $0.1, resumeKey: $0.0.resumeKey!) }
         trackFiles(items.map { ($0.0.id, $0.1) }, to: peer, lanes.files(files, to: peer))
@@ -882,8 +890,14 @@ final class AppModel: PeerServerDelegate {
         scheduleSave()
     }
 
+    private func endPreparing(_ ids: [UUID]) {
+        preparing.subtract(ids)
+    }
+
     private func finish(_ id: UUID, _ status: Message.Status) {
         progress[id] = nil
+        // A file that could not be read, or a send that failed before its request, ends preparing too (transfer-chat::REQ-017/AC-02)
+        preparing.remove(id)
         update(id) { $0.status = status }
         // A delivered copy is only worth its space while the conversation shows it as a picture
         if status == .done, let message = messages.first(where: { $0.id == id }), message.direction == .sent,

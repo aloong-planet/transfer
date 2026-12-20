@@ -135,7 +135,11 @@ describe('AppCore 端到端(聊天)', () => {
           arr.push(m.status)
           seq.set(m.id, arr)
         },
-        onProgress: (p) => prog.push({ direction: p.direction, sent: p.sent })
+        onProgress: (p) => prog.push({ direction: p.direction, sent: p.sent }),
+        // In the same sequence as the statuses, so that a case sees when preparing ends (transfer-chat::REQ-017)
+        onPreparing: ({ messageIds, preparing }) => {
+          for (const id of messageIds) seq.set(id, [...(seq.get(id) ?? []), preparing ? 'preparing' : 'prepared'])
+        }
       }
     })
     cores.push(core)
@@ -188,8 +192,9 @@ describe('AppCore 端到端(聊天)', () => {
     expect(bRecv?.filePath).toContain('payload.bin')
     // 验证状态流转(不只终态):自动接收路径应是 accepted→done(不经 pending)
     expect(b.statusSeq(bRecv!.id)).toEqual(['accepted', 'done'])
-    // A 侧 sent 流转:pending→accepted(对方接受,开始传)→done
-    expect(a.statusSeq(aSent!.id)).toEqual(['pending', 'accepted', 'done'])
+    // A 侧 sent 流转:pending→accepted(对方接受,开始传)→done; preparing ends before B is asked, so before
+    // accepted (transfer-chat::REQ-017/AC-01)
+    expect(a.statusSeq(aSent!.id)).toEqual(['pending', 'preparing', 'prepared', 'accepted', 'done'])
 
     // ── 真实字节进度(§12.3)──
     const sendProg = a.progress('send')
@@ -273,7 +278,7 @@ describe('AppCore 端到端(聊天)', () => {
       fileSize: bytes.length
     })
     expect(sent.fileName).toMatch(/^text_\d+_[0-9a-f]{8}\.txt$/)
-    expect(a.statusSeq(sent.id)).toEqual(['pending', 'accepted', 'done'])
+    expect(a.statusSeq(sent.id)).toEqual(['pending', 'preparing', 'prepared', 'accepted', 'done'])
     // The file is still there after the send (the file message's filePath must stay valid),
     // in a folder that did not exist before
     expect(dirname(sent.filePath!)).toBe(a.sentTextsDir)

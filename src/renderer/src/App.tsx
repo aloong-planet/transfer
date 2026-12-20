@@ -18,6 +18,7 @@ import type {
   UiMessage,
   AutoAcceptSettings,
   ProgressPayload,
+  PreparingPayload,
   ReceiveDirInfo,
   LangPref
 } from '@shared/ipc'
@@ -87,6 +88,8 @@ export function App(): JSX.Element {
   const [peer, setPeer] = useState<string | null>(null) // 选中对端 fingerprint
   const [messages, setMessages] = useState<UiMessage[]>([])
   const [progress, setProgress] = useState<ProgressMap>({})
+  /** Sent files being read for their hash before their request goes out (transfer-chat::REQ-017); not stored */
+  const [preparing, setPreparing] = useState<ReadonlySet<string>>(() => new Set())
   /** 上一帧的进度采样(算速度用)。存 ref 不存 state:它只是计算的中间量,不该驱动重渲染。 */
   const speedRef = useRef<Map<string, SpeedSample>>(new Map())
 
@@ -200,6 +203,16 @@ export function App(): JSX.Element {
           [p.messageId]: { sent: p.sent, total: p.total, bps, elapsedMs: p.elapsedMs }
         }))
       }),
+      window.transfer.onPreparing((p: PreparingPayload) => {
+        setPreparing((prev) => {
+          const next = new Set(prev)
+          for (const id of p.messageIds) {
+            if (p.preparing) next.add(id)
+            else next.delete(id)
+          }
+          return next
+        })
+      }),
       window.transfer.onWindowFocus((f) => {
         focusedRef.current = f // 立即更新 ref(供消息回调读)
         setFocused(f) // 驱动清零 effect(聚焦到正在看的会话时清未读)
@@ -266,6 +279,7 @@ export function App(): JSX.Element {
               online={devices.find((d) => d.info.fingerprint === peer)?.status !== 'offline'}
               messages={peerMessages}
               progress={progress}
+              preparing={preparing}
             />
           ) : (
             <Empty devices={devices} />
@@ -602,8 +616,9 @@ function Chat(props: {
   online: boolean
   messages: UiMessage[]
   progress: ProgressMap
+  preparing: ReadonlySet<string>
 }): JSX.Element {
-  const { peer, peerAlias, online, messages, progress } = props
+  const { peer, peerAlias, online, messages, progress, preparing } = props
   const { t } = useI18n()
   const [text, setText] = useState('')
   const [dragging, setDragging] = useState(false)
@@ -751,7 +766,7 @@ function Chat(props: {
       >
         {messages.length === 0 && <div style={S.hint}>{t('chat.noMessages')}</div>}
         {messages.map((m) => (
-          <Bubble key={m.id} msg={m} prog={progress[m.id]} />
+          <Bubble key={m.id} msg={m} prog={progress[m.id]} preparing={preparing.has(m.id)} />
         ))}
         {dragging && <div style={S.dropHint}>{t('chat.dropHint')}</div>}
         {!atBottom && (
@@ -860,7 +875,15 @@ function Downloads(): JSX.Element {
   )
 }
 
-function Bubble({ msg, prog }: { msg: UiMessage; prog?: ProgressMap[string] }): JSX.Element {
+function Bubble({
+  msg,
+  prog,
+  preparing
+}: {
+  msg: UiMessage
+  prog?: ProgressMap[string]
+  preparing: boolean
+}): JSX.Element {
   const { t } = useI18n()
   const own = msg.direction === 'sent'
   return (
@@ -884,7 +907,7 @@ function Bubble({ msg, prog }: { msg: UiMessage; prog?: ProgressMap[string] }): 
           </div>
         )}
         <div style={S.meta}>
-          {statusLabel(t, msg)} · <span data-testid="message-time">{fmtTime(msg.createdAt)}</span>
+          {preparing ? t('chat.status.preparing') : statusLabel(t, msg)} · <span data-testid="message-time">{fmtTime(msg.createdAt)}</span>
         </div>
       </div>
     </div>
