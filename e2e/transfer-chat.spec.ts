@@ -1,7 +1,8 @@
 // e2e: a text over 32 KiB sent as a .txt file (spec transfer-chat, section E, and
-// transfer-chat::REQ-006/AC-03), which icon a file name gets (transfer-chat::REQ-011/AC-01), and how a waiting
-// file shows (transfer-chat::REQ-012/AC-01). The rest of this feature runs without Electron (chat-service,
-// text-file, app-core.e2e); what only the real main process and window show is checked here.
+// transfer-chat::REQ-006/AC-03), which icon a file name gets (transfer-chat::REQ-011/AC-01), how a waiting
+// file shows (transfer-chat::REQ-012/AC-01) and a preparing one (transfer-chat::REQ-017/AC-01). The rest of
+// this feature runs without Electron (chat-service, text-file, app-core.e2e); what only the real main process
+// and window show is checked here.
 //
 // Gap: the main process's handler of CMD.cancelFile reaching ChatService.cancelFile (src/main/index.ts) has
 // no case. The case for Cancel replaces that handler, and a waiting file the case could cancel for real needs
@@ -335,6 +336,48 @@ test('a sent file that goes waiting keeps its bar where it stopped and says it w
     await sendToWindow(app, EVT.messageUpserted, message('waiting'))
     await expect(bubble.getByTestId('file-waiting')).toHaveText('等待连接…')
     await expect(bubble.getByText('40%', { exact: true })).toBeVisible()
+  } finally {
+    await app.close()
+    rmSync(userData, { recursive: true, force: true })
+  }
+})
+
+// transfer-chat::REQ-017/AC-01: a sent file says it is preparing while its sender reads it for its hash. When
+// preparing starts and ends is decided in chat-service (chat-service.test.ts, app-core.e2e.test.ts); this case holds
+// the window's part: the preparing events the main process sends reach the bubble's status line.
+test('a sent file says Preparing while the main process reports it preparing, then Sending', async () => {
+  const PEER = 'e2e-preparing-peer-fingerprint'
+  const userData = mkdtempSync(join(tmpdir(), 'transfer-preparing-e2e-'))
+  writeFileSync(join(userData, 'settings.json'), JSON.stringify({ language: 'zh' }))
+  const { app, page } = await launchQuiet(userData)
+  const message: Message = {
+    id: 'e2e-preparing-1',
+    type: 'file',
+    direction: 'sent',
+    peerFp: PEER,
+    peerAlias: 'E2E Preparing Peer',
+    content: null,
+    fileName: 'video.mov',
+    fileSize: 1000,
+    filePath: '/nowhere/video.mov',
+    status: 'pending',
+    errorReason: null,
+    transferId: null,
+    createdAt: Date.now(),
+    durationMs: null
+  }
+  try {
+    await openChatWith(app, page, { fingerprint: PEER, alias: 'E2E Preparing Peer' })
+    const bubble = page.getByTestId('message').filter({ hasText: 'video.mov' })
+
+    await sendToWindow(app, EVT.messageUpserted, message)
+    await sendToWindow(app, EVT.preparing, { messageIds: ['e2e-preparing-1'], preparing: true })
+    await expect(bubble).toContainText('准备中…')
+    await expect(bubble).not.toContainText('发送中')
+
+    await sendToWindow(app, EVT.preparing, { messageIds: ['e2e-preparing-1'], preparing: false })
+    await expect(bubble).toContainText('发送中')
+    await expect(bubble).not.toContainText('准备中…')
   } finally {
     await app.close()
     rmSync(userData, { recursive: true, force: true })
