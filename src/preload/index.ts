@@ -12,6 +12,7 @@ import {
   type IdentityInfo,
   type UiMessage,
   type ProgressPayload,
+  type PreparingPayload,
   type ShotSource,
   type ThemePref,
   type LangPref,
@@ -103,6 +104,8 @@ const api = {
   /** A message left the list (its id) */
   onMessageRemoved: (cb: (id: string) => void) => subscribe(EVT.messageRemoved, cb),
   onProgress: (cb: (p: ProgressPayload) => void) => subscribe(EVT.progress, cb),
+  /** Sent files start or stop being prepared (transfer-chat::REQ-017) */
+  onPreparing: (cb: (p: PreparingPayload) => void) => subscribe(EVT.preparing, cb),
   /** 主窗聚焦态变化(用于"正在看→不计未读") */
   onWindowFocus: (cb: (focused: boolean) => void) => subscribe(EVT.windowFocus, cb),
   /** 界面语言变化(main 广播 effective):所有 window 热切换,含常驻 overlay */

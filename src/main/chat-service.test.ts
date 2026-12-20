@@ -62,6 +62,8 @@ describe('ChatService', () => {
   let senderCalls: number
   let sendLog: string[]
   let writeText: (text: string) => Promise<string>
+  let preparingLog: string[]
+  let readsFiles: boolean
 
   beforeEach(() => {
     store = new MessageStore(':memory:')
@@ -78,6 +80,8 @@ describe('ChatService', () => {
     senderCalls = 0
     sendLog = []
     writeText = writeTextFileUnused
+    preparingLog = []
+    readsFiles = true
 
     chat = new ChatService({
       store,
@@ -86,9 +90,13 @@ describe('ChatService', () => {
         queryOffset: async () => ({ kind: 'unreachable', message: 'unused' }),
         uploadFrom: async () => ({ kind: 'failed', message: 'unused' }),
         cancelUpload: async () => ({ kind: 'unreachable', message: 'unused' }),
-        sendFiles: async (_t, files) => {
+        sendFiles: async (_t, files, _onProgress, _onAccepted, onPrepared) => {
           senderCalls++
           sentPaths = files.map((f) => f.path)
+          // The real sender reads every file for its hash, then sends the request (onPrepared)
+          if (!readsFiles) return { kind: 'error', message: `ENOENT: no such file or directory, open '${sentPaths[0]}'` }
+          onPrepared?.()
+          preparingLog.push('request')
           sendLog.push(`files:${sentPaths.join(',')}`)
           // 复刻真实行为(已实测):createReadStream 对目录**打开成功**,首次读取时才发
           // stream error(EISDIR: illegal operation on a directory, read)。修复前目录会
@@ -114,6 +122,7 @@ describe('ChatService', () => {
       cancelReceived: async () => null,
       rememberCancel: () => {},
       onMessageUpserted: (m) => upserted.push(m),
+      onPreparing: (ids, preparing) => preparingLog.push(`${preparing ? 'preparing' : 'prepared'}:${ids.length}`),
       setTimer: (fn) => timers.set(fn),
       acceptTimeoutMs: 1000
     })
@@ -306,6 +315,22 @@ describe('ChatService', () => {
     const m = await chat.sendText('P', 'hi')
     expect(m.status).toBe('failed')
     expect(m.errorReason).toBe('offline')
+  })
+
+  // transfer-chat::REQ-017/AC-01
+  test('a sent file is preparing until its sender has read it and sends the request', async () => {
+    const msgs = await chat.sendFiles('P', ['/tmp/a.bin', '/tmp/b.bin'])
+    // Preparing ends as the request goes out, not when the send is over
+    expect(preparingLog).toEqual(['preparing:2', 'prepared:2', 'request'])
+    expect(msgs.map((m) => m.status)).toEqual(['done', 'done'])
+  })
+
+  // transfer-chat::REQ-017/AC-02
+  test('a file that cannot be read stops preparing and fails', async () => {
+    readsFiles = false
+    const [m] = await chat.sendFiles('P', ['/tmp/gone.bin'])
+    expect(preparingLog).toEqual(['preparing:1', 'prepared:1'])
+    expect(m.status).toBe('failed')
   })
 
   test('sendFiles 离线 → failed(offline)', async () => {

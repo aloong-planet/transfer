@@ -296,19 +296,16 @@ export async function sendFiles(
   files: SendFile[],
   onProgress?: (fileId: string, sent: number, total: number) => void,
   /** Called once the receiver has accepted and the files start going out (transfer-chat::REQ-016/AC-05). */
-  onAccepted?: () => void
+  onAccepted?: () => void,
+  /** Called once every file has been read for its hash, as the request goes out (transfer-chat::REQ-017/AC-01). */
+  onPrepared?: () => void
 ): Promise<SendResult> {
   const agent = pinnedAgent(target)
   let prepareRes: HttpsResponse
   try {
-    prepareRes = await httpsJson(
-      agent,
-      target,
-      EP.prepareUpload,
-      'POST',
-      { info: selfInfo, files: await buildFileMap(files) },
-      T_SENDER_MS
-    )
+    const fileMap = await buildFileMap(files)
+    onPrepared?.()
+    prepareRes = await httpsJson(agent, target, EP.prepareUpload, 'POST', { info: selfInfo, files: fileMap }, T_SENDER_MS)
   } catch (err) {
     return { kind: 'error', message: `prepare-upload failed: ${(err as Error).message}`, code: (err as NodeJS.ErrnoException).code }
   }

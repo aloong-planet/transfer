@@ -21,6 +21,7 @@ import { sourceError } from './source-error'
 import type { MessageStore } from './db/messages'
 import type { SettingsStore } from './settings'
 import type { Message } from '@shared/message'
+import type { PreparingPayload } from '@shared/ipc'
 
 /** How often kept bytes past their 24 hours are looked for while the app runs */
 const KEPT_SWEEP_MS = 60_000
@@ -33,6 +34,8 @@ export interface AppCoreEvents {
   onMessageRemoved?: (id: string) => void
   /** 传输进度(不落库,§12.3),推给 UI */
   onProgress?: (p: { messageId: string; sent: number; total: number; direction: 'send' | 'recv' }) => void
+  /** Sent files start or stop being prepared (transfer-chat::REQ-017), pushed to the UI */
+  onPreparing?: (p: PreparingPayload) => void
 }
 
 export interface AppCoreOpts {
@@ -105,8 +108,8 @@ export class AppCore {
       store: opts.store,
       settings: opts.settings,
       sender: {
-        sendFiles: (target, files, onProgress, onAccepted) =>
-          sendFiles(target, this.selfInfo(), files, onProgress, onAccepted),
+        sendFiles: (target, files, onProgress, onAccepted, onPrepared) =>
+          sendFiles(target, this.selfInfo(), files, onProgress, onAccepted, onPrepared),
         sendText: (target, text) => sendText(target, this.selfInfo(), text),
         queryOffset,
         uploadFrom,
@@ -137,7 +140,8 @@ export class AppCore {
       sourceError,
       onMessageUpserted: (msg) => opts.events.onMessageUpserted(msg),
       onMessageRemoved: (id) => opts.events.onMessageRemoved?.(id),
-      onProgress: (p) => opts.events.onProgress?.(p)
+      onProgress: (p) => opts.events.onProgress?.(p),
+      onPreparing: (messageIds, preparing) => opts.events.onPreparing?.({ messageIds, preparing })
     })
 
     this.kept = new KeptPartials({ store: opts.store, now })

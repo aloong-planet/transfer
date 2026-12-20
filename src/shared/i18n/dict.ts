@@ -48,6 +48,8 @@ const zh = {
 
   // chat.status:statusLabel 参数化(status × direction 拆独立键)
   'chat.status.pendingSent': '发送中',
+  /** A sent file read for its hash before its request goes out (transfer-chat::REQ-017) */
+  'chat.status.preparing': '准备中…',
   'chat.status.pendingRecv': '待接收',
   'chat.status.accepting': '接收中',
   'chat.status.sent': '已发送',
@@ -234,6 +236,7 @@ const en: Record<TKey, string> = {
   'chat.inputPlaceholder': 'Type a message. Enter to send, Shift+Enter for newline',
 
   'chat.status.pendingSent': 'Sending',
+  'chat.status.preparing': 'Preparing…',
   'chat.status.pendingRecv': 'Awaiting',
   'chat.status.accepting': 'Receiving',
   'chat.status.sent': 'Sent',

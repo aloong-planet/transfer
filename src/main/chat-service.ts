@@ -20,7 +20,9 @@ export interface ChatSender {
     files: { id: string; path: string; resumeKey: string }[],
     onProgress?: (fileId: string, sent: number, total: number) => void,
     /** Called once the receiver has accepted the request (transfer-chat::REQ-016/AC-05) */
-    onAccepted?: () => void
+    onAccepted?: () => void,
+    /** Called once every file has been read for its hash, as the request goes out (transfer-chat::REQ-017/AC-01) */
+    onPrepared?: () => void
   ) => Promise<SendResult>
   sendText: (target: SendTarget, text: string) => Promise<SendTextResult>
   /** Asks the receiver how many bytes it holds for a waiting file (transfer-chat::REQ-012/AC-02) */
@@ -83,6 +85,9 @@ export interface ChatServiceDeps {
   /** 进度帧。形状用 ProgressPayload,**不在此重复声明** —— 两处各写一份时改一处另一处不跟,
    *  而编译器不会察觉(两个结构相同的字面类型互相兼容)。 */
   onProgress?: (p: ProgressPayload) => void
+  /** Sent files start or stop being prepared: read for their hash before the request goes out (transfer-chat::REQ-017).
+   *  Not stored, as progress is not: a restart ends every send. */
+  onPreparing?: (messageIds: string[], preparing: boolean) => void
   /** 注入时钟(测试) */
   now?: () => number
   /** 确认超时(默认 T_ACCEPT_MS);测试可缩短 */
@@ -711,6 +716,16 @@ export class ChatService {
         if (m) this.upsert(m)
       }
     }
+    // Until every file has been read for its hash, the files are preparing (transfer-chat::REQ-017/AC-01); a file
+    // that cannot be read ends it too (AC-02)
+    const ids = sendable.map(({ msg }) => msg.id)
+    let preparing = true
+    const onPrepared = (): void => {
+      if (!preparing) return
+      preparing = false
+      this.d.onPreparing?.(ids, false)
+    }
+    this.d.onPreparing?.(ids, true)
     let res: SendResult
     try {
       // 发送进度:fileId === 发送方 msgId,直接推 UI(§12.3)
@@ -718,9 +733,11 @@ export class ChatService {
         peer.target,
         files,
         (fileId, sent, total) => this.emitProgress(fileId, sent, total, 'send'),
-        onAccepted
+        onAccepted,
+        onPrepared
       )
     } finally {
+      onPrepared()
       if (this.attachments.get(peerFp) === inProgress) this.attachments.delete(peerFp)
       markAnswered()
       markOver()
