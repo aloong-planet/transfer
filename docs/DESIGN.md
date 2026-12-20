@@ -478,7 +478,7 @@ file_name    TEXT               -- file: 文件名
 file_size    INTEGER            -- file: 字节
 file_path    TEXT               -- file: 落盘绝对路径(收到并接收后填)
 status       TEXT               -- 见下方流转表
-error_reason TEXT               -- failed 时的原因:'busy'|'enospc'|'sha256'|'network'|'no-file'...
+error_reason TEXT               -- failed 时的原因:'busy'|'enospc'|'sha256'|'network'|'file-missing'...(全集见 `src/shared/message.ts` 的 `ErrorReason`)
 transfer_id  TEXT               -- 关联挂起会话(pending 时)
 created_at   INTEGER            -- ms 时间戳
 duration_ms  INTEGER            -- 传输总耗时;终态时定格,升级前的老消息为 null
@@ -490,7 +490,7 @@ duration_ms  INTEGER            -- 传输总耗时;终态时定格,升级前的�
 
 | direction/type | 流转 |
 |---|---|
-| sent / file | `pending`(发送前入库)→ prepare-upload 200 → upload 完成 `done` / 对方 403 `rejected` / 409 `failed(busy)` / 网络失败 `failed(network)` / 本地文件消失 `failed(no-file)` |
+| sent / file | `pending`(发送前入库)→ prepare-upload 200 → upload 完成 `done` / 对方 403 `rejected` / 409 `failed(busy)` / 网络失败 `failed(network)` / 本地文件被删或移动 `failed(file-missing)` |
 | sent / text | `pending` → prepare-upload 204 → `done`(无 upload) |
 | recv / file(手动) | `pending`(收到待确认)→ 用户接受 `accepted` → 落盘成功 `done` / 失败 `failed(③-C)` / 拒绝 `rejected` / 超时 `expired` |
 | recv / file(自动接收) | 入库即 `accepted`(跳过 pending,不询问)→ 落盘成功 `done` / 失败 `failed`。目录不可写则退回手动(①-A) |
@@ -542,7 +542,7 @@ settings.ts            # 自动接收开关+阈值(持久化,复用 identity.jso
 | pending 消息在 App 重启后 | transfer_id 失效,重启时把所有 pending 标为 expired(挂起会话已随进程消失) |
 | **运行中 recv 挂起超时** | **ChatService 自管 timer**(T_ACCEPT_MS)到点 → `finishPending('expired')` → reject resolver(→403)+ 消息标 `expired` + 发 `message:upserted`(②-A:不靠 sweep) |
 | 同一对端并发 prepare-upload | 保留单会话 409;**发送方本地串行化**排队(§11.2.3),撞 409 则标 `failed(busy)` 气泡显示"对方正忙" |
-| 发送方本地文件 upload 前被删/改 | **⚠️ MVP 未单独实现**:读文件失败在 http-client 归到 catch-all → `failed(network)`(不区分 no-file)。消息仍会标 failed,只是 error_reason 不精确。`no-file` 枚举保留待后续细化 |
+| 发送方本地文件 upload 前被删、移动或不可读 | 读文件失败按错误码归类:被删或移动(`ENOENT`)→ `failed(file-missing)`,显示"文件已不存在或被移动";没有读取权限(`EACCES`/`EPERM`)→ `failed(no-permission)`。请求发出之后才失败的,只这一个文件失败,同批其他文件照常发送;在读它算 SHA-256 时(请求发出之前)就失败的,整批一起失败,原因同上 |
 | 对端 alias 变化 | 历史气泡显示**当时**的 alias(冗余存,不回填);设备列表显示**最新** alias |
 
 ### 11.7 验收标准(聊天 UI)
