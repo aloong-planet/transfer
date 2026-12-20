@@ -351,7 +351,9 @@ extension WholeApp {
                 #expect(activity.state().remaining == 1)
                 stub.answer(0, true)
                 try await until("the file done") { model.conversation(peer).last?.status == .done }
-                #expect(!activity.isRunning)
+                // The file shows delivered as soon as its own upload ends (transfer-chat::REQ-018/AC-01); its send, and
+                // with it the activity, ends right after
+                try await until("the activity ended") { !activity.isRunning }
             } }
         }
 

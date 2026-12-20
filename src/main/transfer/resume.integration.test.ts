@@ -587,6 +587,15 @@ describe('the resume contract (ADR-0028)', () => {
   })
 })
 
+/** A receiver that answers without `resume`, as another LocalSend app does */
+class PlainReceiver extends SessionManager {
+  respond(...args: Parameters<SessionManager['respond']>): ReturnType<SessionManager['respond']> {
+    const res = super.respond(...args)
+    if (res.kind === 'accepted') delete res.resume
+    return res
+  }
+}
+
 describe('with a peer that does not resume (transfer-chat::REQ-015)', () => {
   test('a plain transfer whose connection breaks fails as interrupted and its temporary file is deleted', async () => {
     const r = await startReceiver()
@@ -612,14 +621,38 @@ describe('with a peer that does not resume (transfer-chat::REQ-015)', () => {
     await waitUntil(() => readdirSync(r.dir).length === 0)
   })
 
-  test('a sender that finds no resume in the answer fails the send as before', async () => {
-    class PlainReceiver extends SessionManager {
-      respond(...args: Parameters<SessionManager['respond']>): ReturnType<SessionManager['respond']> {
-        const res = super.respond(...args)
-        if (res.kind === 'accepted') delete res.resume
-        return res
-      }
-    }
+  test('a file that fails does not fail or stop the others: each ends by its own outcome (transfer-chat::REQ-018/AC-02)', async () => {
+    const r = await startReceiver({ sessions: new PlainReceiver({ now: Date.now, idleTimeoutMs: IDLE_MS }) })
+    const keep = randomBytes(2 * 1024 * 1024)
+    const goneDir = mkdtempSync(join(tmpdir(), 'transfer-gone-'))
+    cleanups.push(() => rmSync(goneDir, { recursive: true, force: true }))
+    const gonePath = join(goneDir, 'gone.bin')
+    writeFileSync(gonePath, randomBytes(1000))
+    const proxy = await startProxy(r.port)
+    proxy.slow(10)
+    const ended: Array<[string, string]> = []
+    const res = await sendFiles(
+      target('127.0.0.1', proxy.port, r.fingerprint),
+      SENDER,
+      [
+        { id: 'keep', path: writeTemp('keep.bin', keep) },
+        { id: 'gone', path: gonePath }
+      ],
+      undefined,
+      // the original of one file goes after its hash was read, before the files go out (section D, local file)
+      () => rmSync(gonePath),
+      undefined,
+      (_s, f) => ended.push([f.fileId, f.outcome.kind])
+    )
+    expect(ended).toEqual([
+      ['gone', 'failed'],
+      ['keep', 'done']
+    ])
+    expect(res).toMatchObject({ kind: 'stopped', files: [{ fileId: 'keep', outcome: { kind: 'done' } }, { fileId: 'gone', outcome: { kind: 'failed' } }] })
+    expect(sha256(readFileSync(r.done.get('keep')!))).toBe(sha256(keep))
+  })
+
+  test('a file whose connection is cut fails instead of waiting', async () => {
     const big = randomBytes(8 * 1024 * 1024)
     let proxy: Awaited<ReturnType<typeof startProxy>> | null = null
     let cut = false
@@ -633,7 +666,47 @@ describe('with a peer that does not resume (transfer-chat::REQ-015)', () => {
       }
     })
     proxy = await startProxy(r.port)
-    const res = await sendFiles(target('127.0.0.1', proxy.port, r.fingerprint), SENDER, [{ id: 'big', path: writeTemp('big.bin', big) }])
-    expect(res.kind).toBe('error')
+    const ended: Array<[string, string]> = []
+    const res = await sendFiles(
+      target('127.0.0.1', proxy.port, r.fingerprint),
+      SENDER,
+      [{ id: 'big', path: writeTemp('big.bin', big) }],
+      undefined,
+      undefined,
+      undefined,
+      (_s, f) => ended.push([f.fileId, f.outcome.kind])
+    )
+    expect(cut).toBe(true)
+    expect(ended).toEqual([['big', 'failed']])
+    expect(res).toMatchObject({ kind: 'stopped', files: [{ fileId: 'big', outcome: { kind: 'failed' } }] })
+  })
+})
+
+describe('each file of a send ends on its own (transfer-chat::REQ-018/AC-01)', () => {
+  test('a file that arrived is reported as delivered while another file of the send still goes out', async () => {
+    const r = await startReceiver()
+    const big = randomBytes(2 * 1024 * 1024)
+    const proxy = await startProxy(r.port)
+    proxy.slow(10)
+    const ended: Array<{ fileId: string; outcome: string; bigArrived: boolean }> = []
+    let over = false
+    const res = await sendFiles(
+      target('127.0.0.1', proxy.port, r.fingerprint),
+      SENDER,
+      [
+        { id: 'big', path: writeTemp('big.bin', big) },
+        { id: 'small', path: writeTemp('small.bin', randomBytes(1000)) }
+      ],
+      undefined,
+      undefined,
+      undefined,
+      (_s, f) => ended.push({ fileId: f.fileId, outcome: f.outcome.kind, bigArrived: r.done.has('big') || over })
+    )
+    over = true
+    expect(ended).toEqual([
+      { fileId: 'small', outcome: 'done', bigArrived: false },
+      { fileId: 'big', outcome: 'done', bigArrived: true }
+    ])
+    expect(res.kind).toBe('done')
   })
 })

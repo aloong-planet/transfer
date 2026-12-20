@@ -13,6 +13,7 @@ import { ChatService } from './chat-service'
 import { MessageStore } from './db/messages'
 import { SettingsStore } from './settings'
 import type { ProgressPayload } from '@shared/ipc'
+import type { Message } from '@shared/message'
 import type { CancelResult, FileOutcome, HeldResult, SendResult, SendTarget, SendTextResult } from './transfer/http-client'
 
 const LIMIT = 24 * 60 * 60_000
@@ -39,6 +40,10 @@ describe('a sent file that waits (transfer-chat::REQ-012)', () => {
   let progress: ProgressPayload[]
   /** what the check of a file's original answers */
   let unreadable: string | null | Promise<string | null>
+  /** the indexes of the files the receiver accepts; null: all of them */
+  let acceptOnly: number[] | null
+  /** runs while the files go out: `ended` reports the end of the file at an index, as the transfer layer does */
+  let midSend: ((send: { ids: string[]; ended: (i: number, outcome: FileOutcome) => void }) => Promise<void>) | null
 
   const tick = (): Promise<void> => new Promise((r) => setImmediate(r))
   /** Runs the retry round that is due, and lets it settle */
@@ -69,6 +74,8 @@ describe('a sent file that waits (transfer-chat::REQ-012)', () => {
     cancels = []
     progress = []
     unreadable = null
+    acceptOnly = null
+    midSend = null
     chat = mkChat()
   })
 
@@ -78,11 +85,15 @@ describe('a sent file that waits (transfer-chat::REQ-012)', () => {
       store,
       settings: new SettingsStore(dir),
       sender: {
-        sendFiles: async (_t, files, onProgress, onAccepted) => {
+        sendFiles: async (_t, files, onProgress, onAccepted, _onPrepared, onFileEnded) => {
           log.push(`files:${files.map((f) => f.path).join(',')}`)
           keys.push(...files.map((f) => f.resumeKey))
-          onAccepted?.()
+          onAccepted?.(files.filter((_f, i) => acceptOnly?.includes(i) ?? true).map((f) => f.id))
           onProgress?.(files[0].id, 400, 1000)
+          await midSend?.({
+            ids: files.map((f) => f.id),
+            ended: (i, outcome) => onFileEnded?.('S1', { fileId: files[i].id, token: `T${i}`, outcome })
+          })
           const next = sends.shift() ?? { kind: 'done', sessionId: 'S', sent: files.map((f) => f.id) }
           const res = await next
           // the fake answers with the message id of the first file as the fileId
@@ -325,6 +336,60 @@ describe('a sent file that waits (transfer-chat::REQ-012)', () => {
     }
   )
 
+  test.each([
+    ['delivered', { kind: 'done' }, { status: 'done', errorReason: null }],
+    ['failed', { kind: 'failed', message: 'upload status 500', status: 500 }, { status: 'failed', errorReason: 'peer-error' }],
+    ['waiting', { kind: 'waiting' }, { status: 'waiting', errorReason: null }]
+  ] as const)(
+    'a file shows it %s as soon as its own upload ends, while another file of the send still goes out (transfer-chat::REQ-018/AC-01)',
+    async (_case, outcome, shown) => {
+      let release: () => void = () => {}
+      let during: Array<Partial<Message>> = []
+      midSend = async ({ ids, ended }) => {
+        ended(0, outcome)
+        during = ids.map((id) => store.get(id)!)
+        await new Promise<void>((r) => (release = r))
+      }
+      sends = [{ kind: 'stopped', sessionId: 'S1', files: [{ fileId: 'a', token: 'T0', outcome }, { fileId: 'b', token: 'T1', outcome: { kind: 'done' } }] }]
+      const sending = chat.sendFiles('P', ['/a.bin', '/b.bin'])
+      await tick()
+      expect(during.map((m) => ({ status: m.status, errorReason: m.errorReason }))).toEqual([shown, { status: 'accepted', errorReason: null }])
+      release()
+      expect((await sending).map((m) => ({ status: m.status, errorReason: m.errorReason }))).toEqual([shown, { status: 'done', errorReason: null }])
+    }
+  )
+
+  test('a file the receiver did not accept shows declined at its answer, and stays declined when the send ends (transfer-chat::REQ-018/AC-03)', async () => {
+    acceptOnly = [0]
+    let during: Array<Partial<Message>> = []
+    midSend = async ({ ids }) => {
+      during = ids.map((id) => store.get(id)!)
+    }
+    sends = [{ kind: 'done', sessionId: 'S1', sent: [] }]
+    const msgs = await chat.sendFiles('P', ['/a.bin', '/b.bin'])
+    expect(during.map((m) => m.status)).toEqual(['accepted', 'rejected'])
+    expect(msgs.map((m) => m.status)).toEqual(['done', 'rejected'])
+  })
+
+  test('a file shown waiting while its send still goes out can be cancelled, and stays cancelled when the send ends (transfer-chat::REQ-012/AC-06, REQ-018/AC-01)', async () => {
+    let cancelled: Message | null = null
+    midSend = async ({ ids, ended }) => {
+      ended(0, { kind: 'waiting' })
+      cancelled = await chat.cancelFile(ids[0])
+    }
+    sends = [{ kind: 'stopped', sessionId: 'S1', files: [{ fileId: 'a', token: 'T0', outcome: { kind: 'waiting' } }, { fileId: 'b', token: 'T1', outcome: { kind: 'done' } }] }]
+    const msgs = await chat.sendFiles('P', ['/a.bin', '/b.bin'])
+    expect(cancelled).toMatchObject({ status: 'failed', errorReason: 'cancelled' })
+    expect(msgs.map((m) => [m.status, m.errorReason])).toEqual([
+      ['failed', 'cancelled'],
+      ['done', null]
+    ])
+    // it is not continued: only its cancel is told
+    online = true
+    await round()
+    expect(log.filter((l) => l.startsWith('head:'))).toEqual([])
+  })
+
   test('of a send that stopped, a file that arrived is delivered and one refused fails', async () => {
     sends = [
       {
@@ -345,15 +410,18 @@ describe('a sent file that waits (transfer-chat::REQ-012)', () => {
     ])
   })
 
-  test('a sent file is stored as accepted while it is transferred, so a restart shows it interrupted (AC-07)', async () => {
+  test('a sent file is stored as accepted while it is transferred, so a restart shows it interrupted; one of the send already delivered stays delivered (AC-07, REQ-018/AC-01)', async () => {
     let finish: (r: SendResult) => void = () => {}
     sends = [new Promise<SendResult>((r) => (finish = r))]
-    const file = chat.sendFiles('P', ['/a.bin'])
+    midSend = async ({ ended }) => ended(0, { kind: 'done' })
+    const file = chat.sendFiles('P', ['/a.bin', '/b.bin'])
     await tick()
-    const [m] = store.list()
-    expect(m.status).toBe('accepted')
+    const byName = (name: string): Message => store.list().find((m) => m.fileName === name)!
+    const [a, b] = [byName('a.bin'), byName('b.bin')]
+    expect([a.status, b.status]).toEqual(['done', 'accepted'])
     chat.onStartup()
-    expect(store.get(m.id)).toMatchObject({ status: 'failed', errorReason: 'interrupted' })
+    expect(store.get(a.id)).toMatchObject({ status: 'done' })
+    expect(store.get(b.id)).toMatchObject({ status: 'failed', errorReason: 'interrupted' })
     finish({ kind: 'done', sessionId: 'S', sent: [] })
     await file
   })
