@@ -256,13 +256,14 @@ private struct MessageRow: View {
                 .padding(.horizontal, 15).padding(.vertical, 10)
                 .modifier(Bubble(isMine: isMine))
                 .contextMenu { Button("chat.copy") { UIPasteboard.general.string = text } }
-        case .file(let name, let size, _):
+        case .file(let name, let size, let path):
             let url = message.fileURL
             Button { preview = url } label: {
                 if let url, message.status == .done, FileKind(name).isImage {
                     Thumbnail(url: url).accessibilityLabel(name)
                 } else {
-                    fileCard(name, size)
+                    // A sent item never taken from the library has no size yet (ios-client::REQ-002/AC-08)
+                    fileCard(name, message.direction == .sent && path == nil ? nil : size)
                 }
             }
             .buttonStyle(BubbleButtonStyle())
@@ -276,7 +277,8 @@ private struct MessageRow: View {
         if case .downloading(let fraction) = model.taking[message.id] { fraction } else { nil }
     }
 
-    private func fileCard(_ name: String, _ size: Int64) -> some View {
+    private func fileCard(_ name: String, _ size: Int64?) -> some View {
+        let shownSize = (size ?? 0).fileSize
         let isMoving = message.status == .transferring
         // A waiting file keeps its bar where it stopped (transfer-chat::REQ-012/AC-01)
         let isWaiting = message.status == .waiting
@@ -294,16 +296,16 @@ private struct MessageRow: View {
                     Text("status.preparing").font(.footnote).foregroundStyle(.inkSecondary)
                 } else if isMoving && model.preparing.contains(message.id) && message.libraryItem != nil {
                     // Taken from the library, its size is known from here (ios-client::REQ-002/AC-08)
-                    Text("status.preparingSize \(size.fileSize)").font(.footnote).foregroundStyle(.inkSecondary)
+                    Text("status.preparingSize \(shownSize)").font(.footnote).foregroundStyle(.inkSecondary)
                 } else if isMoving && model.preparing.contains(message.id) {
                     // Read for its hash before its request goes out (transfer-chat::REQ-017/AC-01)
                     Text("status.preparing").font(.footnote).foregroundStyle(.inkSecondary)
                 } else if isMoving {
                     let percent = (progress ?? 0).formatted(.percent.precision(.fractionLength(0)))
-                    Text(isMine ? "chat.sending \(percent) \(size.fileSize)" : "chat.receiving \(percent) \(size.fileSize)")
+                    Text(isMine ? "chat.sending \(percent) \(shownSize)" : "chat.receiving \(percent) \(shownSize)")
                         .font(.footnote).foregroundStyle(.accent)
-                } else {
-                    Text(size.fileSize).font(.footnote).foregroundStyle(.inkSecondary)
+                } else if size != nil {
+                    Text(shownSize).font(.footnote).foregroundStyle(.inkSecondary)
                 }
             }
             Spacer(minLength: 0)
