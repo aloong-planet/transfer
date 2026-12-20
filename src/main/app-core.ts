@@ -108,8 +108,8 @@ export class AppCore {
       store: opts.store,
       settings: opts.settings,
       sender: {
-        sendFiles: (target, files, onProgress, onAccepted, onPrepared) =>
-          sendFiles(target, this.selfInfo(), files, onProgress, onAccepted, onPrepared),
+        sendFiles: (target, files, onProgress, onAccepted, onPrepared, onFileEnded) =>
+          sendFiles(target, this.selfInfo(), files, onProgress, onAccepted, onPrepared, onFileEnded),
         sendText: (target, text) => sendText(target, this.selfInfo(), text),
         queryOffset,
         uploadFrom,

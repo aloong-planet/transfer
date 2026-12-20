@@ -82,6 +82,8 @@ interface Inst {
   messages: () => Message[]
   /** onMessageUpserted 收到的状态序列(按消息 id 分组),验证流转 */
   statusSeq: (msgId: string) => string[]
+  /** Every status onMessageUpserted reported, [message id, status], in the order they came */
+  statusOrder: () => Array<[string, string]>
   /** 收到的进度事件(方向 + sent),验证真实字节进度 */
   progress: (direction: 'send' | 'recv') => number[]
 }
@@ -116,6 +118,7 @@ describe('AppCore 端到端(聊天)', () => {
     if (autoAccept) settings.setAutoAccept({ enabled: true, maxBytes: 1024 * 1024 * 1024 })
     let latest: RemoteDevice[] = []
     const seq = new Map<string, string[]>()
+    const order: Array<[string, string]> = []
     const prog: { direction: 'send' | 'recv'; sent: number }[] = []
     const core = new AppCore({
       identity,
@@ -134,6 +137,7 @@ describe('AppCore 端到端(聊天)', () => {
           const arr = seq.get(m.id) ?? []
           arr.push(m.status)
           seq.set(m.id, arr)
+          order.push([m.id, m.status])
         },
         onProgress: (p) => prog.push({ direction: p.direction, sent: p.sent }),
         // In the same sequence as the statuses, so that a case sees when preparing ends (transfer-chat::REQ-017)
@@ -153,6 +157,7 @@ describe('AppCore 端到端(聊天)', () => {
       devices: () => latest,
       messages: () => store.list({ limit: 100 }),
       statusSeq: (id) => seq.get(id) ?? [],
+      statusOrder: () => order,
       progress: (direction) => prog.filter((p) => p.direction === direction).map((p) => p.sent)
     }
   }
@@ -206,6 +211,25 @@ describe('AppCore 端到端(聊天)', () => {
     expect(recvProg[recvProg.length - 1]).toBe(total)
     for (let i = 1; i < sendProg.length; i++) expect(sendProg[i]).toBeGreaterThanOrEqual(sendProg[i - 1])
     for (let i = 1; i < recvProg.length; i++) expect(recvProg[i]).toBeGreaterThanOrEqual(recvProg[i - 1])
+  }, 30_000)
+
+  test('a file of a send that arrived shows delivered on A before a larger file of the same send (transfer-chat::REQ-018/AC-01)', async () => {
+    const a = await mkCore('A', 56337, false)
+    const b = await mkCore('B', 56338, true)
+    await a.core.start()
+    await b.core.start()
+    await waitFor(() => (a.devices().find((d) => d.info.fingerprint === b.fp) ? true : undefined))
+    const srcDir = mkdtempSync(join(tmpdir(), 'core-src-'))
+    dirs.push(srcDir)
+    writeFileSync(join(srcDir, 'big.bin'), randomBytes(16 * 1024 * 1024))
+    writeFileSync(join(srcDir, 'small.bin'), randomBytes(1000))
+
+    const [big, small] = await a.core.chat.sendFiles(b.fp, [join(srcDir, 'big.bin'), join(srcDir, 'small.bin')])
+    const delivered = a
+      .statusOrder()
+      .filter(([, status]) => status === 'done')
+      .map(([id]) => id)
+    expect(delivered).toEqual([small.id, big.id])
   }, 30_000)
 
   test('文本消息端到端:A 发文本 → B 入流(done),不落文件', async () => {

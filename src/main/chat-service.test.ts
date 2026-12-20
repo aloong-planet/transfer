@@ -716,7 +716,7 @@ describe('ChatService lanes', () => {
           return new Promise<SendResult>((resolve) => {
             held.push({
               paths,
-              answer: () => onAccepted?.(),
+              answer: () => onAccepted?.(files.map((f) => f.id)),
               finish: (r) => {
                 log.push(`files-over:${paths.join(',')}`)
                 resolve(r)

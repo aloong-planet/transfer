@@ -11,7 +11,7 @@ import { MessageStore, type CancelledUpload } from './db/messages'
 import { canResend, isTerminal, type ErrorReason, type Message } from '@shared/message'
 import { SettingsStore } from './settings'
 import { isTextMessage, isTextTooLarge } from './transfer/text-message'
-import type { CancelResult, FileOutcome, HeldResult, SendTarget, SendResult, SendTextResult } from './transfer/http-client'
+import type { CancelResult, FileOutcome, HeldResult, SendTarget, SendResult, SendTextResult, SentFile } from './transfer/http-client'
 
 export interface ChatSender {
   sendFiles: (
@@ -19,10 +19,12 @@ export interface ChatSender {
     /** `resumeKey`: the file's, which a resend of it carries again (transfer-chat::REQ-014/AC-04) */
     files: { id: string; path: string; resumeKey: string }[],
     onProgress?: (fileId: string, sent: number, total: number) => void,
-    /** Called once the receiver has accepted the request (transfer-chat::REQ-016/AC-05) */
-    onAccepted?: () => void,
+    /** Called once the receiver has accepted the request, with the ids of the files it accepted (transfer-chat::REQ-016/AC-05, REQ-018/AC-03) */
+    onAccepted?: (accepted: string[]) => void,
     /** Called once every file has been read for its hash, as the request goes out (transfer-chat::REQ-017/AC-01) */
-    onPrepared?: () => void
+    onPrepared?: () => void,
+    /** Called as each accepted file's upload ends, while the others go on (transfer-chat::REQ-018/AC-01) */
+    onFileEnded?: (sessionId: string, file: SentFile) => void
   ) => Promise<SendResult>
   sendText: (target: SendTarget, text: string) => Promise<SendTextResult>
   /** Asks the receiver how many bytes it holds for a waiting file (transfer-chat::REQ-012/AC-02) */
@@ -708,13 +710,32 @@ export class ChatService {
     }
     this.attachments.set(peerFp, inProgress)
     // Accepted: the files are transferred from here on. Stored as such, so that a restart tells them from a
-    // request still being asked about (transfer-chat::REQ-012/AC-07).
-    const onAccepted = (): void => {
+    // request still being asked about (transfer-chat::REQ-012/AC-07). A file the receiver did not accept is
+    // declined at once (transfer-chat::REQ-018/AC-03).
+    const ended = new Set<string>()
+    const onAccepted = (accepted: string[]): void => {
       markAnswered()
       for (const { msg } of sendable) {
-        const m = this.d.store.updateStatus(msg.id, 'accepted')
-        if (m) this.upsert(m)
+        if (accepted.includes(msg.id)) {
+          const m = this.d.store.updateStatus(msg.id, 'accepted')
+          if (m) this.upsert(m)
+        } else {
+          ended.add(msg.id)
+          done.set(msg.id, this.upsertStatus(msg.id, 'rejected'))
+        }
       }
+    }
+    // Each file ends as soon as its own upload does, while the others go on (transfer-chat::REQ-018/AC-01). A
+    // waiting one continues in the retry rounds, which run in this device's attachment lane: after this send.
+    const pathOf = new Map(sendable.map(({ msg, path }) => [msg.id, path]))
+    const onFileEnded = (sessionId: string, f: SentFile): void => {
+      const path = pathOf.get(f.fileId)
+      if (path === undefined || ended.has(f.fileId) || this.stopped) return
+      ended.add(f.fileId)
+      done.set(
+        f.fileId,
+        this.applyOutcome(f.fileId, f.outcome, () => ({ msgId: f.fileId, peerFp, sessionId, fileId: f.fileId, token: f.token, path, stoppedAt: this.nowMs() }))
+      )
     }
     // Until every file has been read for its hash, the files are preparing (transfer-chat::REQ-017/AC-01); a file
     // that cannot be read ends it too (AC-02)
@@ -734,7 +755,8 @@ export class ChatService {
         files,
         (fileId, sent, total) => this.emitProgress(fileId, sent, total, 'send'),
         onAccepted,
-        onPrepared
+        onPrepared,
+        onFileEnded
       )
     } finally {
       onPrepared()
@@ -743,25 +765,15 @@ export class ChatService {
       markOver()
     }
     if (res.kind === 'stopped') {
-      // The receiver resumes and not every file arrived (transfer-chat::REQ-012): each file by its own outcome
+      // Not every file arrived: each by its own outcome (transfer-chat::REQ-012, REQ-018/AC-02)
       const outcomes = new Map(res.files.map((f) => [f.fileId, f]))
-      for (const { msg, path } of sendable) {
+      for (const { msg } of sendable) {
         const f = outcomes.get(msg.id)
-        const updated = f
-          ? this.applyOutcome(msg.id, f.outcome, () => ({
-              msgId: msg.id,
-              peerFp,
-              sessionId: res.sessionId,
-              fileId: f.fileId,
-              token: f.token,
-              path,
-              stoppedAt: this.nowMs()
-            }))
-          : this.upsertStatus(msg.id, 'rejected')
-        done.set(msg.id, updated)
+        if (f) onFileEnded(res.sessionId, f)
+        else if (!ended.has(msg.id)) done.set(msg.id, this.upsertStatus(msg.id, 'rejected'))
       }
       this.scheduleResume()
-      return msgs.map((m) => done.get(m.id)!)
+      return msgs.map((m) => this.d.store.get(m.id) ?? done.get(m.id)!)
     }
     const status =
       res.kind === 'done'
@@ -774,12 +786,14 @@ export class ChatService {
     const reason: ErrorReason | undefined =
       res.kind === 'busy' ? 'busy' : res.kind === 'error' ? classifySendError(res) : undefined
     sendable.forEach(({ msg }) => {
+      // a file that already ended keeps how it ended (transfer-chat::REQ-018/AC-01)
+      if (ended.has(msg.id)) return
       const updated = this.d.store.updateStatus(msg.id, status, reason ? { errorReason: reason } : undefined)!
       this.upsert(updated)
       done.set(msg.id, updated)
     })
     // 按原始入参顺序返回,调用方不感知内部分流
-    return msgs.map((m) => done.get(m.id)!)
+    return msgs.map((m) => this.d.store.get(m.id) ?? done.get(m.id)!)
   }
 
   /**

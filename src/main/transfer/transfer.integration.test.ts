@@ -191,11 +191,20 @@ describe('文件收发(集成)', () => {
     askImpl = async () => ['keep.bin'] // 只接受 keep
     const keep = makeFile('keep.bin', 2000)
     const drop = makeFile('drop.bin', 2000)
-    const res = await sendFiles(target, selfInfo('Sender', 'FP_SEND'), [
-      { id: keep.id, path: keep.path },
-      { id: drop.id, path: drop.path }
-    ])
+    let accepted: string[] = []
+    const res = await sendFiles(
+      target,
+      selfInfo('Sender', 'FP_SEND'),
+      [
+        { id: keep.id, path: keep.path },
+        { id: drop.id, path: drop.path }
+      ],
+      undefined,
+      (ids) => (accepted = ids)
+    )
     expect(res.kind).toBe('done')
+    // the sender learns which files were accepted at the answer (transfer-chat::REQ-018/AC-03)
+    expect(accepted).toEqual([keep.id])
     expect(readFileSync(join(recvDir, 'keep.bin')).equals(keep.content)).toBe(true)
     expect(() => readFileSync(join(recvDir, 'drop.bin'))).toThrow()
   })

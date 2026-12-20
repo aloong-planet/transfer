@@ -41,7 +41,7 @@ export type FileOutcome =
   | { kind: 'waiting' }
   | { kind: 'failed'; message: string; status?: number; code?: string }
 
-/** An accepted file of a send to a receiver that resumes, with what it needs to continue */
+/** An accepted file of a send, with how it ended and what it needs to continue */
 export interface SentFile {
   fileId: string
   token: string
@@ -50,7 +50,7 @@ export interface SentFile {
 
 export type SendResult =
   | { kind: 'done'; sessionId: string; sent: string[] }
-  /** The receiver resumes and not every file arrived: each accepted file with its outcome (transfer-chat::REQ-012) */
+  /** Not every accepted file arrived: each with its outcome, waiting only with a receiver that resumes (transfer-chat::REQ-018/AC-02) */
   | { kind: 'stopped'; sessionId: string; files: SentFile[] }
   | { kind: 'rejected' } // 对方 403
   | { kind: 'busy' } // 对方 409
@@ -295,10 +295,12 @@ export async function sendFiles(
   selfInfo: DeviceInfo,
   files: SendFile[],
   onProgress?: (fileId: string, sent: number, total: number) => void,
-  /** Called once the receiver has accepted and the files start going out (transfer-chat::REQ-016/AC-05). */
-  onAccepted?: () => void,
+  /** Called once the receiver has accepted, with the ids of the files it accepted, before they go out (transfer-chat::REQ-016/AC-05, REQ-018/AC-03). */
+  onAccepted?: (accepted: string[]) => void,
   /** Called once every file has been read for its hash, as the request goes out (transfer-chat::REQ-017/AC-01). */
-  onPrepared?: () => void
+  onPrepared?: () => void,
+  /** Called as each accepted file's upload ends, while the others go on (transfer-chat::REQ-018/AC-01). */
+  onFileEnded?: (sessionId: string, file: SentFile) => void
 ): Promise<SendResult> {
   const agent = pinnedAgent(target)
   let prepareRes: HttpsResponse
@@ -321,11 +323,10 @@ export async function sendFiles(
   // A receiver that answers `resume` resumes (ADR-0028); any other one keeps today's behaviour (transfer-chat::REQ-015)
   const resume = typeof answer.resume === 'object' && answer.resume !== null ? answer.resume : null
   const resumable = resume !== null
-  onAccepted?.()
+  const byId = new Map(files.map((f) => [f.id, f]))
+  onAccepted?.(Object.keys(tokens).filter((id) => byId.has(id)))
 
   // 对每个被接受的文件并行 upload(协议允许并行,DESIGN §1.1)
-  const byId = new Map(files.map((f) => [f.id, f]))
-  let firstFailure: FileOutcome | null = null
   const uploads = Object.entries(tokens).map(async ([fileId, token]): Promise<SentFile | null> => {
     const file = byId.get(fileId)
     if (!file) return null
@@ -335,17 +336,14 @@ export async function sendFiles(
     const outcome = await uploadOne(agent, target, uploadPath(sessionId, fileId, token), file.path, resumable, offset, (sent, t) =>
       onProgress?.(fileId, sent, t)
     )
-    if (outcome.kind !== 'done') firstFailure ??= outcome
-    return { fileId, token, outcome }
+    const sent: SentFile = { fileId, token, outcome }
+    onFileEnded?.(sessionId, sent)
+    return sent
   })
+  // Each file ends by its own outcome, with a receiver that does not resume too (transfer-chat::REQ-018/AC-02)
   const sent = (await Promise.all(uploads)).filter((f): f is SentFile => f !== null)
-
-  const failure = firstFailure as FileOutcome | null
-  if (!failure) return { kind: 'done', sessionId, sent: Object.keys(tokens) }
-  if (resumable) return { kind: 'stopped', sessionId, files: sent }
-  // A receiver that does not resume: the send fails as a whole, as before (transfer-chat::REQ-015)
-  if (failure.kind === 'failed') return { kind: 'error', message: failure.message, status: failure.status, code: failure.code }
-  return { kind: 'error', message: 'upload failed' }
+  if (sent.every((f) => f.outcome.kind === 'done')) return { kind: 'done', sessionId, sent: sent.map((f) => f.fileId) }
+  return { kind: 'stopped', sessionId, files: sent }
 }
 
 function uploadPath(sessionId: string, fileId: string, token: string): string {
