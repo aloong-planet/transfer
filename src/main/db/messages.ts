@@ -118,7 +118,6 @@ export interface CancelledUpload {
   token: string
 }
 
-/** A cancel kept until the other side has it, or until its file's 24 hours are over */
 /** A file that arrived whole, kept so that its sender can confirm it (transfer-chat::REQ-012/AC-08) */
 export interface KeptReceiptRow {
   sessionId: string
@@ -128,6 +127,7 @@ export interface KeptReceiptRow {
   endedAt: number | null
 }
 
+/** A cancel kept until the other side has it, or until its file's 24 hours are over */
 export interface KeptCancel {
   direction: 'sent' | 'recv'
   peerFp: string

@@ -209,6 +209,38 @@ extension WholeApp {
             }
         }
 
+        // transfer-chat::REQ-012/AC-08 with the phone's receipts.json at a start: every kept file is answered as
+        // arrived; one whose transfer had not ended counts its 24 hours from this start, and one past them is dropped
+        @Test func theFilesKeptAtAStartAreAnsweredUntilTheirTwentyFourHoursAreOver() async throws {
+            try await withStorage { storage in
+                let day: TimeInterval = 24 * 60 * 60
+                let start = Date()
+                let ended = KeptReceipt(sessionId: "s-ended", fileId: "f", token: "t-ended", size: 3000, endedAt: start.addingTimeInterval(-day + 600))
+                let goingOn = KeptReceipt(sessionId: "s-going-on", fileId: "f", token: "t-going-on", size: 4000, endedAt: nil)
+                let over = KeptReceipt(sessionId: "s-over", fileId: "f", token: "t-over", size: 5000, endedAt: start.addingTimeInterval(-day - 1))
+                storage.save(receipts: [ended, goingOn, over])
+
+                let model = AppModel(usesMulticast: false, storage: storage)
+                try await backInFront(model)
+                defer { model.enterBackground() }
+                let started = Date()
+                let asker = RawSender(port: model.port, as: DeviceInfo(alias: "Sender", fingerprint: "receipt-test-sender", port: 1, protocol: "https"))
+                let ask = { (receipt: KeptReceipt) in
+                    try await asker.send(asker.request(PrepareUploadResponse(sessionId: receipt.sessionId, files: ["f": receipt.token]), "HEAD"))
+                }
+                for receipt in [ended, goingOn] {
+                    let asked = try await ask(receipt)
+                    #expect(asked.statusCode == 204)
+                    #expect(asked.value(forHTTPHeaderField: "Upload-Offset") == String(receipt.size))
+                }
+                #expect(try await ask(over).statusCode == 404)
+                let saved = storage.loadReceipts()
+                #expect(saved.map(\.sessionId).sorted() == ["s-ended", "s-going-on"])
+                let counted = try #require(saved.first { $0.sessionId == goingOn.sessionId }?.endedAt)
+                #expect(counted >= start && counted <= started)
+            }
+        }
+
         enum Cancelled { case first, second }
 
         // transfer-chat::REQ-012/AC-06, REQ-013/AC-02 on the phone as receiver, and section B's row for the app that

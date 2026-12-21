@@ -158,7 +158,7 @@ struct SessionManager {
         }
         // The confirmation of a file that arrived whole in a transfer that ended, also while the receiver is busy with
         // another request (transfer-chat::REQ-012/AC-08)
-        if active(sessionId) == nil, waiting[sessionId] == nil, let kept = receipts[Self.cancelKey(sessionId, fileId)] {
+        if active(sessionId) == nil, waiting[sessionId] == nil, let kept = receipts[uploadKey(sessionId, fileId)] {
             return kept.token == token ? .confirm : .reject
         }
         guard let current = active(sessionId), current.remoteIP == remoteIP, current.tokens[fileId] == token,
@@ -278,12 +278,12 @@ struct SessionManager {
     /// holds the receiver (409, transfer-chat::REQ-012/AC-04). A file in progress keeps the rule that the address must
     /// match too.
     mutating func resumeQuery(sessionId: String, fileId: String, token: String, remoteIP: String, now: Date) -> ResumeAnswer {
-        if cancelled[Self.cancelKey(sessionId, fileId)]?.token == token { return .reject(410) }
+        if cancelled[uploadKey(sessionId, fileId)]?.token == token { return .reject(410) }
         let current = active(sessionId)
         guard let found = current ?? waiting[sessionId] else {
             // A transfer that ended: a file of it that arrived whole is answered as arrived, whoever holds the receiver
             // (transfer-chat::REQ-012/AC-08)
-            guard let kept = receipts[Self.cancelKey(sessionId, fileId)] else { return .reject(404) }
+            guard let kept = receipts[uploadKey(sessionId, fileId)] else { return .reject(404) }
             return kept.token == token ? .received(size: kept.size, resumed: nil) : .reject(403)
         }
         guard let expected = found.tokens[fileId] else { return .reject(404) }
@@ -393,15 +393,13 @@ struct SessionManager {
     /// A file the receiver cancelled: until its 24 hours from `stoppedAt` are over, its sender asking about it is
     /// answered 410 (transfer-chat::REQ-012/AC-06), also after a restart of the app
     mutating func rememberCancel(sessionId: String, fileId: String, token: String, stoppedAt: Date) {
-        cancelled[Self.cancelKey(sessionId, fileId)] = (token, stoppedAt)
+        cancelled[uploadKey(sessionId, fileId)] = (token, stoppedAt)
     }
 
     /// A file that arrived whole, kept from before a restart of the app (transfer-chat::REQ-012/AC-08)
     mutating func rememberReceipt(_ receipt: KeptReceipt) {
         receipts[receipt.key] = receipt
     }
-
-    private static func cancelKey(_ sessionId: String, _ fileId: String) -> String { "\(sessionId)\n\(fileId)" }
 
     /// Moves the time on: an idle transfer ends, or waits when its sender resumes (transfer-chat::REQ-012/AC-01), and a
     /// waiting one past the wait limit is gone (transfer-chat::REQ-012/AC-05).

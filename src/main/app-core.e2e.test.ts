@@ -2,7 +2,7 @@
 // reaching ChatService, transfer-chat::REQ-012/AC-02, AC-06) has no case here; the cases drive the receiving
 // AppCore with raw requests. It can be covered once a case can stop a sending AppCore's transfer while its
 // receiver keeps its state.
-import { test, expect, describe, afterEach } from 'vitest'
+import { test, expect, describe, afterEach, vi } from 'vitest'
 import { existsSync, mkdtempSync, writeFileSync, readFileSync, readdirSync, rmSync, utimesSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -599,6 +599,47 @@ describe('AppCore 端到端(聊天)', () => {
     const to = { address: '127.0.0.1', port: 56339, protocol: 'https' as const, fingerprint: b.fp }
     expect(await queryOffset(to, body.sessionId, 'f', body.files.f)).toEqual({ kind: 'held', offset: 5000 })
     expect(await postUpload(56339, body.sessionId, 'f', body.files.f, Buffer.alloc(0), { 'upload-offset': '5000' })).toBe(200)
+  }, 30_000)
+
+  // transfer-chat::REQ-012/AC-08 and the kept_receipts table across restarts: every file kept is answered within the
+  // 24 hours from its transfer's end, and once they are over its row is gone
+  test('the files that arrived whole are answered after restarts until 24 hours from their transfer’s end, then their rows go', async () => {
+    const realNow = Date.now.bind(Date)
+    let ahead = 0
+    vi.spyOn(Date, 'now').mockImplementation(() => realNow() + ahead)
+    try {
+      const b = await mkCore('B13', 56341, true)
+      await b.core.start()
+      const f = randomBytes(5000)
+      const g = randomBytes(3000)
+      const prep = await httpsPostJson(`https://127.0.0.1:56341${EP.prepareUpload}`, {
+        info: selfInfo('Sender', 'FP-RAW-SENDER'),
+        files: {
+          f: { id: 'f', fileName: 'f.bin', size: f.length, fileType: 'application/octet-stream', sha256: sha256(f), resumeKey: 'kf' },
+          g: { id: 'g', fileName: 'g.bin', size: g.length, fileType: 'application/octet-stream', sha256: sha256(g), resumeKey: 'kg' }
+        }
+      })
+      const body = (await prep.json()) as { sessionId: string; files: Record<string, string> }
+      expect(await postUpload(56341, body.sessionId, 'f', body.files.f, f)).toBe(200)
+      expect(await postUpload(56341, body.sessionId, 'g', body.files.g, g)).toBe(200)
+      await b.core.stop()
+      const to = { address: '127.0.0.1', port: 56341, protocol: 'https' as const, fingerprint: b.fp }
+
+      ahead = 60 * 60 * 1000
+      const b2 = await mkCore('B13', 56341, true, undefined, b)
+      await b2.core.start()
+      expect(await queryOffset(to, body.sessionId, 'f', body.files.f)).toEqual({ kind: 'held', offset: 5000 })
+      expect(await queryOffset(to, body.sessionId, 'g', body.files.g)).toEqual({ kind: 'held', offset: 3000 })
+      await b2.core.stop()
+
+      ahead = 24 * 60 * 60 * 1000 + 60 * 1000
+      const b3 = await mkCore('B13', 56341, true, undefined, b)
+      await b3.core.start()
+      expect(await queryOffset(to, body.sessionId, 'f', body.files.f)).toEqual({ kind: 'status', status: 404 })
+      expect(b3.store.listReceipts()).toEqual([])
+    } finally {
+      vi.restoreAllMocks()
+    }
   }, 30_000)
 
   test('the sender cancelling its transfer shows each file not yet arrived as cancelled on B and deletes its bytes; a file that arrived stays (transfer-chat section B, REQ-013/AC-02)', async () => {

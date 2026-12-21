@@ -64,10 +64,13 @@ struct KeptCancel: Codable, Equatable, Sendable {
     let token: String
     let stoppedAt: Date
 
-    var key: String { "\(sessionId)\n\(fileId)" }
+    var key: String { uploadKey(sessionId, fileId) }
 
     func isOver(at now: Date) -> Bool { LocalSend.waitIsOver(since: stoppedAt, at: now) }
 }
+
+/// The one key of a file of a transfer, for the cancels and the receipts alike
+func uploadKey(_ sessionId: String, _ fileId: String) -> String { "\(sessionId)\n\(fileId)" }
 
 /// A file that arrived whole from a sender that resumes, kept so that its sender, should the answer to its upload be
 /// lost, learns that it arrived (transfer-chat::REQ-012/AC-08). It outlives a restart of the app, in `receipts.json`.
@@ -80,7 +83,7 @@ struct KeptReceipt: Codable, Hashable, Sendable {
     /// When its transfer stopped or ended, from which its 24 hours count; nil while the transfer goes on
     var endedAt: Date?
 
-    var key: String { "\(sessionId)\n\(fileId)" }
+    var key: String { uploadKey(sessionId, fileId) }
 }
 
 enum AppFolders {
