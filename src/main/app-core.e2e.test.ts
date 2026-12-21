@@ -558,6 +558,104 @@ describe('AppCore 端到端(聊天)', () => {
     expect(b2.store.get(msg.id)).toMatchObject({ status: 'failed', errorReason: 'cancelled' })
   }, 30_000)
 
+  /** Posts a file's bytes to B as an upload; resolves with the status B answers */
+  async function postUpload(port: number, sessionId: string, fileId: string, token: string, bytes: Buffer, headers: Record<string, string> = {}): Promise<number> {
+    const https = await import('node:https')
+    return new Promise((resolve, reject) => {
+      const req = https.request(
+        {
+          host: '127.0.0.1',
+          port,
+          path: `${EP.upload}?sessionId=${encodeURIComponent(sessionId)}&fileId=${fileId}&token=${encodeURIComponent(token)}`,
+          method: 'POST',
+          rejectUnauthorized: false,
+          headers: { 'content-type': 'application/octet-stream', 'content-length': String(bytes.length), ...headers }
+        },
+        (res) => {
+          res.resume()
+          resolve(res.statusCode ?? 0)
+        }
+      )
+      req.on('error', reject)
+      req.end(bytes)
+    })
+  }
+
+  test('a file that arrived whole is answered as arrived to its sender after its transfer ended and B restarted (transfer-chat::REQ-012/AC-08)', async () => {
+    const b = await mkCore('B11', 56339, true)
+    await b.core.start()
+    const content = randomBytes(5000)
+    const prep = await httpsPostJson(`https://127.0.0.1:56339${EP.prepareUpload}`, {
+      info: selfInfo('Sender', 'FP-RAW-SENDER'),
+      files: { f: { id: 'f', fileName: 'f.bin', size: content.length, fileType: 'application/octet-stream', sha256: sha256(content), resumeKey: 'kf' } }
+    })
+    const body = (await prep.json()) as { sessionId: string; files: Record<string, string> }
+    expect(await postUpload(56339, body.sessionId, 'f', body.files.f, content)).toBe(200)
+
+    await b.core.stop()
+    const b2 = await mkCore('B11', 56339, true, undefined, b)
+    b2.core.chat.onStartup()
+    await b2.core.start()
+    const to = { address: '127.0.0.1', port: 56339, protocol: 'https' as const, fingerprint: b.fp }
+    expect(await queryOffset(to, body.sessionId, 'f', body.files.f)).toEqual({ kind: 'held', offset: 5000 })
+    expect(await postUpload(56339, body.sessionId, 'f', body.files.f, Buffer.alloc(0), { 'upload-offset': '5000' })).toBe(200)
+  }, 30_000)
+
+  test('the sender cancelling its transfer shows each file not yet arrived as cancelled on B and deletes its bytes; a file that arrived stays (transfer-chat section B, REQ-013/AC-02)', async () => {
+    const b = await mkCore('B12', 56340, true)
+    await b.core.start()
+    const small = randomBytes(3000)
+    const big = randomBytes(1_000_000)
+    const prep = await httpsPostJson(`https://127.0.0.1:56340${EP.prepareUpload}`, {
+      info: selfInfo('Sender', 'FP-RAW-SENDER'),
+      files: {
+        f: { id: 'f', fileName: 'f.bin', size: small.length, fileType: 'application/octet-stream', sha256: sha256(small), resumeKey: 'kf' },
+        g: { id: 'g', fileName: 'g.bin', size: big.length, fileType: 'application/octet-stream', sha256: sha256(big), resumeKey: 'kg' },
+        h: { id: 'h', fileName: 'h.bin', size: 10, fileType: 'application/octet-stream', sha256: sha256(Buffer.alloc(10)), resumeKey: 'kh' }
+      }
+    })
+    const body = (await prep.json()) as { sessionId: string; files: Record<string, string> }
+    expect(await postUpload(56340, body.sessionId, 'f', body.files.f, small)).toBe(200)
+    const https = await import('node:https')
+    const upload = https.request({
+      host: '127.0.0.1',
+      port: 56340,
+      path: `${EP.upload}?sessionId=${encodeURIComponent(body.sessionId)}&fileId=g&token=${encodeURIComponent(body.files.g)}`,
+      method: 'POST',
+      rejectUnauthorized: false,
+      headers: { 'content-type': 'application/octet-stream', 'content-length': String(big.length) }
+    })
+    upload.on('error', () => {})
+    upload.write(big.subarray(0, 200_000))
+    await waitUntil(() => b.progress('recv').some((n) => n > small.length), 3000)
+    expect(readdirSync(b.recvDir).filter((n) => n.endsWith('.part'))).toHaveLength(1)
+
+    const cancel = await fetchCancel(56340, body.sessionId)
+    expect(cancel).toBe(200)
+    const msgOf = (name: string) => b.messages().find((m) => m.direction === 'recv' && m.fileName === name)
+    await waitUntil(() => msgOf('g.bin')?.status === 'failed' && msgOf('h.bin')?.status === 'failed', 3000)
+    expect([msgOf('g.bin')?.errorReason, msgOf('h.bin')?.errorReason]).toEqual(['cancelled', 'cancelled'])
+    expect(msgOf('f.bin')?.status).toBe('done')
+    expect(readdirSync(b.recvDir).filter((n) => n.endsWith('.part'))).toEqual([])
+    upload.destroy()
+  }, 30_000)
+
+  /** The sender's session cancel, as `POST /cancel?sessionId=` */
+  async function fetchCancel(port: number, sessionId: string): Promise<number> {
+    const https = await import('node:https')
+    return new Promise((resolve, reject) => {
+      const req = https.request(
+        { host: '127.0.0.1', port, path: `${EP.cancel}?sessionId=${encodeURIComponent(sessionId)}`, method: 'POST', rejectUnauthorized: false },
+        (res) => {
+          res.resume()
+          resolve(res.statusCode ?? 0)
+        }
+      )
+      req.on('error', reject)
+      req.end()
+    })
+  }
+
   // transfer-chat::REQ-013/AC-01, REQ-014/AC-04 on the receiving side, across a restart: B records where a
   // file's bytes are as it starts, keeps them when it restarts, and a resend of that file continues from them
   test('after B restarts, a resend of a file whose transfer broke continues from the bytes B kept', async () => {

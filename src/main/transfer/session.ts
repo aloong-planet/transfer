@@ -433,9 +433,19 @@ export class SessionManager {
     this.cancelled.set(uploadKey(sessionId, fileId), { token, stoppedAt })
   }
 
-  /** A file that arrived whole, kept from before a restart of this app (transfer-chat::REQ-012/AC-08) */
-  rememberReceipt(receipt: KeptReceipt & { endedAt: number }): void {
-    this.receipts.set(uploadKey(receipt.sessionId, receipt.fileId), { ...receipt })
+  /**
+   * A file that arrived whole, kept from before this start (transfer-chat::REQ-012/AC-08). One whose transfer
+   * had not ended counts from now; one past its 24 hours goes. The listener is told of either.
+   */
+  rememberReceipt(receipt: KeptReceipt): void {
+    const now = this.now()
+    if (receipt.endedAt === null) this.receiptListener?.ended(receipt.sessionId, now)
+    const endedAt = receipt.endedAt ?? now
+    if (this.isOver(endedAt, now)) {
+      this.receiptListener?.dropped(receipt.sessionId, receipt.fileId)
+      return
+    }
+    this.receipts.set(uploadKey(receipt.sessionId, receipt.fileId), { ...receipt, endedAt })
   }
 
   /** The receipts of a transfer count from `endedAt` (null: it goes on), and the listener is told */
@@ -556,12 +566,17 @@ export class SessionManager {
     return { failed: true }
   }
 
-  /** 发送方 cancel(校验 sessionId)。返回是否确实取消了当前会话。 */
-  onCancel(sessionId: string): { cancelled: boolean } {
+  /**
+   * The sender cancels its whole transfer (POST /cancel), checked by sessionId. Returns the accepted files
+   * not yet received, with the bytes held for them, for the caller to delete and report as cancelled
+   * (transfer-chat section B, transfer-chat::REQ-013/AC-02).
+   */
+  onCancel(sessionId: string): { cancelled: false } | { cancelled: true; stopped: StoppedFiles } {
     const s = this.session
     if (!s || s.sessionId !== sessionId) return { cancelled: false }
+    const stopped = this.stoppedFiles(s, this.now())
     this.clear()
-    return { cancelled: true }
+    return { cancelled: true, stopped }
   }
 
   /**

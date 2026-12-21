@@ -719,10 +719,34 @@ describe('SessionManager — kept receipts', () => {
     expect(sm.resumeQuery(r.sessionId, 'aaa', r.files.aaa, '1.1.1.1')).toEqual({ kind: 'reject', status: 404 })
   })
 
-  test('a receipt remembered at start answers until its 24 hours are over', () => {
-    sm.rememberReceipt({ sessionId: 's', fileId: 'f', token: 't', size: 42, endedAt: clock })
-    expect(sm.resumeQuery('s', 'f', 't', '9.9.9.9')).toMatchObject({ kind: 'received', size: 42 })
-    clock += LIMIT
+  test.each([
+    ['ended 1 ms short of its 24 hours', 1000 - LIMIT + 1, 'received', []],
+    ['ended its 24 hours ago', 1000 - LIMIT, 'gone', [['dropped', 's', 'f']]],
+    ['whose transfer had not ended, counted from this start', null, 'received', [['ended', 's', 1000]]]
+  ])('a receipt kept from before a start, %s', (_what, endedAt, answer, told) => {
+    const events: unknown[] = []
+    sm = new SessionManager({
+      now: () => clock,
+      waitMaxMs: LIMIT,
+      receipts: {
+        kept: () => events.push('kept'),
+        ended: (sessionId, at) => events.push(['ended', sessionId, at]),
+        dropped: (sessionId, fileId) => events.push(['dropped', sessionId, fileId])
+      }
+    })
+    sm.rememberReceipt({ sessionId: 's', fileId: 'f', token: 't', size: 42, endedAt })
+    expect(events).toEqual(told)
+    expect(sm.resumeQuery('s', 'f', 't', '9.9.9.9')).toEqual(
+      answer === 'received' ? { kind: 'received', size: 42 } : { kind: 'reject', status: 404 }
+    )
+  })
+
+  test('a receipt kept from before a start whose transfer had not ended has its 24 hours from this start', () => {
+    sm.rememberReceipt({ sessionId: 's', fileId: 'f', token: 't', size: 42, endedAt: null })
+    clock += LIMIT - 1
+    sm.sweep()
+    expect(sm.resumeQuery('s', 'f', 't', '9.9.9.9')).toMatchObject({ kind: 'received' })
+    clock += 1
     sm.sweep()
     expect(sm.resumeQuery('s', 'f', 't', '9.9.9.9')).toEqual({ kind: 'reject', status: 404 })
   })
