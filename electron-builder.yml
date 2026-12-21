@@ -17,6 +17,16 @@ files:
 asarUnpack:
   - '**/node_modules/fastify/**'
 
+# The release feed: this repository's GitHub releases, which installed copies update from (mac-distribution::REQ-007).
+# electron-builder writes the update information (latest-mac.yml, latest.yml) and the app-update.yml inside the app only
+# when it knows the provider. Undeclared, it guesses from .git/config, which a git worktree does not have, and then writes
+# neither and says nothing. Every packaging passes `--publish never`: nothing is uploaded from here, the release workflow
+# publishes (scripts/publish-release.mjs).
+publish:
+  provider: github
+  owner: aloong-planet
+  repo: transfer
+
 # Fuses, written into every platform's Electron binary before it is signed (ADR-0024, mac-distribution::CON-007).
 # Verify them by reading the fuse wire of a built binary: a correct config here proves nothing on its own.
 electronFuses:
@@ -71,6 +81,12 @@ mac:
       # ${arch} 在 dmg 上解析为字面 universal/arm64/x64(x64 不变 x86_64);产物名见下方 dmg.artifactName。
       # 代价:三个最终 DMG 各自公证并 staple(正式版等待 ×3);构建更久。CI 产物 glob 是 *.dmg,自动兼容。
       arch: [universal, arm64, x64]
+    # What an installed copy updates from: macOS updates install from a ZIP, never from the DMG. The same three
+    # architectures as the DMG, holding the same apps (mac-distribution::REQ-007/AC-02)
+    - target: zip
+      arch: [universal, arm64, x64]
+  # The ZIP's name: electron-builder takes no zip-specific options, so the mac-wide pattern names it
+  artifactName: ${productName}-${version}-mac-${arch}.${ext}
   # 裁掉 Chromium 自带的多余 locale.pak(55 个语系→只留这 3 个,省 ~40M)。裁的是浏览器 UI 串
   # (右键菜单/文件对话框),与用户输入/传输的日文法文内容无关(那些走 icudtl.dat+系统字体,均保留)。
   # 版本门槛:electron-builder <26 在 mac 上此选项静默失效(#9774);本项目用 26.x(见 package.json),已含修复。
@@ -166,3 +182,5 @@ dmg:
   # 用打包阶段已导入的 Developer ID Application 证书签名最外层 DMG。
   # 正式版随后公证/staple 该同一文件；无证书构建会跳过签名。
   sign: true
+  # latest-mac.yml lists the ZIPs only: the DMG gate staples each DMG after electron-builder would have hashed it
+  writeUpdateInfo: false

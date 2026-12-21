@@ -24,15 +24,15 @@ const scripts = (JSON.parse(readFileSync(new URL('../../package.json', import.me
 }).scripts
 
 describe('the builder config satisfies the packaging script', () => {
-  test('product name, versioned output directory, DMG naming and the three architectures', () => {
-    // resolveLayout refuses a config without the required DMG name pattern or with other output macros
+  test('product name, versioned output directory, DMG and ZIP naming and the three architectures', () => {
+    // resolveLayout refuses a config without the required DMG and ZIP name patterns or with other output macros
     expect(resolveLayout(BUILDER_CONFIG, JSON.stringify({ name: 'transfer', version: '9.8.7' }))).toEqual({
       productName: 'Transfer',
       version: '9.8.7',
       outputDir: 'release/9.8.7',
       arches: ['universal', 'arm64', 'x64'],
-      // Transfer has no in-app updater, so its mac targets build no ZIP
-      zip: false
+      // What an installed macOS copy updates from, for the same architectures (mac-distribution::REQ-007/AC-02)
+      zip: true
     })
   })
 

@@ -44,8 +44,8 @@ jobs:
         run: pnpm typecheck
 
       # The root vitest covers src/**.
-      # pnpm test also runs, before vitest, the macOS packaging script's own tests (node --test build/mac-packaging.test.cjs)
-      # and the website assets command's (node --test scripts/site-assets.test.mjs).
+      # pnpm test also runs, before vitest, the macOS packaging script's own tests (node --test build/mac-packaging.test.cjs),
+      # the website assets command's (scripts/site-assets.test.mjs) and the release's (scripts/release-*.test.mjs and theirs).
       - name: Test
         run: pnpm test
 

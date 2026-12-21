@@ -97,6 +97,32 @@ describe('mergeGithubAssets', () => {
     })
   })
 
+  it('counts only the five installers of a release, none of the files installed copies update from (mac-distribution::REQ-007/AC-05)', () => {
+    const names = [
+      'Transfer-1.3.0-mac-universal.dmg', 'Transfer-1.3.0-mac-arm64.dmg', 'Transfer-1.3.0-mac-x64.dmg',
+      'Transfer-1.3.0-win-setup.exe', 'Transfer-1.3.0-win-portable.exe',
+      'Transfer-1.3.0-mac-universal.zip', 'Transfer-1.3.0-mac-universal.zip.blockmap',
+      'Transfer-1.3.0-mac-arm64.zip', 'Transfer-1.3.0-mac-arm64.zip.blockmap',
+      'Transfer-1.3.0-mac-x64.zip', 'Transfer-1.3.0-mac-x64.zip.blockmap', 'latest-mac.yml',
+      'Transfer-1.3.0-win-setup-update.exe', 'Transfer-1.3.0-win-setup-update.exe.blockmap',
+      'Transfer-1.3.0-win-portable-update.exe', 'latest.yml',
+    ]
+    const merged = mergeGithubAssets({}, [{
+      draft: false,
+      prerelease: false,
+      tag_name: 'v1.3.0',
+      assets: names.map((name, index) => ({ id: index + 1, name, download_count: 100 + index })),
+    }])
+
+    expect(merged).toEqual({
+      '1': { name: 'Transfer-1.3.0-mac-universal.dmg', os: 'mac', downloads: 100 },
+      '2': { name: 'Transfer-1.3.0-mac-arm64.dmg', os: 'mac', downloads: 101 },
+      '3': { name: 'Transfer-1.3.0-mac-x64.dmg', os: 'mac', downloads: 102 },
+      '4': { name: 'Transfer-1.3.0-win-setup.exe', os: 'win', downloads: 103 },
+      '5': { name: 'Transfer-1.3.0-win-portable.exe', os: 'win', downloads: 104 },
+    })
+  })
+
   it('keeps deleted assets and never decreases an observed download count', () => {
     const previous = {
       '11': { name: 'Transfer-1.0.0-mac-arm64.dmg', os: 'mac', downloads: 7 },

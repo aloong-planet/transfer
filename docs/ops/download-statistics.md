@@ -6,7 +6,7 @@
 
 - GitHub:采用 Release asset 的官方 `download_count`。
 - R2:采用安装包响应字节数除以对应对象大小,得到"完整包等效下载数"。
-- 公开正式版和公开预发布版都统计;草稿、非安装包附件、`latest.json` 与统计文件不统计。
+- 公开正式版和公开预发布版都统计;草稿、非安装包附件、`latest.json` 与统计文件不统计。自动更新下载的是另外命名的文件(macOS 的 ZIP、Windows 的 `-update.exe`,连同 `.blockmap` 与 `latest*.yml`),也不统计:只有人下载的五个安装包计数。
 - GitHub asset 删除后保留最后一次已观测计数。
 - R2 小数保存在状态中;官网总数、macOS、Windows 均向下取整。
 - 两个来源相加表示下载事件,不尝试识别跨来源重复用户。

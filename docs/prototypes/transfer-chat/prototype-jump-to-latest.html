@@ -9,8 +9,10 @@
 <script src="../dimensions.js"></script>
 <script src="../demo-dimensions.js" data-follow="language mode"></script>
 <script src="../_shared/copy.js"></script>
+<script src="../_shared/app-window.js"></script>
 <link rel="stylesheet" href="../_shared/palette.css">
 <link rel="stylesheet" href="../_shared/bubble-colors.css">
+<link rel="stylesheet" href="../_shared/app-window.css">
 <style>
   *{box-sizing:border-box;margin:0;font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif}
   /* The bottom padding leaves room under the window for the demo bar at its default position, so the bar
@@ -18,12 +20,6 @@
   body{background:var(--bg);color:var(--ink);height:100vh;padding-bottom:112px;overflow:hidden;font-size:13px;display:flex}
 
   /* ——— 语境外壳(防真空条款:简化版侧栏+聊天页,提供真实数据密度) ——— */
-  .side{width:210px;border-right:1px solid var(--line);background:var(--card);padding:12px;flex:none}
-  .side h1{font-size:14px;margin:4px 4px 14px}
-  .dev{display:flex;align-items:center;gap:8px;padding:8px;border-radius:6px}
-  .dev.on{background:var(--accent-soft)}
-  .dot{width:8px;height:8px;border-radius:50%;background:#22c55e;flex:none}
-  .sub{font-size:11px;color:var(--muted)}
   .chat{flex:1;display:flex;flex-direction:column;min-width:0}
   .c-h{padding:12px 18px;border-bottom:1px solid var(--line);background:var(--card);font-weight:600}
   .flow{flex:1;overflow:auto;display:flex;flex-direction:column;gap:12px;padding:16px 18px;background:var(--bg)}
@@ -77,11 +73,7 @@
 </style>
 </head>
 <body>
-  <div class="side">
-    <h1>Transfer</h1>
-    <div class="dev on"><span class="dot"></span><span><span data-t="deviceLiving"></span><div class="sub">macOS · 192.168.3.24</div></span></div>
-    <div class="dev"><span class="dot"></span><span><span data-t="deviceWork"></span><div class="sub" data-t="deviceWorkSub"></div></span></div>
-  </div>
+  <div data-shared-block="sidebar" id="side"></div>
 
   <div class="chat">
     <div class="c-h" data-t="deviceLiving"></div>
@@ -151,6 +143,7 @@
   DemoDimensions.on('language', (lang) => {
     document.documentElement.lang = lang === 'zh' ? 'zh-Hans' : 'en'
     for (const el of document.querySelectorAll('[data-t]')) el.textContent = COPY[lang][el.dataset.t]
+    AppWindow.sidebar(document.getElementById('side'), { lang, selected: 0, settings: 'link' })
     for (const el of document.querySelectorAll('[data-t-aria]')) el.setAttribute('aria-label', COPY[lang][el.dataset.tAria])
   })
 
@@ -186,6 +179,15 @@
   render()
   // 让按钮真的处于「用户已往上翻」的位置:流固定停在顶部
   document.getElementById('flow').scrollTop = 0
+</script>
+<script>
+  // Cross-prototype navigation: inside the gallery ask the parent page to switch; when opened alone, go to the file directly
+  document.addEventListener('click', (e) => {
+    const el = e.target.closest('[data-goto]');
+    if (!el) return;
+    if (window.parent !== window) parent.postMessage({ type: 'proto-nav', target: el.dataset.goto }, '*');
+    else if (el.dataset.gotoHref) location.href = el.dataset.gotoHref;
+  });
 </script>
 </body>
 </html>

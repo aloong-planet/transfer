@@ -3,52 +3,47 @@
 <html lang="zh-Hans">
 <head>
 <meta charset="utf-8">
-<title>原型 — 设置弹层(接收文件夹)</title>
+<title>原型 — 设置弹层</title>
 <script src="../manifest.js"></script>
 <script src="../app-identity.js"></script>
 <script src="../dimensions.js"></script>
 <script src="../demo-dimensions.js" data-settings></script>
 <script src="../_shared/copy.js"></script>
+<script src="../_shared/app-window.js"></script>
 <link rel="stylesheet" href="../_shared/palette.css">
+<link rel="stylesheet" href="../_shared/bubble-colors.css">
+<link rel="stylesheet" href="../_shared/app-window.css">
 <style>
   /* ── The base colours come from the shared palette; these two tokens are only this page's (the notice block) ── */
   html[data-demo-mode="light"]{ --warn:#d97706; --warn-soft:#fdf6ea; }
   html[data-demo-mode="dark"]{ --warn:#fbbf24; --warn-soft:#2c2615; }
-  *{box-sizing:border-box;margin:0;font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif}
-  body{background:var(--bg);color:var(--ink);height:100vh;overflow:hidden;font-size:13px}
+  /* Page chrome around the app window: not part of the design */
+  html[data-demo-mode="light"] { --pg-bg: #dfe2e6 }
+  html[data-demo-mode="dark"] { --pg-bg: #0c0d0e }
+  body { margin: 0 }
+  .page { box-sizing: border-box; min-height: 100vh; padding: 24px 24px 130px; display: flex; justify-content: center;
+    align-items: flex-start; background: var(--pg-bg) }
+  /* The app's default window size, and the smallest the user can make it */
+  .page > .win { width: 900px; height: 640px; flex: none; border-radius: 10px }
+  .page > .win.min { width: 640px; height: 600px }
 
-  /* 仿主窗外壳:只提供语境,不复刻细节(遮罩+模糊后本就看不清) */
-  .shell{display:flex;height:100vh}
-  .side{width:230px;border-right:1px solid var(--line);padding:12px;background:var(--card)}
-  .side h1{font-size:14px;margin:6px 4px 14px}
-  .dev{display:flex;align-items:center;gap:8px;padding:8px;border-radius:6px}
-  .dev.on{background:var(--accent-soft)}
-  .dot{width:8px;height:8px;border-radius:50%;background:#3fb950}.dot.off{background:var(--line-strong)}
-  .main{flex:1;display:flex;flex-direction:column;padding:14px 18px;gap:10px}
-  .bub{max-width:46%;padding:8px 12px;border-radius:10px;background:var(--card);border:1px solid var(--line)}
-  .bub.me{align-self:flex-end;background:var(--accent-soft)}
+  /* The conversation behind the dialog: context only, the mask dims and blurs it */
+  .main { flex: 1; display: flex; flex-direction: column; align-items: flex-start; gap: 9px; padding: 16px 18px }
+  .bub { padding: 8px 12px; border-radius: 14px; background: var(--bubble-you) }
+  .bub.me { align-self: flex-end; background: var(--bubble-me) }
 
-  /* ── The dialog and the mask behind it ── */
-  .mask{position:fixed;inset:0;background:rgba(0,0,0,.4);display:flex;align-items:center;
-    justify-content:center;backdrop-filter:blur(2px)}
-  .modal{background:var(--card);color:var(--ink);border-radius:14px;padding:24px;width:380px;
-    border:1px solid var(--line);box-shadow:var(--shadow-md)}
-  .modal h3{margin:0 0 0;font-size:16px}
-
+  /* ── The dialog's rows ── */
+  .dlg-body > .sec-t:first-child { margin-top: 0 }
   .sec-t{font-size:12px;font-weight:600;color:var(--muted);letter-spacing:.03em;margin:16px 0 4px}
-  .row{display:flex;align-items:center;gap:8px;margin:10px 0;font-size:13}
+  .row{display:flex;align-items:center;gap:8px;margin:10px 0;font-size:13px}
   .row.off{opacity:.5}
   .hint{font-size:11px;color:var(--muted);margin:-2px 0 4px}
   .num{width:80px;padding:4px 8px;border:1px solid var(--line-strong);border-radius:6px;
     background:var(--bg);color:var(--ink)}
   .sel{padding:4px 10px;border:1px solid var(--line-strong);border-radius:6px;background:var(--bg);
     color:var(--ink);cursor:pointer;font-size:12.5px}
-  .rec{flex:1;padding:5px 10px;border:1px solid var(--line-strong);border-radius:6px;background:var(--bg);
-    color:var(--ink);font-size:12.5px;text-align:center;cursor:pointer}
-  .foot{display:flex;gap:8px;justify-content:flex-end;margin-top:16px}
-  .btn{padding:6px 16px;border:1px solid var(--line-strong);border-radius:8px;background:var(--card);
-    color:var(--ink);cursor:pointer;font-size:13px;font-family:inherit}
-  .btn.p{border-color:var(--accent-soft);background:var(--accent-soft);color:var(--accent)}
+  .win .rec{min-width:120px;padding:4px 12px;border:1px solid var(--line-strong);border-radius:6px;background:var(--bg);
+    color:var(--ink);font-size:12px;font-family:ui-monospace,monospace;text-align:center;cursor:pointer}
 
   /* ── The receive-folder row: label, path, open-folder button ── */
   .st-row{display:flex;align-items:center;gap:6px;margin:8px 0;font-size:12px}
@@ -62,16 +57,25 @@
     color:var(--muted);direction:rtl;text-align:left}
   .st-btn{flex-shrink:0;border:none;background:none;cursor:pointer;color:var(--muted);
     width:22px;height:22px;border-radius:6px;padding:0;display:grid;place-items:center}
-  .st-btn:hover{background:var(--line)}
+  .st-btn:hover{background:var(--hover)}
 
   /* ── The actions row and the two notice blocks ──
      None of them is indented: they align left to the dialog's padding, like the .hint row
      (the label width changes with the language, so a fixed px indent would misalign in English). */
   .acts{display:flex;gap:14px;margin:-2px 0 4px}
+  .acts[hidden],.row[hidden]{display:none}
   .lnk{border:0;background:none;padding:0;font-size:12px;font-family:inherit;
     color:var(--accent);cursor:pointer}
   .lnk:hover{color:var(--accent-hover);text-decoration:underline}
   .lnk[hidden]{display:none}
+  /* Unavailable: comes after the hover rule, which it ties with, so it never lights up under the pointer */
+  .lnk:disabled,.lnk:disabled:hover{color:var(--muted);cursor:default;text-decoration:none}
+
+  /* ── The updates section: the version row, then its action with the result beside it ── */
+  .ver{font-variant-numeric:tabular-nums}
+  .upd-acts{align-items:baseline}
+  .upd-line{font-size:12px;color:var(--ink-2)}
+  .upd-line.err{color:var(--danger)}
 
   /* 失效告知:持久显示,直到用户点「知道了」或重新选择 */
   .warn{display:flex;gap:7px;margin:6px 0 4px;padding:8px 10px;border-radius:7px;
@@ -105,26 +109,62 @@
       <button type="button" class="dh-opt" data-state="broken" aria-pressed="false">No longer valid</button>
     </div>
   </div>
-  <p class="dh-note">App: the state follows the stored receive folder and whether that folder is still available; there is no such control.</p>
+  <div class="dh-group">
+    <span class="dh-title">App update</span>
+    <div class="dh-opts">
+      <button type="button" class="dh-opt" data-upd="none" aria-pressed="true">Not checked</button>
+      <button type="button" class="dh-opt" data-upd="checking" aria-pressed="false">Checking</button>
+      <button type="button" class="dh-opt" data-upd="upToDate" aria-pressed="false">Up to date</button>
+      <button type="button" class="dh-opt" data-upd="checkFailed" aria-pressed="false">Check failed</button>
+    </div>
+  </div>
+  <div class="dh-group">
+    <span class="dh-title">Update found</span>
+    <div class="dh-opts">
+      <button type="button" class="dh-opt" data-upd="downloading" aria-pressed="false">Downloading</button>
+      <button type="button" class="dh-opt" data-upd="ready" aria-pressed="false">Ready</button>
+      <button type="button" class="dh-opt" data-upd="installing" aria-pressed="false">Installing</button>
+      <button type="button" class="dh-opt" data-upd="installFailed" aria-pressed="false">Install failed</button>
+    </div>
+  </div>
+  <div class="dh-group">
+    <span class="dh-title">This copy</span>
+    <div class="dh-opts">
+      <button type="button" class="dh-opt" data-copy="release" aria-pressed="true">Downloaded</button>
+      <button type="button" class="dh-opt" data-copy="store" aria-pressed="false">App Store</button>
+      <button type="button" class="dh-opt" data-copy="source" aria-pressed="false">Run from source</button>
+    </div>
+  </div>
+  <div class="dh-group">
+    <span class="dh-title">Files</span>
+    <div class="dh-opts">
+      <button type="button" class="dh-opt" data-busy="0" aria-pressed="true">None in progress</button>
+      <button type="button" class="dh-opt" data-busy="1" aria-pressed="false">Being transferred</button>
+    </div>
+  </div>
+  <div class="dh-group">
+    <span class="dh-title">Window</span>
+    <div class="dh-opts">
+      <button type="button" class="dh-opt" data-size="" aria-pressed="true">Default size</button>
+      <button type="button" class="dh-opt" data-size="min" aria-pressed="false">Smallest size</button>
+    </div>
+  </div>
+  <p class="dh-note">App: the folder state follows the stored folder and whether it is available, the update states follow the check, the download and the install, and the rest follows how the app was installed, what is being transferred and the window; there are no such controls.</p>
 </div>
 <script src="../demo-harness.js"></script>
 
-<div class="shell">
-  <div class="side">
-    <h1>Transfer</h1>
-    <div class="dev on"><span class="dot"></span><span data-t="deviceLiving"></span></div>
-    <div class="dev"><span class="dot"></span><span data-t="deviceWork"></span></div>
-    <div class="dev"><span class="dot off"></span><span data-t="deviceOld"></span></div>
-  </div>
-  <div class="main">
-    <div class="bub" data-t="msgContract"></div>
-    <div class="bub me" data-t="msgGotIt"></div>
-  </div>
+<div class="page">
+<div class="win" id="win">
+<div data-shared-block="sidebar" id="side"></div>
+<div class="main">
+  <div class="bub" data-t="msgContract"></div>
+  <div class="bub me" data-t="msgGotIt"></div>
 </div>
 
 <div class="mask">
-<div class="modal">
+<div class="dlg" role="dialog">
   <h3 data-t="settings"></h3>
+  <div class="dlg-body">
 
   <div class="sec-t" data-t="secReceive">接收</div>
   <label class="row"><input type="checkbox"> <span data-t="autoAccept">启用自动接收(文本消息始终自动接收)</span></label>
@@ -150,16 +190,27 @@
   <div class="note" id="noteBox" data-t="movedNote" hidden>此前收到的文件仍在原文件夹,Transfer 不会移动它们。</div>
 
   <div class="sec-t" data-t="secShortcut">快捷键</div>
-  <div class="row"><span data-t="capture">截图:</span><span class="rec">F1</span></div>
+  <div class="row"><span data-t="capture">截图:</span><button type="button" class="rec">F1</button></div>
 
   <div class="sec-t" data-t="secDiscovery">设备发现</div>
-  <div class="row"><span data-t="keepLabel">离线设备保留:</span> <select class="sel"><option data-t="keep1h">1 小时</option><option data-t="keepNever">永不移除</option></select></div>
+  <div class="row"><span data-t="keepLabel">离线设备保留:</span> <select class="sel"><option data-t="keep1h">1 小时</option><option data-t="keepNever">从不</option></select></div>
   <div class="hint" data-t="keepHint">离线设备灰置底保留多久后从列表移除</div>
 
   <div class="sec-t" data-t="secLanguage">语言</div>
-  <div class="row"><select class="sel" id="langSel"><option value="zh">中文</option><option value="en">English</option><option value="system" data-t="langSystem">跟随系统</option></select></div>
+  <div class="row"><select class="sel" id="langSel"><option value="system" data-t="langSystem">跟随系统</option><option value="zh">中文</option><option value="en">English</option></select></div>
+  <div class="hint" id="langHint" data-t="langHint">改系统语言后需重启应用生效</div>
 
-  <div class="foot"><button class="btn" data-t="cancel">取消</button><button class="btn p" data-t="save">保存</button></div>
+  <div class="sec-t" data-t="secUpdates">更新</div>
+  <label class="row" id="autoRow"><input type="checkbox" checked> <span data-t="autoCheck">自动检查更新</span></label>
+  <div class="hint" id="updHint" data-t="updHint"></div>
+  <div class="row"><span data-t="version">当前版本:</span> <span class="ver">1.3.0</span></div>
+  <div class="acts upd-acts" id="updActs"><button type="button" class="lnk" id="updBtn"></button><span class="upd-line" id="updLine" role="status"></span></div>
+  <div class="hint" id="updWhy"></div>
+
+  </div>
+  <div class="dlg-foot"><button type="button" class="dlg-btn" data-t="cancel">取消</button><button type="button" class="dlg-btn p" data-t="save">保存</button></div>
+</div>
+</div>
 </div>
 </div>
 
@@ -182,9 +233,15 @@
     document.getElementById('noteBox').hidden=!s.note;
     document.querySelectorAll('[data-demo-harness] [data-state]').forEach(b=>b.setAttribute('aria-pressed', String(b.dataset.state===name)));
   }
-  document.querySelector('[data-demo-harness]').addEventListener('click', (e)=>{
-    const b=e.target.closest('[data-state]');
-    if(b) setState(b.dataset.state);
+  const bar = document.querySelector('[data-demo-harness]')
+  bar.addEventListener('click', (e)=>{
+    const b=e.target.closest('button');
+    if(!b) return
+    if(b.dataset.state) setState(b.dataset.state);
+    if(b.dataset.upd) { upd.now=b.dataset.upd; upd.asking=false; renderUpdate(); showUpdates() }
+    if(b.dataset.copy) { upd.copy=b.dataset.copy; upd.asking=false; renderUpdate(); showUpdates() }
+    if(b.dataset.busy) { upd.busy=b.dataset.busy==='1'; renderUpdate() }
+    if(b.dataset.size!==undefined) { document.getElementById('win').classList.toggle('min', b.dataset.size==='min'); renderUpdate() }
   });
   // 三个操作都**立即生效**(与同页的语言、离线保留一致);「取消」不回滚它们。
   // 「更改…」:真实里这一步是系统选择器,选定后立刻落盘并提示旧文件仍在原处
@@ -195,6 +252,40 @@
   function dismiss(){ setState('default'); }
 
   setState('default');
+
+  // ── Updates ──
+  // `now` is one of the demo bar's states. Three of them carry an update in flight, which also puts the
+  // update button in the sidebar behind the dialog.
+  const upd = { now:'none', copy:'release', busy:false, asking:false, lang:'zh' }
+  const IN_FLIGHT = ['downloading', 'ready', 'installing']
+  function renderUpdate(){
+    const c = COPY[upd.lang], own = upd.copy==='release', $ = (id)=>document.getElementById(id)
+    const install = upd.now==='ready' || upd.now==='installing'
+    // A copy that does not update itself shows its version and one line saying why, and offers nothing
+    $('autoRow').hidden = !own
+    $('updActs').hidden = !own
+    $('updHint').hidden = !own
+    $('updWhy').hidden = own
+    $('updWhy').textContent = upd.copy==='store' ? c.updStore : c.updSource
+    $('updBtn').textContent = install ? c.installNow : c.checkNow
+    $('updBtn').disabled = ['checking', 'downloading', 'installing'].includes(upd.now)
+    $('updLine').textContent = AppWindow.fill(c.updLine[upd.now], { version:'1.4.0' })
+    $('updLine').classList.toggle('err', upd.now==='checkFailed' || upd.now==='installFailed')
+    AppWindow.sidebar($('side'), { lang:upd.lang, selected:0,
+      update: own && IN_FLIGHT.includes(upd.now) ? { phase:upd.now, version:'1.4.0', progress:62 } : null })
+    AppWindow.confirmInstall($('win'), upd.asking && { lang:upd.lang,
+      onAnswer:(a)=>{ upd.asking=false; if(a==='install') upd.now='installing'; renderUpdate() } })
+    const press = (attr, value)=>{ for(const b of bar.querySelectorAll(`[${attr}]`)) b.setAttribute('aria-pressed', String(b.getAttribute(attr)===value)) }
+    press('data-upd', upd.now); press('data-copy', upd.copy); press('data-busy', upd.busy?'1':'0')
+    press('data-size', $('win').classList.contains('min')?'min':'')
+  }
+  // The section is the last one, so a state chosen in the demo bar is brought into view
+  function showUpdates(){ const b=document.querySelector('.dlg-body'); b.scrollTop=b.scrollHeight }
+  document.getElementById('updBtn').onclick = ()=>{
+    if(upd.now==='ready') { if(upd.busy) upd.asking=true; else upd.now='installing'; renderUpdate(); return }
+    upd.now='checking'; renderUpdate()
+    setTimeout(()=>{ if(upd.now==='checking') { upd.now='upToDate'; renderUpdate() } }, 1200)
+  }
 
   // ── Language ──
   // The page presents the language in effect (the gallery's settings, or this page's own select) and
@@ -207,28 +298,43 @@
     zh: { ...SHARED.zh,
           secReceive:'接收', autoAccept:'启用自动接收(文本消息始终自动接收)',
           maxSize:'自动接收文件大小上限:', secStorage:'存储', dirLabel:'接收文件夹:',
-          openFolder:'在文件管理器中打开', change:'更改…', reset:'恢复默认',
+          openFolder:'打开文件夹', change:'更改…', reset:'恢复默认',
           warnTitle:'接收文件夹已改回默认',
           warnBody:'之前选择的文件夹不可用(可能已被删除、改名,或所在磁盘已移除)。新收到的文件存到上面这个文件夹。',
           dismiss:'知道了', movedNote:'此前收到的文件仍在原文件夹,Transfer 不会移动它们。',
           secShortcut:'快捷键', capture:'截图:', secDiscovery:'设备发现', keepLabel:'离线设备保留:',
-          keep1h:'1 小时', keepNever:'永不移除', keepHint:'离线设备灰置底保留多久后从列表移除',
-          secLanguage:'语言', langSystem:'跟随系统', cancel:'取消', save:'保存' },
+          keep1h:'1 小时', keepNever:'从不', keepHint:'离线设备灰置底保留多久后从列表移除',
+          secLanguage:'语言', langSystem:'跟随系统', langHint:'改系统语言后需重启应用生效', save:'保存',
+          secUpdates:'更新', autoCheck:'自动检查更新', version:'当前版本:', checkNow:'立即检查', installNow:'立即安装',
+          updHint:'有新版本时在后台下载。下载完成后,点侧栏顶部的更新按钮安装并重启;不点则在退出时安装。',
+          updStore:'此版本由 App Store 更新。', updSource:'从源码运行时不检查更新。',
+          updLine:{ none:'', checking:'正在检查…', upToDate:'已是最新版本', checkFailed:'检查更新失败',
+            downloading:'发现新版本 {version},正在下载', ready:'版本 {version} 已下载,可以安装',
+            installing:'正在安装更新…', installFailed:'无法安装更新' } },
     en: { ...SHARED.en,
           secReceive:'Receiving', autoAccept:'Enable auto-accept (text messages always auto-accepted)',
           maxSize:'Auto-accept file size limit:', secStorage:'Storage', dirLabel:'Receive folder:',
-          openFolder:'Show in file manager', change:'Change…', reset:'Reset to Default',
+          openFolder:'Open Folder', change:'Change…', reset:'Reset to Default',
           warnTitle:'Receive folder reset to default',
           warnBody:'The folder you chose is unavailable (it may have been deleted, renamed, or its disk removed). New files go to the folder shown above.',
           dismiss:'Got it', movedNote:'Files you received earlier stay in the previous folder; Transfer does not move them.',
           secShortcut:'Shortcut', capture:'Screenshot:', secDiscovery:'Device Discovery', keepLabel:'Keep offline devices:',
-          keep1h:'1 hour', keepNever:'Never remove', keepHint:'How long offline devices stay greyed-out before being removed from the list',
-          secLanguage:'Language', langSystem:'Follow System', cancel:'Cancel', save:'Save' }
+          keep1h:'1 hour', keepNever:'Never', keepHint:'How long offline devices stay greyed-out before being removed from the list',
+          secLanguage:'Language', langSystem:'Follow System', langHint:'Changing the system language takes effect after restarting the app', save:'Save',
+          secUpdates:'Updates', autoCheck:'Check for updates automatically', version:'Current version:', checkNow:'Check Now', installNow:'Install Now',
+          updHint:'New versions download in the background. When one is ready, click the update button at the top of the sidebar to install it and restart; otherwise it installs when you quit.',
+          updStore:'The App Store updates this version.', updSource:'Updates are not checked when running from source.',
+          updLine:{ none:'', checking:'Checking…', upToDate:'You’re up to date', checkFailed:'Couldn’t check for updates',
+            downloading:'Version {version} is downloading', ready:'Version {version} is ready to install',
+            installing:'Installing update…', installFailed:'Couldn’t install the update' } }
   }
   function present(lang){
     document.documentElement.lang = lang === 'zh' ? 'zh-Hans' : 'en'
     for (const el of document.querySelectorAll('[data-t]')) el.textContent = COPY[lang][el.dataset.t]
     for (const el of document.querySelectorAll('[data-t-title]')) el.title = COPY[lang][el.dataset.tTitle]
+    document.getElementById('langHint').hidden = pref !== 'system'
+    upd.lang = lang
+    renderUpdate()
   }
 
   // The select's value is a preference: zh, en or system. It starts as zh, the registry's default
@@ -238,6 +344,7 @@
   langSel.value = pref
   langSel.onchange = () => {
     pref = langSel.value
+    document.getElementById('langHint').hidden = pref !== 'system'
     if (pref === 'system') DemoDimensions.set({}, { pref })        // the language in effect stays; only the state is saved
     else DemoDimensions.set({ language: pref }, { pref })
   }

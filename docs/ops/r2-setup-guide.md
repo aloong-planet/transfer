@@ -94,18 +94,18 @@ R2 免费额度(个人项目基本 $0):**10 GB 存储 + egress(下载流量)免�
 
 ## 第 8 步:打测试 tag 验证全链路
 
-准备好后(可以先用预发布 tag,不影响正式版):
+准备好后(可以先用预发布 tag,不影响正式版)。tag 必须等于 `package.json` 里的版本号,所以先把版本号改成 `1.3.0-beta.1` 并合并,再打 tag:
 
 ```bash
-git tag v0.9.1-beta
-git push origin v0.9.1-beta
+git tag v1.3.0-beta.1
+git push origin v1.3.0-beta.1
 ```
 
-预发布 tag(以 `-beta`、`-rc`、`-alpha`、`-dev` 结尾)的 CI 只会:打包 → 发 GitHub Release(标 Pre-release)。推 R2 那一步只在干净的正式版 tag 上运行(`.github/workflows/build.yml` 的 `sync` 作业),所以预发布 tag 不会往 R2 写任何东西,也不改 `latest.json`。跑完我帮你读日志,确认:
-- GitHub Release 标着 Pre-release,各平台安装包都在,下载链接能点开;
-- R2 里没有 `releases/v0.9.1-beta/`,`latest.json` 没变。
+预发布 tag(`-alpha` 或 `-beta`,后面可以再带 `.数字`)的 CI 只会:打包 → 发 GitHub Release(标 Pre-release)。推 R2 那一步只在干净的正式版 tag 上运行(`.github/workflows/build.yml` 的 `sync` 作业),所以预发布 tag 不会往 R2 写任何东西,也不改 `latest.json`。跑完我帮你读日志,确认:
+- GitHub Release 标着 Pre-release,各平台安装包都在(另有自动更新用的文件),下载链接能点开;
+- R2 里没有 `releases/v1.3.0-beta.1/`,`latest.json` 没变。
 
-R2 这一段只能用正式版 tag 验证,而它发出的是真正的正式版(GitHub Latest、R2 和 `latest.json` 都会更新):推 `vX.Y.Z` 后,确认 R2 里 `releases/vX.Y.Z/` 下有安装包,根上的 `latest.json` 里的版本是 `X.Y.Z`,下载链接能点开。
+R2 这一段只能用正式版 tag 验证,而它发出的是真正的正式版(GitHub Latest、R2 和 `latest.json` 都会更新):推 `vX.Y.Z` 后,确认 R2 里 `releases/vX.Y.Z/` 下有五个安装包(自动更新用的文件不进 R2),根上的 `latest.json` 里的版本是 `X.Y.Z`,下载链接能点开。
 
 有问题我来排。
 
