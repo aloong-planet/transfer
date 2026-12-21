@@ -145,7 +145,8 @@ Applies to: every install. The app restarts into an update only after the user c
 
 ### Installing
 
-- The app is killed, crashes, or the computer loses power while an update is downloaded: nothing is installed, and the next check makes it ready again.
+- The app is killed or crashes while an update is downloaded: on Windows nothing is installed, and the next check makes it ready again. On macOS the system, which holds the checked update by then, installs it once the app is gone and does not start the app; the next launch runs the new version.
+- The computer loses power while an update is downloaded: nothing is installed, and the next check makes it ready again.
 - The user quits while a file has not finished and an update is downloaded: the files end as on any quit (transfer-chat::REQ-012/AC-07) and the update installs.
 - The files finish while the confirmation is open: it stays open until it is answered.
 - A newer release is published while an update is downloaded: the downloaded one is installed first (app-update::REQ-007/AC-01), and a later check offers the newer one.
