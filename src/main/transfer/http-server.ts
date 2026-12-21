@@ -263,8 +263,15 @@ export function createHttpServer(deps: HttpServerDeps): FastifyInstance {
     // 判据(均已实测坐实):断开时底层 socket 被销毁(req.raw.socket.destroyed=true)。
     // 不能用 req.raw.destroyed(body 读完后正常也为 true),也不能用 reply.raw.writable
     // (客户端 abort 后它仍为 true,是误导信号)。
+    // The files the user accepted show 传输中断 / Transfer interrupted at once (transfer-chat section A),
+    // as an idle transfer that is cleared does: the sender never got their tokens, so it cannot resume them.
     if (req.raw.socket?.destroyed || req.raw.aborted) {
-      deps.sessions.onCancel(result.sessionId)
+      const r = deps.sessions.onCancel(result.sessionId)
+      if (r.cancelled) {
+        // the bytes go before the file shows as failed
+        await Promise.all(r.stopped.partials.map(discardPartial))
+        for (const id of r.stopped.fileIds) deps.onFileFailed?.(id, 'interrupted')
+      }
       return reply
     }
     // The resume extension (ADR-0028): only for a sender that resumes

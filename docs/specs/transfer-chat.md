@@ -193,6 +193,7 @@ On the desktop and on the iPhone alike, with every receiver:
 | 用户拒绝 | 403,立即清理会话 | 〔测〕 |
 | 用户始终不点 | 确认窗口到期自动拒绝并清理 | 〔测〕 |
 | 用户点了接受,但发送方**此前已超时断开** | 推进会话之前先预检连接是否已断;已断则回滚会话、不占用单会话锁。**不能靠"往断开的连接写会失败"来发现**——那是个 no-op,不抛错 | 〔测〕 |
+| A transfer rolled back because its sender had disconnected before the user accepted | Each file the user accepted fails at once with 传输中断 / Transfer interrupted; a file the user declined stays declined | 〔测〕 |
 | 收到的是文本消息 | 不占用单会话锁:直接入流显示,回 204,不进入传输态;会话占用期间同样如此(transfer-chat::REQ-016/AC-03) | 〔测〕 |
 | 对同一条请求重复回应 | 静默忽略,不二次改状态 | 〔测〕 |
 | 回应一个不存在的请求 | no-op | 〔测〕 |
