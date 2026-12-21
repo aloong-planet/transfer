@@ -1,6 +1,7 @@
 // Replaces the Windows portable edition's own file (app-update::REQ-008/AC-03, ADR-0030). The launcher the user started
 // keeps its file open until the app has closed, so the replacing is done from outside the app: a PowerShell script waits
 // for the app to end, moves the new file over the old one in one step, and starts it when the user asked for that.
+// Its tests run on Windows only, which the checks of a pull request do not have (portable-swap.test.ts).
 import { spawnSync } from 'node:child_process'
 import { join } from 'node:path'
 

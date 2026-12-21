@@ -118,26 +118,20 @@ describe('an answer that cannot be used is a failed check, and nothing is downlo
     info.replace(new RegExp(`  - url: \\S*${name}\\n    sha512: .*\\n    size: .*\\n`), '')
 
   it.each([
-    ['a version no release can have', 'win32', true, (info: string) => info.replace('version: 1.3.0', 'version: 1.3.0+5'), /not a release's/],
-    ['a version no release can have, though it is an older one', 'win32', true, (info: string) => info.replace('version: 1.3.0', 'version: 1.0.0-rc.1'), /not a release's/],
-    ['a version that is markup', 'win32', true, (info: string) => info.replace('version: 1.3.0', 'version: "<b>1.3.0</b>"'), /does not have a valid semver version/],
-    ['no file at all', 'win32', true, (info: string) => info.replace(/files:[^]*?path:/, 'files: []\npath:'), /does not list the package/],
-    ['only the portable edition for Windows', 'win32', true, without('win-setup-update.exe'), /does not list the package/],
-    ['no Apple silicon package, for a Mac with it', 'darwin', true, without('mac-arm64.zip'), /does not list the package/],
-    ['no Intel package, for an Intel Mac', 'darwin', false, without('mac-x64.zip'), /does not list the package/],
-    ['an empty file', 'win32', true, () => '', /Cannot parse update info/]
-  ] as const)('%s', async (_what, platform, appleSilicon, change, reason) => {
+    ['a version no release can have', 'win32', {}, (info: string) => info.replace('version: 1.3.0', 'version: 1.3.0+5'), /not a release's/],
+    ['a version no release can have, though it is an older one', 'win32', {}, (info: string) => info.replace('version: 1.3.0', 'version: 1.0.0-rc.1'), /not a release's/],
+    ['a version that is markup', 'win32', {}, (info: string) => info.replace('version: 1.3.0', 'version: "<b>1.3.0</b>"'), /does not have a valid semver version/],
+    ['no file at all', 'win32', {}, (info: string) => info.replace(/files:[^]*?path:/, 'files: []\npath:'), /does not list the package/],
+    ['only the portable edition, for an installed copy on Windows', 'win32', {}, without('win-setup-update.exe'), /does not list the package/],
+    ['only the installed edition, for a portable copy', 'win32', { portableFile: 'D:\\Transfer.exe' }, without('win-portable-update.exe'), /does not list the package/],
+    ['no Apple silicon package, for a Mac with it', 'darwin', { appleSilicon: true }, without('mac-arm64.zip'), /does not list the package/],
+    ['no Intel package, for an Intel Mac', 'darwin', { appleSilicon: false }, without('mac-x64.zip'), /does not list the package/],
+    ['an empty file', 'win32', {}, () => '', /Cannot parse update info/]
+  ] as const)('%s', async (_what, platform, kind, change, reason) => {
     github.publish('1.3.0', change)
-    const { source } = installation('1.2.3', platform, { appleSilicon })
+    const { source } = installation('1.2.3', platform, kind)
     await expect(source.check(() => {})).rejects.toThrow(reason)
     expect(github.requests.filter((r) => /\.(exe|zip)/.test(r.path))).toEqual([])
-  })
-
-  it('no portable package, for a portable copy', async () => {
-    github.publish('1.3.0', without('win-portable-update.exe'))
-    const { source } = installation('1.2.3', 'win32', { portableFile: 'D:\\Transfer.exe' })
-    await expect(source.check(() => {})).rejects.toThrow('does not list the package')
-    expect(github.requests.filter((r) => r.path.includes('.exe'))).toEqual([])
   })
 
   it('a release without update information, as those before the first updating version', async () => {
