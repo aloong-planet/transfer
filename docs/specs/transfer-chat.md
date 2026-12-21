@@ -353,7 +353,7 @@ While a request to upload a file is still in flight, the receiver answers 409 to
 
 Two lanes (transfer-chat::REQ-016). Every device info Transfer sends, the announcement and the body and answer of `POST /api/localsend/v2/register`, carries `textsAlongsideFiles: true` ([discovery::REQ-001/AC-02](discovery.md)). A device info without that field, or with any other value, does not state it.
 
-Persisted on the desktop: four nullable columns of the messages table (ADR-0021), and the table of kept cancels. A version that does not know `waiting`, `interrupted` or `cancelled` reads them as values outside the union, which section H covers.
+Persisted on the desktop: four nullable columns of the messages table (ADR-0021), and the tables of kept cancels and kept receipts. A version that does not know `waiting`, `interrupted` or `cancelled` reads them as values outside the union, which section H covers.
 
 | Column | Type | Meaning |
 |---|---|---|

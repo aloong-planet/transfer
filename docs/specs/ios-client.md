@@ -124,7 +124,7 @@ Conversations are kept in `messages.json` in the app's Application Support folde
 | `partialPath` | string, optional | A received file: the name of the file holding its bytes so far, in the `Incoming` folder of Application Support; set and cleared as the desktop's column `partial_path` says ([transfer-chat](transfer-chat.md), Implementation Decisions) | Absent: read as none |
 | `stoppedAt` | number, optional | When the file's transfer stopped, in seconds since 2001-01-01 00:00 UTC | Absent: read as none; at the start a received file with kept bytes and no time takes the time they were last written |
 | `status` | `{"waiting":{}}` | A file waiting for its connection | An earlier version leaves out a message whose status it does not know |
-| `status` | `{"receiveFailed":{"_0":"cancelled"}}` | A received file cancelled while it waited, by either side | As above |
+| `status` | `{"receiveFailed":{"_0":"cancelled"}}` | A received file cancelled: while it waited, by either side, or with its whole transfer by its sender ([transfer-chat](transfer-chat.md), section B) | As above |
 | `status` | `{"failed":{"_0":"cancelled"}}` | A sent file cancelled while it waited, by either side | As above |
 | `status` | `{"failed":{"_0":"interrupted"}}` | A sent file that could not go on (transfer-chat::REQ-012/AC-05, transfer-chat::REQ-012/AC-07) | As above |
 
