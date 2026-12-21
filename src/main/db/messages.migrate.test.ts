@@ -10,13 +10,13 @@
 // ②把改动前的建表语句作为新的一条追加进下面的 `HISTORY_SCHEMAS`。漏了 ② 不会有任何东西报错,
 // 但从那个版本升级的路径就此失去覆盖。
 // 取消表 `kept_cancels` 同理:加列改 `CANCEL_COLUMNS`,新列必须可空;它的首版列写在
-// `CANCEL_FIRST_COLUMNS`,降级用例按它写入。
+// `CANCEL_FIRST_COLUMNS`,降级用例按它写入。收据表 `kept_receipts` 同理(`RECEIPT_COLUMNS`、`RECEIPT_FIRST_COLUMNS`)。
 import { test, expect, describe, afterEach } from 'vitest'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createRequire } from 'node:module'
-import { MessageStore, MESSAGE_COLUMNS, CANCEL_COLUMNS } from './messages'
+import { MessageStore, MESSAGE_COLUMNS, CANCEL_COLUMNS, RECEIPT_COLUMNS } from './messages'
 
 // 与生产代码同一手法:静态 import 'node:sqlite' 会被打包器把前缀剥成 'sqlite' 当本地模块找
 const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite') as typeof import('node:sqlite')
@@ -95,6 +95,45 @@ const HISTORY_SCHEMAS: Array<{ name: string; ddl: string }> = [
   }
 ]
 
+/**
+ * The schema before `kept_receipts` (transfer-chat::REQ-012/AC-08): every column of `messages` and the table
+ * `kept_cancels`, as the code wrote them then. It lacks no messages column, so it is not in HISTORY_SCHEMAS,
+ * whose cases need one missing.
+ */
+const BEFORE_RECEIPTS = {
+  name: 'v4 — 18 columns and kept_cancels (before kept_receipts)',
+  ddl: `CREATE TABLE IF NOT EXISTS messages (
+        id TEXT PRIMARY KEY,
+        type TEXT NOT NULL,
+        direction TEXT NOT NULL,
+        peer_fp TEXT NOT NULL,
+        peer_alias TEXT NOT NULL,
+        content TEXT,
+        file_name TEXT,
+        file_size INTEGER,
+        file_path TEXT,
+        status TEXT NOT NULL,
+        error_reason TEXT,
+        transfer_id TEXT,
+        created_at INTEGER NOT NULL,
+        duration_ms INTEGER,
+        stopped_at INTEGER,
+        resume_key TEXT,
+        partial_path TEXT,
+        sha256 TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_messages_created_at ON messages(created_at);
+      CREATE TABLE IF NOT EXISTS kept_cancels (
+        session_id TEXT NOT NULL,
+        file_id TEXT NOT NULL,
+        token TEXT NOT NULL,
+        direction TEXT NOT NULL,
+        peer_fp TEXT NOT NULL,
+        stopped_at INTEGER NOT NULL,
+        PRIMARY KEY (session_id, file_id)
+      );`
+}
+
 /** 按某个历史 DDL 造一个"老用户的库",塞两条老消息 */
 function seedLegacyDb(path: string, ddl: string): void {
   const db = new DatabaseSync(path)
@@ -162,6 +201,19 @@ describe('schema 迁移', () => {
     again.close()
   })
 
+  test.each([...HISTORY_SCHEMAS, BEFORE_RECEIPTS])('$name 的库升级后,收据能保存并读回 (transfer-chat::REQ-012/AC-08)', ({ ddl }) => {
+    const p = tmpDb()
+    seedLegacyDb(p, ddl)
+    const store = new MessageStore(p)
+    const kept = { sessionId: 'S', fileId: 'F', token: 'T', size: 9, endedAt: 5 }
+    store.keepReceipt(kept)
+    store.close()
+    const again = new MessageStore(p)
+    expect(again.listReceipts()).toEqual([kept])
+    expect(again.list({ limit: 50 }).map((m) => m.id).sort()).toEqual(['old-file', 'old-text'])
+    again.close()
+  })
+
   test('迁移是幂等的:重复打开同一个库不出错、列不重复', () => {
     const p = tmpDb()
     seedLegacyDb(p, HISTORY_SCHEMAS[0]!.ddl)
@@ -220,6 +272,21 @@ describe('schema 迁移', () => {
     db.close()
   })
 })
+
+test('降级安全:收据表只带首版列的 INSERT 必须成功 (transfer-chat data table, kept_receipts)', () => {
+  const p = tmpDb()
+  new MessageStore(p).close()
+  expect(RECEIPT_FIRST_COLUMNS.filter((c) => !Object.keys(RECEIPT_COLUMNS).includes(c)), '首版的列必须全部仍在当前结构中').toEqual([])
+  const db = new DatabaseSync(p)
+  const insert = (): void => {
+    db.prepare(`INSERT INTO kept_receipts (${RECEIPT_FIRST_COLUMNS.join(',')}) VALUES (?,?,?,?,?)`).run('S', 'F', 'T', 9, null)
+  }
+  expect(insert, '只带首版列的写入不得失败 —— 后加的列必须可空').not.toThrow()
+  db.close()
+})
+
+/** The columns of `kept_receipts` as first shipped */
+const RECEIPT_FIRST_COLUMNS = ['session_id', 'file_id', 'token', 'size', 'ended_at']
 
 /** The columns of `kept_cancels` as first shipped */
 const CANCEL_FIRST_COLUMNS = ['session_id', 'file_id', 'token', 'direction', 'peer_fp', 'stopped_at']

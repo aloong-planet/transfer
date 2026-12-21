@@ -227,3 +227,21 @@ describe('kept cancels', () => {
     store.close()
   })
 })
+
+describe('kept receipts (transfer-chat::REQ-012/AC-08)', () => {
+  test('a receipt is kept, ended with its transfer, and dropped alone', () => {
+    const store = new MessageStore(':memory:', () => 1000)
+    store.keepReceipt({ sessionId: 'S', fileId: 'F1', token: 'T', size: 10, endedAt: null })
+    store.keepReceipt({ sessionId: 'S', fileId: 'F2', token: 'U', size: 20, endedAt: null })
+    store.keepReceipt({ sessionId: 'R', fileId: 'F1', token: 'V', size: 30, endedAt: null })
+    store.endReceipts('S', 77)
+    store.dropReceipt('S', 'F1')
+    expect(store.listReceipts()).toEqual([
+      { sessionId: 'S', fileId: 'F2', token: 'U', size: 20, endedAt: 77 },
+      { sessionId: 'R', fileId: 'F1', token: 'V', size: 30, endedAt: null }
+    ])
+    store.endReceipts('S', null)
+    expect(store.listReceipts()[0]?.endedAt).toBeNull()
+    store.close()
+  })
+})

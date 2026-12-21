@@ -60,6 +60,9 @@ struct SessionManager {
 
     enum UploadDecision {
         case accept(FileMeta, alreadyReceived: Bool)
+        /// The confirming upload of a file that arrived whole in a transfer that ended: its body is discarded
+        /// (transfer-chat::REQ-012/AC-08)
+        case confirm
         case reject
     }
 
@@ -113,6 +116,9 @@ struct SessionManager {
     private(set) var waiting: [String: Session] = [:]
     /// "session\nfile" -> a file the receiver cancelled: its token and when it stopped
     private var cancelled: [String: (token: String, stoppedAt: Date)] = [:]
+    /// "session\nfile" -> a file that arrived whole from a sender that resumes, until 24 hours from its transfer's end
+    /// are over (transfer-chat::REQ-012/AC-08). The app keeps these across a restart.
+    private(set) var receipts: [String: KeptReceipt] = [:]
 
     /// Opens a pending session and returns its id, or nil when another session is in the way. The same device asking
     /// again while its first request is unanswered replaces that request.
@@ -149,6 +155,11 @@ struct SessionManager {
         if let found = waiting[sessionId], found.tokens[fileId] == token, !found.missing.contains(fileId),
            let meta = found.requested[fileId] {
             return .accept(meta, alreadyReceived: true)
+        }
+        // The confirmation of a file that arrived whole in a transfer that ended, also while the receiver is busy with
+        // another request (transfer-chat::REQ-012/AC-08)
+        if active(sessionId) == nil, waiting[sessionId] == nil, let kept = receipts[uploadKey(sessionId, fileId)] {
+            return kept.token == token ? .confirm : .reject
         }
         guard let current = active(sessionId), current.remoteIP == remoteIP, current.tokens[fileId] == token,
               let meta = current.requested[fileId]
@@ -211,33 +222,55 @@ struct SessionManager {
 
     /// Records a file that is in place. False when the session ended while the file was being written.
     mutating func markReceived(_ id: String, fileId: String, now: Date) -> Bool {
-        guard session?.id == id else { return false }
+        guard let current = session, current.id == id else { return false }
+        if current.resumable, current.missing.contains(fileId), let token = current.tokens[fileId] {
+            let receipt = KeptReceipt(sessionId: id, fileId: fileId, token: token, size: current.requested[fileId]?.size ?? 0)
+            receipts[receipt.key] = receipt
+        }
         session?.missing.remove(fileId)
         session?.partials[fileId] = nil
         session?.uploads[fileId] = nil
         session?.lastActivity = now
-        if session?.missing.isEmpty == true { session = nil }
+        if session?.missing.isEmpty == true {
+            session = nil
+            endReceipts(of: id, at: now)
+        }
         return true
     }
 
     /// A file of the current transfer from a sender that resumes failed to land (its SHA-256, the storage): it ends
     /// alone and the other files go on. False when the transfer is no longer current.
-    mutating func fileFailed(_ id: String, fileId: String) -> Bool {
+    mutating func fileFailed(_ id: String, fileId: String, now: Date) -> Bool {
         guard active(id) != nil, session?.missing.contains(fileId) == true else { return false }
         session?.missing.remove(fileId)
         session?.tokens[fileId] = nil
         session?.partials[fileId] = nil
         session?.uploads[fileId] = nil
-        if session?.missing.isEmpty == true { session = nil }
+        if session?.missing.isEmpty == true {
+            session = nil
+            endReceipts(of: id, at: now)
+        }
         return true
     }
 
     /// Ends the session and returns the files that had not arrived, or nil when it is not the current one.
-    mutating func end(_ id: String) -> Set<String>? {
+    mutating func end(_ id: String, now: Date) -> Set<String>? {
         guard let current = session, current.id == id else { return nil }
         abortUploads(current)
         session = nil
+        endReceipts(of: id, at: now)
         return current.phase == .pending ? Set(current.requested.keys) : current.missing
+    }
+
+    /// The sender cancels its whole transfer (POST cancel): it ends, and its files not yet received go to the caller
+    /// with the bytes held for them, to delete and show as cancelled (transfer-chat section B, REQ-013/AC-02). Nil when
+    /// it is not the current one.
+    mutating func cancel(_ id: String, now: Date) -> Stopped? {
+        guard let current = session, current.id == id else { return nil }
+        abortUploads(current)
+        session = nil
+        endReceipts(of: id, at: now)
+        return Self.stopped(current, at: now)
     }
 
     /// A sender asks how many bytes are held for a file (HEAD upload, ADR-0028). A waiting transfer continues on this
@@ -245,9 +278,15 @@ struct SessionManager {
     /// holds the receiver (409, transfer-chat::REQ-012/AC-04). A file in progress keeps the rule that the address must
     /// match too.
     mutating func resumeQuery(sessionId: String, fileId: String, token: String, remoteIP: String, now: Date) -> ResumeAnswer {
-        if cancelled[Self.cancelKey(sessionId, fileId)]?.token == token { return .reject(410) }
+        if cancelled[uploadKey(sessionId, fileId)]?.token == token { return .reject(410) }
         let current = active(sessionId)
-        guard let found = current ?? waiting[sessionId], let expected = found.tokens[fileId] else { return .reject(404) }
+        guard let found = current ?? waiting[sessionId] else {
+            // A transfer that ended: a file of it that arrived whole is answered as arrived, whoever holds the receiver
+            // (transfer-chat::REQ-012/AC-08)
+            guard let kept = receipts[uploadKey(sessionId, fileId)] else { return .reject(404) }
+            return kept.token == token ? .received(size: kept.size, resumed: nil) : .reject(403)
+        }
+        guard let expected = found.tokens[fileId] else { return .reject(404) }
         guard expected == token else { return .reject(403) }
         let received = !found.missing.contains(fileId)
         let size = found.requested[fileId]?.size ?? 0
@@ -273,6 +312,7 @@ struct SessionManager {
         resumed.remoteIP = remoteIP
         resumed.lastActivity = now
         session = resumed
+        endReceipts(of: sessionId, at: nil)
         let files = resumed.missing.sorted()
         return received ? .received(size: size, resumed: files) : .held(resumed: files)
     }
@@ -308,10 +348,12 @@ struct SessionManager {
                 remains?.stoppedAt = transfer.stoppedAt ?? now
                 session = nil
                 waiting[transfer.id] = remains
+                endReceipts(of: transfer.id, at: transfer.stoppedAt ?? now)
                 return
             }
         }
         if isCurrent { session = remains } else { waiting[transfer.id] = remains }
+        if remains == nil, isCurrent { endReceipts(of: transfer.id, at: now) }
     }
 
     /// A resend of a waiting file, from the same sender with the same `resumeKey`, size and SHA-256, takes the file
@@ -351,10 +393,13 @@ struct SessionManager {
     /// A file the receiver cancelled: until its 24 hours from `stoppedAt` are over, its sender asking about it is
     /// answered 410 (transfer-chat::REQ-012/AC-06), also after a restart of the app
     mutating func rememberCancel(sessionId: String, fileId: String, token: String, stoppedAt: Date) {
-        cancelled[Self.cancelKey(sessionId, fileId)] = (token, stoppedAt)
+        cancelled[uploadKey(sessionId, fileId)] = (token, stoppedAt)
     }
 
-    private static func cancelKey(_ sessionId: String, _ fileId: String) -> String { "\(sessionId)\n\(fileId)" }
+    /// A file that arrived whole, kept from before a restart of the app (transfer-chat::REQ-012/AC-08)
+    mutating func rememberReceipt(_ receipt: KeptReceipt) {
+        receipts[receipt.key] = receipt
+    }
 
     /// Moves the time on: an idle transfer ends, or waits when its sender resumes (transfer-chat::REQ-012/AC-01), and a
     /// waiting one past the wait limit is gone (transfer-chat::REQ-012/AC-05).
@@ -364,11 +409,16 @@ struct SessionManager {
            now.timeIntervalSince(current.lastActivity) >= LocalSend.sessionIdle {
             stopCurrent(now: now, into: &result)
         }
-        for (id, transfer) in waiting where now.timeIntervalSince(transfer.stoppedAt ?? now) >= LocalSend.waitLimit {
+        for (id, transfer) in waiting where LocalSend.waitIsOver(since: transfer.stoppedAt ?? now, at: now) {
             waiting[id] = nil
             result.expired.append(Self.stopped(transfer, at: transfer.stoppedAt ?? now))
         }
-        cancelled = cancelled.filter { now.timeIntervalSince($0.value.stoppedAt) < LocalSend.waitLimit }
+        cancelled = cancelled.filter { !LocalSend.waitIsOver(since: $0.value.stoppedAt, at: now) }
+        // A transfer still current or waiting answers for its files itself
+        receipts = receipts.filter {
+            session?.id == $0.value.sessionId || waiting[$0.value.sessionId] != nil
+                || !LocalSend.waitIsOver(since: $0.value.endedAt ?? now, at: now)
+        }
         return result
     }
 
@@ -392,6 +442,7 @@ struct SessionManager {
         abortUploads(current)
         current.uploads = [:]
         current.stoppedAt = current.stoppedAt ?? now
+        endReceipts(of: current.id, at: current.stoppedAt)
         let stopped = Self.stopped(current, at: current.stoppedAt ?? now)
         if current.resumable {
             waiting[current.id] = current
@@ -399,6 +450,11 @@ struct SessionManager {
         } else {
             result.cleared.append(stopped)
         }
+    }
+
+    /// The receipts of a transfer count from `endedAt`; nil while the transfer goes on again
+    private mutating func endReceipts(of id: String, at endedAt: Date?) {
+        for (key, receipt) in receipts where receipt.sessionId == id { receipts[key]?.endedAt = endedAt }
     }
 
     private static func stopped(_ transfer: Session, at date: Date) -> Stopped {

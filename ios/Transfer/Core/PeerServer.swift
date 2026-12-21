@@ -30,6 +30,8 @@ protocol PeerServerDelegate: AnyObject {
     /// sender, with the same `resumeKey`, size and SHA-256, within their 24 hours. They leave the failed file, so they
     /// are claimed once. Nil when there are none.
     func claimKept(fingerprint: String, meta: FileMeta) -> URL?
+    /// The files that arrived whole to keep across a restart changed (transfer-chat::REQ-012/AC-08)
+    func receiptsChanged(_ receipts: [KeptReceipt])
 }
 
 /// The LocalSend v2 endpoints, answered the way the desktop answers them (src/main/transfer/http-server.ts), with the
@@ -37,7 +39,14 @@ protocol PeerServerDelegate: AnyObject {
 @MainActor
 final class PeerServer {
     weak var delegate: PeerServerDelegate?
-    private var sessions = SessionManager()
+    private var sessions = SessionManager() {
+        didSet {
+            // The app keeps the receipts across a restart (transfer-chat::REQ-012/AC-08)
+            if sessions.receipts != oldValue.receipts {
+                delegate?.receiptsChanged(sessions.receipts.values.sorted { $0.key < $1.key })
+            }
+        }
+    }
     private let receiveDirectory: URL
     private var sweep: Task<Void, Never>?
     /// The time, for tests that move it on
@@ -85,11 +94,12 @@ final class PeerServer {
         }
     }
 
-    /// Ends a session whose remaining files will not come
-    private func endSession(_ id: String) {
-        for fileId in sessions.end(id) ?? [] {
-            delegate?.fileFailed(session: id, fileId: fileId, .interrupted)
-        }
+    /// The sender cancelled its whole transfer: each file not yet received ends as cancelled, its bytes deleted first
+    /// (transfer-chat section B, transfer-chat::REQ-013/AC-02)
+    private func senderCancelled(_ id: String) {
+        guard let stopped = sessions.cancel(id, now: now()) else { return }
+        stopped.partials.forEach { try? FileManager.default.removeItem(at: $0) }
+        for fileId in stopped.fileIds { delegate?.fileFailed(session: id, fileId: fileId, .cancelled) }
     }
 
     func handle(_ request: HTTPRequest) async -> HTTPResponse {
@@ -114,7 +124,7 @@ final class PeerServer {
         case ("DELETE", LocalSend.upload):
             return cancelFile(request, delegate)
         case ("POST", LocalSend.cancel):
-            if let id = request.query["sessionId"] { endSession(id) }
+            if let id = request.query["sessionId"] { senderCancelled(id) }
             return HTTPResponse(status: 200)
         default:
             return .message(404, "Not found")
@@ -142,12 +152,12 @@ final class PeerServer {
         ) else { return .message(409, "Blocked by another session") }
 
         if body.files.isEmpty {
-            _ = sessions.end(id)
+            _ = sessions.end(id, now: now())
             return HTTPResponse(status: 204)
         }
 
         guard await delegate.shouldAccept(body.files, from: body.info, session: id) else {
-            _ = sessions.end(id)
+            _ = sessions.end(id, now: now())
             return .message(403, "Rejected")
         }
         guard let tokens = sessions.accept(id, now: now()) else { return .message(403, "Rejected") }
@@ -210,9 +220,13 @@ final class PeerServer {
     private func upload(_ request: HTTPRequest, _ delegate: PeerServerDelegate) async -> HTTPResponse {
         guard let query = UploadQuery(request) else { return .message(400, "Missing query params") }
         let id = query.session, fileId = query.file
-        guard case .accept(let meta, let alreadyReceived) = sessions.upload(
-            sessionId: id, fileId: fileId, token: query.token, remoteIP: request.remoteIP, now: now()
-        ) else { return .message(403, "Invalid token or IP address") }
+        let decision = sessions.upload(sessionId: id, fileId: fileId, token: query.token, remoteIP: request.remoteIP, now: now())
+        if case .confirm = decision {
+            // A file that arrived whole in a transfer that ended: its sender confirms it (transfer-chat::REQ-012/AC-08)
+            _ = try? await Self.consume(request.body, from: 0, progress: { _ in }) { _ in }
+            return HTTPResponse(status: 200)
+        }
+        guard case .accept(let meta, let alreadyReceived) = decision else { return .message(403, "Invalid token or IP address") }
 
         // Called for the bytes of a duplicate too: discarding them also keeps the session alive (ADR-0020)
         let progress: @Sendable (Int64) async -> Void = { [weak self] received in
@@ -285,10 +299,10 @@ final class PeerServer {
             sessions.endUpload(id, fileId: fileId)
             if sessions.resumes(id) {
                 // This file ends alone; the other files go on (transfer-chat section C)
-                if sessions.fileFailed(id, fileId: fileId) { delegate.fileFailed(session: id, fileId: fileId, failure) }
+                if sessions.fileFailed(id, fileId: fileId, now: now()) { delegate.fileFailed(session: id, fileId: fileId, failure) }
             } else if sessions.session?.id == id {
                 // A plain sender gives the whole batch up after one failure, so the rest will not come either
-                let missing = sessions.end(id) ?? []
+                let missing = sessions.end(id, now: now()) ?? []
                 for other in missing { delegate.fileFailed(session: id, fileId: other, other == fileId ? failure : .interrupted) }
             }
             return .message(500, "Failed to receive file")
@@ -333,6 +347,12 @@ final class PeerServer {
         guard let cancel = sessions.cancelWaiting(sessionId: session, fileId: fileId, now: now()) else { return nil }
         if let partial = cancel.partial { try? FileManager.default.removeItem(at: partial) }
         return cancel
+    }
+
+    /// A file that arrived whole, kept from before a restart: its sender asking about it learns that it arrived until 24
+    /// hours from its transfer's end are over (transfer-chat::REQ-012/AC-08)
+    func rememberReceipt(_ receipt: KeptReceipt) {
+        sessions.rememberReceipt(receipt)
     }
 
     /// A cancel of this phone's kept from before a restart: its sender asking about the file learns it until the 24

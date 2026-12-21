@@ -64,7 +64,6 @@ export interface HttpServerDeps {
   onFileProgress?: (fileId: string, received: number, total: number) => void
   /** 收到自动接收文件请求时(供入库 recv accepted 消息);需在落盘前拿到 alias */
   onAutoAccept?: (files: PrepareUploadRequest['files'], from: DeviceInfo) => void
-  onSessionCancelled?: () => void
   /**
    * 收到文本消息(DESIGN §11.2):文本正文已在 preview,直接入流显示,不询问用户。
    * 返回后 server 回 204(不走 upload)。fromInfo 供入库 peer_alias。
@@ -405,11 +404,14 @@ export function createHttpServer(deps: HttpServerDeps): FastifyInstance {
     return reply.code(204).send()
   })
 
-  // POST /cancel?sessionId=
+  // POST /cancel?sessionId= — the sender cancelled its whole transfer: each file not yet received ends as
+  // cancelled, its bytes deleted first (transfer-chat section B, transfer-chat::REQ-013/AC-02)
   app.post(EP.cancel, async (req, reply) => {
     const q = req.query as Record<string, string | undefined>
-    if (q.sessionId && deps.sessions.onCancel(q.sessionId).cancelled) {
-      deps.onSessionCancelled?.()
+    const r = q.sessionId ? deps.sessions.onCancel(q.sessionId) : null
+    if (r?.cancelled) {
+      await Promise.all(r.stopped.partials.map(discardPartial))
+      for (const id of r.stopped.fileIds) deps.onFileFailed?.(id, 'cancelled')
     }
     return reply.code(200).send()
   })

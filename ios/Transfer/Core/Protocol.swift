@@ -25,6 +25,9 @@ enum LocalSend {
     static let sessionIdle: TimeInterval = 30
     /// How long a file waits for its connection from when it stopped (transfer-chat::REQ-012/AC-05)
     static let waitLimit: TimeInterval = 24 * 60 * 60
+    /// Whether the 24 hours from `since` are over at `now`: for a waiting file, a cancel and a receipt alike
+    /// (transfer-chat::REQ-012/AC-05, AC-06, AC-08, REQ-013/AC-01)
+    static func waitIsOver(since: Date, at now: Date) -> Bool { now.timeIntervalSince(since) >= waitLimit }
     /// How often a waiting sent file looks again for its receiver, as the desktop does
     static let resumeRetry: TimeInterval = 5
     static let registerTimeout: TimeInterval = 3

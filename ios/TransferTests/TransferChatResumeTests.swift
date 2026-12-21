@@ -151,6 +151,96 @@ extension WholeApp {
             }
         }
 
+        // transfer-chat section B, the sender cancelling the whole transfer midway, and REQ-013/AC-02 on the phone as
+        // receiver: the file not yet received shows as cancelled and the bytes held for it go
+        @Test func theSendersCancelOfItsTransferShowsTheFileAsCancelled() async throws {
+            let model = AppModel(usesMulticast: false)
+            let autoAccept = model.autoAccept
+            model.autoAccept = true
+            defer { model.autoAccept = autoAccept }
+            model.enterForeground()
+            defer { model.enterBackground() }
+            try await until("the phone's server") { model.isRunning }
+            let own = DeviceInfo(alias: "Sender", fingerprint: "session-cancel-sender", port: 1, protocol: "https")
+            let sender = RawSender(port: model.port, as: own)
+            let received = { model.conversation(own.fingerprint).last }
+            defer { removeLast(model, own.fingerprint) }
+            let data = Data((0..<300_000).map { UInt8(truncatingIfNeeded: $0 &* 5) })
+            let answer = try await sender.prepare(data)
+            let cut = try sender.startCut(answer, data, at: 100_000)
+            try await until("bytes held") { received()?.partialPath != nil }
+            let held = AppFolders.incoming.appendingPathComponent(try #require(received()?.partialPath))
+            let cancelled = try await sender.send(sender.cancelRequest(answer))
+            await cut.end()
+            #expect(cancelled.statusCode == 200)
+            #expect(received()?.status == .receiveFailed(.cancelled))
+            #expect(received()?.partialPath == nil)
+            #expect(!FileManager.default.fileExists(atPath: held.path))
+        }
+
+        // transfer-chat::REQ-012/AC-08 on the phone as receiver: a file that arrived whole is answered as arrived to its
+        // sender after its transfer ended and the app started again, and its confirmation is taken
+        @Test func aFileThatArrivedWholeIsAnsweredAsArrivedAfterARestart() async throws {
+            try await withStorage { storage in
+                let own = DeviceInfo(alias: "Sender", fingerprint: "receipt-test-sender", port: 1, protocol: "https")
+                let data = Data((0..<5000).map { UInt8(truncatingIfNeeded: $0 &* 3) })
+                let model = AppModel(usesMulticast: false, storage: storage)
+                let autoAccept = model.autoAccept
+                model.autoAccept = true
+                defer { model.autoAccept = autoAccept }
+                model.enterForeground()
+                try await until("the phone's server") { model.isRunning }
+                defer { removeLast(model, own.fingerprint) }
+                let sender = RawSender(port: model.port, as: own)
+                let answer = try await sender.prepare(data)
+                let whole = try await sender.send(sender.request(answer, "POST"), data)
+                #expect(whole.statusCode == 200)
+                model.enterBackground()
+
+                let again = AppModel(usesMulticast: false, storage: storage)
+                try await backInFront(again)
+                defer { again.enterBackground() }
+                let asker = RawSender(port: again.port, as: own)
+                let asked = try await asker.send(asker.request(answer, "HEAD"))
+                let confirmed = try await asker.send(asker.request(answer, "POST", offset: 5000), Data())
+                #expect(asked.statusCode == 204)
+                #expect(asked.value(forHTTPHeaderField: "Upload-Offset") == "5000")
+                #expect(confirmed.statusCode == 200)
+            }
+        }
+
+        // transfer-chat::REQ-012/AC-08 with the phone's receipts.json at a start: the receipts its rule keeps are
+        // answered as arrived, and written back as it changed them
+        @Test func theFilesKeptAtAStartAreAnsweredUntilTheirTwentyFourHoursAreOver() async throws {
+            try await withStorage { storage in
+                let day: TimeInterval = 24 * 60 * 60
+                let start = Date()
+                let ended = KeptReceipt(sessionId: "s-ended", fileId: "f", token: "t-ended", size: 3000, endedAt: start.addingTimeInterval(-day + 600))
+                let goingOn = KeptReceipt(sessionId: "s-going-on", fileId: "f", token: "t-going-on", size: 4000, endedAt: nil)
+                let over = KeptReceipt(sessionId: "s-over", fileId: "f", token: "t-over", size: 5000, endedAt: start.addingTimeInterval(-day - 1))
+                storage.save(receipts: [ended, goingOn, over])
+
+                let model = AppModel(usesMulticast: false, storage: storage)
+                try await backInFront(model)
+                defer { model.enterBackground() }
+                let started = Date()
+                let asker = RawSender(port: model.port, as: DeviceInfo(alias: "Sender", fingerprint: "receipt-test-sender", port: 1, protocol: "https"))
+                let ask = { (receipt: KeptReceipt) in
+                    try await asker.send(asker.request(PrepareUploadResponse(sessionId: receipt.sessionId, files: ["f": receipt.token]), "HEAD"))
+                }
+                for receipt in [ended, goingOn] {
+                    let asked = try await ask(receipt)
+                    #expect(asked.statusCode == 204)
+                    #expect(asked.value(forHTTPHeaderField: "Upload-Offset") == String(receipt.size))
+                }
+                #expect(try await ask(over).statusCode == 404)
+                let saved = storage.loadReceipts()
+                #expect(saved.map(\.sessionId).sorted() == ["s-ended", "s-going-on"])
+                let counted = try #require(saved.first { $0.sessionId == goingOn.sessionId }?.endedAt)
+                #expect(counted >= start && counted <= started)
+            }
+        }
+
         enum Cancelled { case first, second }
 
         // transfer-chat::REQ-012/AC-06, REQ-013/AC-02 on the phone as receiver, and section B's row for the app that
@@ -516,6 +606,18 @@ struct WaitingSendTests {
         #expect(!cancel.isOver(at: stopped + 24 * 60 * 60 - 1))
         #expect(cancel.isOver(at: stopped + 24 * 60 * 60))
     }
+
+    /// The receipts kept at a start: one whose transfer had not ended counts from the start, and one goes once its 24
+    /// hours from its end are over (transfer-chat::REQ-012/AC-08)
+    @Test func theReceiptsKeptAtAStartAreThoseWhoseTwentyFourHoursAreNotOver() {
+        let now = Date(timeIntervalSinceReferenceDate: 100_000)
+        let day: TimeInterval = 24 * 60 * 60
+        let receipt = { (id: String, endedAt: Date?) in KeptReceipt(sessionId: id, fileId: "f", token: "t", size: 1, endedAt: endedAt) }
+        let restored = KeptReceipt.restored([
+            receipt("short-of-24-hours", now - day + 1), receipt("going-on", nil), receipt("24-hours", now - day)
+        ], at: now)
+        #expect(restored == [receipt("short-of-24-hours", now - day + 1), receipt("going-on", now)])
+    }
 }
 
 /// The messages the app keeps across runs (ios-client, Implementation Decisions): an earlier version's file reads with
@@ -543,6 +645,26 @@ struct StoredMessagesTests {
         (cancelled.id, cancelled.status) = (UUID(), .receiveFailed(.cancelled))
         Storage(folder: folder).save(messages: [waiting, cancelled])
         #expect(Storage(folder: folder).loadMessages() == [waiting, cancelled])
+    }
+
+    /// The kept receipts (ios-client, Implementation Decisions) come back as written, one without `endedAt` too; an
+    /// entry that cannot be read is left out
+    @Test func keptReceiptsReadBackAndAnUnreadableEntryIsLeftOut() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let ended = KeptReceipt(sessionId: "s1", fileId: "f1", token: "t1", size: 10, endedAt: Date(timeIntervalSinceReferenceDate: 1000))
+        let going = KeptReceipt(sessionId: "s2", fileId: "f2", token: "t2", size: 20, endedAt: nil)
+        Storage(folder: folder).save(receipts: [ended, going])
+        #expect(Storage(folder: folder).loadReceipts() == [ended, going])
+
+        let written = #"""
+        [{"sessionId":"s1","fileId":"f1","token":"t1","size":10,"endedAt":1000},
+         {"sessionId":"s2","fileId":"f2","token":"t2","size":20},
+         {"sessionId":"s3","fileId":"f3","token":"t3"}]
+        """#
+        try Data(written.utf8).write(to: folder.appendingPathComponent("receipts.json"))
+        #expect(Storage(folder: folder).loadReceipts() == [ended, going])
     }
 
     /// The kept cancels (ios-client, Implementation Decisions) come back as written; an entry an earlier or later version

@@ -64,9 +64,38 @@ struct KeptCancel: Codable, Equatable, Sendable {
     let token: String
     let stoppedAt: Date
 
-    var key: String { "\(sessionId)\n\(fileId)" }
+    var key: String { uploadKey(sessionId, fileId) }
 
-    func isOver(at now: Date) -> Bool { now.timeIntervalSince(stoppedAt) >= LocalSend.waitLimit }
+    func isOver(at now: Date) -> Bool { LocalSend.waitIsOver(since: stoppedAt, at: now) }
+}
+
+/// The one key of a file of a transfer, for the cancels and the receipts alike
+func uploadKey(_ sessionId: String, _ fileId: String) -> String { "\(sessionId)\n\(fileId)" }
+
+/// A file that arrived whole from a sender that resumes, kept so that its sender, should the answer to its upload be
+/// lost, learns that it arrived (transfer-chat::REQ-012/AC-08). It outlives a restart of the app, in `receipts.json`.
+struct KeptReceipt: Codable, Hashable, Sendable {
+    let sessionId: String
+    let fileId: String
+    let token: String
+    /// Answered as `Upload-Offset`
+    let size: Int64
+    /// When its transfer stopped or ended, from which its 24 hours count; nil while the transfer goes on
+    var endedAt: Date?
+
+    var key: String { uploadKey(sessionId, fileId) }
+
+    /// The receipts kept at a start: one whose transfer had not ended counts its 24 hours from `now`, and one whose 24
+    /// hours are over goes (transfer-chat::REQ-012/AC-08)
+    static func restored(_ stored: [KeptReceipt], at now: Date) -> [KeptReceipt] {
+        stored.compactMap { stored in
+            let endedAt = stored.endedAt ?? now
+            guard !LocalSend.waitIsOver(since: endedAt, at: now) else { return nil }
+            var receipt = stored
+            receipt.endedAt = endedAt
+            return receipt
+        }
+    }
 }
 
 enum AppFolders {
@@ -164,11 +193,13 @@ struct Storage {
     private let devicesURL: URL
     private let messagesURL: URL
     private let cancelsURL: URL
+    private let receiptsURL: URL
 
     init(folder: URL = AppFolders.support) {
         devicesURL = folder.appendingPathComponent("devices.json")
         messagesURL = folder.appendingPathComponent("messages.json")
         cancelsURL = folder.appendingPathComponent("cancels.json")
+        receiptsURL = folder.appendingPathComponent("receipts.json")
     }
 
     private struct Lenient<T: Decodable>: Decodable {
@@ -184,8 +215,10 @@ struct Storage {
     func loadDevices() -> [Device] { load(devicesURL) }
     func loadMessages() -> [Message] { load(messagesURL) }
     func loadCancels() -> [KeptCancel] { load(cancelsURL) }
+    func loadReceipts() -> [KeptReceipt] { load(receiptsURL) }
 
     func save(devices: [Device]) { try? JSONEncoder().encode(devices).write(to: devicesURL, options: .atomic) }
     func save(messages: [Message]) { try? JSONEncoder().encode(messages).write(to: messagesURL, options: .atomic) }
     func save(cancels: [KeptCancel]) { try? JSONEncoder().encode(cancels).write(to: cancelsURL, options: .atomic) }
+    func save(receipts: [KeptReceipt]) { try? JSONEncoder().encode(receipts).write(to: receiptsURL, options: .atomic) }
 }

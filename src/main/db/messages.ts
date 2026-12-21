@@ -77,6 +77,22 @@ export const CANCEL_COLUMNS = {
 } as const
 
 /**
+ * The receipts kept (transfer-chat::REQ-012/AC-08): one row per file that arrived whole from a sender that
+ * resumes, so that its sender, should the answer to its upload be lost, learns that it arrived, also after a
+ * restart. A row goes once 24 hours from `ended_at` are over. Columns are added the same way as
+ * `MESSAGE_COLUMNS` (ADR-0021): one added later must be nullable.
+ */
+export const RECEIPT_COLUMNS = {
+  session_id: 'TEXT NOT NULL',
+  file_id: 'TEXT NOT NULL',
+  token: 'TEXT NOT NULL',
+  /** Answered as `Upload-Offset` */
+  size: 'INTEGER NOT NULL',
+  /** Milliseconds since the epoch when its transfer stopped or ended; null while the transfer goes on */
+  ended_at: 'INTEGER'
+} as const
+
+/**
  * 哪些终态该定格耗时。**与 message.ts 的 TERMINAL 不是一回事**:
  * 那张表答的是"还会不会有进度帧"(用于清理节流状态),这张答的是"传输真的发生过吗"。
  * 拒绝与过期都是终态,但一个字节都没传过,给它们一个耗时是在编造。
@@ -100,6 +116,15 @@ export interface CancelledUpload {
   sessionId: string
   fileId: string
   token: string
+}
+
+/** A file that arrived whole, kept so that its sender can confirm it (transfer-chat::REQ-012/AC-08) */
+export interface KeptReceiptRow {
+  sessionId: string
+  fileId: string
+  token: string
+  size: number
+  endedAt: number | null
 }
 
 /** A cancel kept until the other side has it, or until its file's 24 hours are over */
@@ -233,8 +258,18 @@ export class MessageStore {
         PRIMARY KEY (session_id, file_id)
       );
     `)
+    const receiptDefs = Object.entries(RECEIPT_COLUMNS)
+      .map(([name, type]) => `${name} ${type}`)
+      .join(',\n        ')
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS kept_receipts (
+        ${receiptDefs},
+        PRIMARY KEY (session_id, file_id)
+      );
+    `)
     this.addMissingColumns('messages', MESSAGE_COLUMNS)
     this.addMissingColumns('kept_cancels', CANCEL_COLUMNS)
+    this.addMissingColumns('kept_receipts', RECEIPT_COLUMNS)
   }
 
   private addMissingColumns(table: string, columns: Record<string, string>): void {
@@ -440,6 +475,30 @@ export class MessageStore {
         ? [{ direction: r.direction, peerFp: r.peer_fp, stoppedAt: r.stopped_at, upload: { sessionId: r.session_id, fileId: r.file_id, token: r.token } }]
         : []
     )
+  }
+
+  /** Keeps the receipt of a file that arrived whole */
+  keepReceipt(r: KeptReceiptRow): void {
+    this.db
+      .prepare(`INSERT OR REPLACE INTO kept_receipts (session_id, file_id, token, size, ended_at) VALUES (?,?,?,?,?)`)
+      .run(r.sessionId, r.fileId, r.token, r.size, r.endedAt)
+  }
+
+  /** Every receipt of a transfer counts from `endedAt`; null while the transfer goes on */
+  endReceipts(sessionId: string, endedAt: number | null): void {
+    this.db.prepare(`UPDATE kept_receipts SET ended_at=? WHERE session_id=?`).run(endedAt, sessionId)
+  }
+
+  dropReceipt(sessionId: string, fileId: string): void {
+    this.db.prepare(`DELETE FROM kept_receipts WHERE session_id=? AND file_id=?`).run(sessionId, fileId)
+  }
+
+  /** The receipts kept */
+  listReceipts(): KeptReceiptRow[] {
+    const rows = this.db
+      .prepare(`SELECT session_id, file_id, token, size, ended_at FROM kept_receipts`)
+      .all() as unknown as { session_id: string; file_id: string; token: string; size: number; ended_at: number | null }[]
+    return rows.map((r) => ({ sessionId: r.session_id, fileId: r.file_id, token: r.token, size: r.size, endedAt: r.ended_at }))
   }
 
   /** Removes a message (a failed message that is sent again, transfer-chat::REQ-014/AC-02) */

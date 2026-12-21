@@ -73,7 +73,6 @@ describe('文件收发(集成)', () => {
   let sendDir: string
   let target: SendTarget
   let sessions: SessionManager
-  let cancelledCount: number
   let receivedTexts: string[]
   let registered: string[]
   // Which prepare-upload path each request reached, with the sender's fingerprint
@@ -89,7 +88,6 @@ describe('文件收发(集成)', () => {
     recvDir = mkdtempSync(join(tmpdir(), 'transfer-recv-'))
     sendDir = mkdtempSync(join(tmpdir(), 'transfer-send-'))
     sessions = new SessionManager({ now: () => Date.now() })
-    cancelledCount = 0
     receivedTexts = []
     registered = []
     reached = []
@@ -106,7 +104,6 @@ describe('文件收发(集成)', () => {
         reached.push(['ask', req.info.fingerprint])
         return askImpl(req)
       },
-      onSessionCancelled: () => cancelledCount++,
       onTextMessage: (text, info) => {
         receivedTexts.push(text)
         reached.push(['text', info.fingerprint])
@@ -302,8 +299,8 @@ describe('文件收发(集成)', () => {
     expect(res.kind).toBe('done')
   })
 
-  // cancel 端到端:传输中途发送方 cancel → 会话清理 + onSessionCancelled 通知(§9 验收 6)
-  test('发送方 cancel 会话 → 清理并通知(cancel 端到端)', async () => {
+  // cancel 端到端:传输中途发送方 cancel → 会话清理(§9 验收 6);its files reported cancelled: app-core.e2e.test.ts
+  test('发送方 cancel 会话 → 清理(cancel 端到端)', async () => {
     const f = makeFile('c.bin', 1000)
     const res = await sendFiles(target, selfInfo('S', 'FP'), [{ id: f.id, path: f.path }])
     expect(res.kind).toBe('done')
@@ -324,7 +321,6 @@ describe('文件收发(集成)', () => {
     expect(sessions.current?.phase).toBe('active')
     await cancelSession(target, sid)
     expect(sessions.current).toBeNull()
-    expect(cancelledCount).toBeGreaterThanOrEqual(1)
   })
 
   // S2 回归:同一会话内并发上传两个同名(basename)不同内容的文件,
@@ -480,7 +476,6 @@ describe('文件收发(集成)', () => {
       selfInfo: () => ({ ...selfInfo('Receiver', rx.fingerprint), textsAlongsideFiles: true }),
       receiveDir: () => recvDir,
       onPrepareAsk: (_id, req) => askImpl(req),
-      onSessionCancelled: () => cancelledCount++,
       onTextMessage: (text) => receivedTexts.push(text),
       shouldAutoAcceptFiles: (files) => autoAcceptImpl(files),
       onRegister: (info) => (registered = info.fingerprint)
@@ -583,7 +578,6 @@ describe('TLS 指纹 pinning', () => {
       selfInfo: () => selfInfo('Receiver', rx.fingerprint),
       receiveDir: () => recvDir,
       onPrepareAsk: async (_id, req) => Object.keys(req.files), // 全接受
-      onSessionCancelled: () => {},
       onTextMessage: () => {},
       shouldAutoAcceptFiles: () => false
     })
