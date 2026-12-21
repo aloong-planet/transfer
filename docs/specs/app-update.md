@@ -129,7 +129,7 @@ Applies to: every install. The app restarts into an update only after the user c
 ### Checking
 
 - Offline, GitHub unreachable or limiting requests: the check fails (app-update::REQ-005/AC-01, app-update::REQ-004/AC-01). There is no quicker retry.
-- `settings.json` exists and cannot be read: the switch reads off, since the app cannot know that the user allowed checks.
+- `settings.json` exists and cannot be read, or is not valid JSON: the switch reads off, since the app cannot know that the user allowed checks.
 - The feed answers with a version that is not a release's (mac-distribution::REQ-008, [mac-distribution](mac-distribution.md)), or a release without the package this copy needs: the check counts as failed, and nothing from the answer is shown.
 - A release's title, notes and links are outside content and appear nowhere in the app. The only text taken from the feed is the version, shown as text after that validation.
 - A formal release marked Latest that is older than the running version is not offered (app-update::US-004/AC-04).
@@ -178,7 +178,7 @@ Applies to: every install. The app restarts into an update only after the user c
 
   | File | Field | Type | Meaning, and reading another version's data |
   |---|---|---|---|
-  | `settings.json` | `autoUpdateCheck` | boolean | The switch. Missing, not a boolean, or in a file that is not valid JSON counts as true |
+  | `settings.json` | `autoUpdateCheck` | boolean | The switch. Missing, or not a boolean, counts as true; a file that cannot be read is under Checking above |
   | `last-run-version.json` | `version` | string | The version that last ran, written at every launch of a copy that updates itself. Missing, or not a semantic version, counts as no record |
 
 - **The update information** is the release's `latest-mac.yml` and `latest.yml`, whose content mac-distribution::REQ-007 ([mac-distribution](mac-distribution.md)) defines. The installed edition takes the first `.exe` in `latest.yml`; the portable edition takes the one whose name ends in `-win-portable-update.exe`. A portable copy is told by the variable `PORTABLE_EXECUTABLE_FILE`, which its launcher sets to the path of the file the user started.
