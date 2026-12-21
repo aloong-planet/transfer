@@ -36,8 +36,6 @@ The interface follows the system's language, or the user fixes it to Chinese or 
   | 窗口 / Window | 最小化 / Minimize; 缩放 / Zoom. macOS: 前置全部窗口 / Bring All to Front. Windows: 关闭 / Close |
   | 帮助 / Help | none in an installed copy |
 
-> Pending: the application menu follows the language in force (language::REQ-003/AC-05). Until then it is Electron's default menu, in English.
-
 ### language::REQ-004 Dates and times follow the system's region
 
 Every date and time the app shows is written the way the system's region writes it (the 12- or 24-hour clock, the order of day and month, the separators), whatever language is in force and whatever the language preference (language::REQ-001) is.

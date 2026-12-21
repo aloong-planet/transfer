@@ -143,12 +143,10 @@ Applies to: the Windows job, the Mac App Store scripts and dev mode. Windows pac
 Applies to: every packaged build — macOS Developer ID in both profiles, the Mac App Store build, and the Windows installer and portable builds. The decision and what was rejected are in ADR-0024.
 
 - mac-distribution::CON-006/AC-01: A launch carrying any argument after the executable other than `--user-data-dir=<directory>` exits with code 64 before anything loads — whether the argument is a switch or not, known or not, and however it is spelled. Two other arguments are accepted: the `-psn_` token that older macOS versions passed to every launch, and exactly `--updated`, with which the Windows installer starts the app after an update.
-- mac-distribution::CON-006/AC-02: A launch whose environment holds `ELECTRON_RENDERER_URL`, whatever its value (empty included), or any variable whose name starts with `TRANSFER_`, exits the same way. Names are compared without regard to letter case, because Windows reads variable names that way.
-- mac-distribution::CON-006/AC-03: The refusal is one line on standard error naming the refused inputs in order — the arguments, then the variables — with no value: a switch by its name, any other argument by a placeholder, since it can be a path. Nothing is shown: no window and no dialog.
-- mac-distribution::CON-006/AC-04: A launch with neither opens as it always has: with no arguments (Finder, the Dock, `open`, a Windows shortcut), and with only `--user-data-dir`, which keeps everything Transfer stores in its data directory in the directory named.
-- mac-distribution::CON-006/AC-05: A run from source is not affected: it still takes `ELECTRON_RENDERER_URL` and the `TRANSFER_*` seams, so development, e2e and smoke runs work as before.
-
-> Pending: a packaged build accepts `--updated` (mac-distribution::CON-006/AC-01). Until then it refuses that argument like any other.
+- mac-distribution::CON-006/AC-02: A launch whose environment holds `ELECTRON_RENDERER_URL`, whatever its value (empty included), or any variable whose name starts with `TRANSFER_`, exits the same way. Names are compared without regard to letter case.
+- mac-distribution::CON-006/AC-03: The refusal is one line on standard error naming the refused inputs in order — the arguments, then the variables — with no value: a switch by its name, any other argument by a placeholder. Nothing is shown: no window and no dialog.
+- mac-distribution::CON-006/AC-04: A launch with neither opens the app: with no arguments (Finder, the Dock, `open`, a Windows shortcut), and with only `--user-data-dir`, which keeps everything Transfer stores in its data directory in the directory named.
+- mac-distribution::CON-006/AC-05: A run from source refuses nothing: it takes `ELECTRON_RENDERER_URL` and the `TRANSFER_*` seams.
 
 ### mac-distribution::CON-007 Node's entries are closed in every shipped build (direct acceptance)
 
