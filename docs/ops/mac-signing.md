@@ -107,7 +107,9 @@ The `publish` job (`scripts/publish-release.mjs`) takes both platforms' artifact
 2. It uploads them to a draft release, which only people who can write to the repository see, and compares the SHA-256 GitHub reports for each with the packaged file.
 3. It makes the draft public in one step, marked Latest or Pre-release, and reads the mark back.
 
-When a run fails before step 3, nothing is public. Fix the cause and re-run the failed jobs: the drafts left for the tag are deleted first. A tag whose release is already public is refused, and its files never change, because installed copies may have read them; publish a new version instead. When only `sync` failed, re-running it is enough.
+When a run fails before step 3, nothing is public. Fix the cause and re-run the failed jobs: the drafts left for the tag are deleted first.
+
+Once the release is public its files never change, because installed copies may have read them. When `publish` failed after that point, use "Re-run failed jobs": it takes the artifacts already packaged, finds them equal to the published files, changes nothing, checks the mark and lets `sync` run. If the mark is what was wrong, correct it first with `gh release edit <tag> --latest`, or `--prerelease --latest=false` for a prerelease. "Re-run all jobs" packages again, which gives other files, so `publish` refuses them; when the published files themselves are wrong, publish a new version. When only `sync` failed, re-running it is enough.
 
 ## 本地构建
 

@@ -8,8 +8,11 @@
 // The files are checked against each other first (scripts/lib/release-files.mjs). The release is then created as a draft,
 // which only the repository's writers see, with every file uploaded to it; each upload is compared with the packaged file
 // by its SHA-256 before the draft is made public in one step. A failed or partial upload therefore leaves a draft and
-// nothing public. A rerun deletes the drafts an earlier run left for the tag and starts again, and refuses a tag whose
-// release is already public: installed copies may have read it, and its files never change.
+// nothing public. A rerun deletes the drafts an earlier run left for the tag and starts again.
+//
+// Once the release is public nothing here changes it, because installed copies may have read it. A rerun that packaged
+// exactly the files it holds passes, so that the jobs after this step can still run when an earlier run failed after
+// making the release public; a rerun with any other files is refused.
 import { spawnSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { basename } from 'node:path'
@@ -27,7 +30,13 @@ export function publishRelease({ dir, tag, packageVersion, releases, log = conso
 
   const existing = releases.list().filter((release) => release.tagName === tag)
   if (existing.some((release) => !release.isDraft)) {
-    throw new Error(`${tag} is already published; a rerun never replaces a published release's files`)
+    const difference = differenceFrom(files, releases.view(tag).assets)
+    if (difference) {
+      throw new Error(`${tag} is already published with other files than this run packaged, and a published release's files are never replaced: ${difference}`)
+    }
+    log(`[release] ${tag} is already published with exactly these ${files.length} files; nothing in it is changed`)
+    checkMark(tag, prerelease, releases)
+    return
   }
   for (let i = 0; i < existing.length; i += 1) releases.deleteDraft(tag)
   if (existing.length > 0) log(`[release] removed ${existing.length} draft(s) an earlier run left for ${tag}`)
@@ -40,22 +49,35 @@ export function publishRelease({ dir, tag, packageVersion, releases, log = conso
     prerelease,
     files
   })
-  const held = new Map(releases.view(tag).assets.map((asset) => [asset.name, asset]))
-  const missing = files.map((file) => basename(file)).filter((name) => !held.has(name))
-  if (missing.length > 0) throw new Error(`the draft of ${tag} does not hold every file sent: missing ${missing.join(', ')}`)
-  for (const file of files) {
-    if (held.get(basename(file)).digest !== `sha256:${fileDigest(file, 'sha256', 'hex')}`) {
-      throw new Error(`the draft of ${tag} holds ${basename(file)} with other bytes than the packaged file`)
-    }
-  }
+  const difference = differenceFrom(files, releases.view(tag).assets)
+  if (difference) throw new Error(`the draft of ${tag} differs from the packaged files: ${difference}`)
 
   releases.publish(tag, { latest: !prerelease })
-  const published = releases.list().find((release) => release.tagName === tag)
-  if (!published || published.isDraft || published.isPrerelease !== prerelease || published.isLatest !== !prerelease) {
+  checkMark(tag, prerelease, releases)
+  log(`[release] published ${tag} (${prerelease ? 'Pre-release' : 'Latest'})`)
+}
+
+/** How the files a release holds differ from the packaged ones, by name and SHA-256; an empty string when they do not */
+function differenceFrom(files, assets) {
+  const held = new Map(assets.map((asset) => [asset.name, asset.digest]))
+  const differences = []
+  for (const file of files) {
+    const name = basename(file)
+    if (!held.has(name)) differences.push(`${name} is missing`)
+    else if (held.get(name) !== `sha256:${fileDigest(file, 'sha256', 'hex')}`) differences.push(`${name} has other bytes`)
+    held.delete(name)
+  }
+  for (const name of held.keys()) differences.push(`${name} was not packaged`)
+  return differences.join(', ')
+}
+
+/** Fails unless GitHub reports the public release of `tag` with the mark its kind of tag has */
+function checkMark(tag, prerelease, releases) {
+  const published = releases.list().find((release) => release.tagName === tag && !release.isDraft)
+  if (!published || published.isPrerelease !== prerelease || published.isLatest !== !prerelease) {
     const intended = prerelease ? 'a prerelease, not Latest' : 'a formal release, Latest'
     throw new Error(`${tag} was published but is not as intended: expected ${intended}; GitHub reports ${JSON.stringify(published ?? null)}`)
   }
-  log(`[release] published ${tag} (${prerelease ? 'Pre-release' : 'Latest'})`)
 }
 
 /** The release store through the GitHub CLI; `run` takes gh's arguments and returns its standard output, or throws */

@@ -35,7 +35,8 @@ function fakeReleases(initial = [], alter = (assets) => assets) {
       const assets = alter(files.map((file) => ({ name: basename(file), digest: sha256(readFileSync(file)) })))
       releases.push({ tag, title, notes, draft: true, prerelease, latest: false, assets })
     },
-    view: (tag) => ({ assets: releases.find((r) => r.tag === tag).assets }),
+    // Like gh, which finds the public release of a tag before a draft of it
+    view: (tag) => ({ assets: (releases.find((r) => r.tag === tag && !r.draft) ?? releases.find((r) => r.tag === tag)).assets }),
     publish: (tag, { latest }) => {
       const release = releases.find((r) => r.tag === tag && r.draft)
       if (!release) throw new Error(`release not found: ${tag}`)
@@ -83,11 +84,11 @@ test('nothing becomes public when an upload fails, is missing afterwards, or was
   const { root } = packagedFiles(t, '1.3.0')
   const cases = [
     ['the upload fails', () => { throw new Error('gh failed (exit 1): upload interrupted') }, /upload interrupted/],
-    ['one file did not arrive', (assets) => assets.filter(({ name }) => name !== 'latest.yml'), /the draft of v1\.3\.0 does not hold every file sent: missing latest\.yml/],
+    ['one file did not arrive', (assets) => assets.filter(({ name }) => name !== 'latest.yml'), /the draft of v1\.3\.0 differs from the packaged files: latest\.yml is missing/],
     [
       'one file arrived altered',
       (assets) => assets.map((asset) => (asset.name === 'Transfer-1.3.0-mac-x64.zip' ? { ...asset, digest: 'sha256:00' } : asset)),
-      /the draft of v1\.3\.0 holds Transfer-1\.3\.0-mac-x64\.zip with other bytes than the packaged file/
+      /the draft of v1\.3\.0 differs from the packaged files: Transfer-1\.3\.0-mac-x64\.zip has other bytes/
     ]
   ]
   for (const [what, alter, message] of cases) {
@@ -115,13 +116,58 @@ test("a rerun deletes the tag's leftover drafts and no other, and publishes this
   assert.equal(held.digest, sha256(readFileSync(join(win, 'latest.yml'))))
 })
 
-test('a tag whose release is public is refused, and its files stay as they are (mac-distribution::REQ-009/AC-03)', (t) => {
+/** The release an earlier run made public from the files under `root`, as the store then holds it */
+function publicRelease(root, version) {
+  const store = fakeReleases()
+  publish(store, root, version)
+  return store.releases[0]
+}
+
+test('a rerun that packaged exactly the files the public release holds passes and changes nothing (mac-distribution::REQ-009/AC-03)', (t) => {
+  for (const version of ['1.3.0', '1.3.0-beta.1']) {
+    const { root } = packagedFiles(t, version)
+    // The draft listed before the public release: its mark must not be read for the release's, and it stays too
+    const before = [draft(`v${version}`), publicRelease(root, version)]
+    const store = fakeReleases(before)
+    publish(store, root, version)
+    assert.deepEqual(store.releases, before, version)
+    assert.deepEqual(store.publicStates, [], version)
+  }
+})
+
+test('a rerun whose files differ from the public release is refused, and nothing in it changes (mac-distribution::REQ-009/AC-03)', (t) => {
   const { root } = packagedFiles(t, '1.3.0')
-  // A draft beside it, which a run that fails on the public release must not have deleted either
-  const before = [formal('v1.3.0', [{ name: 'latest.yml', digest: 'sha256:01d' }]), draft('v1.3.0')]
-  const store = fakeReleases(before)
-  assert.throws(() => publish(store, root, '1.3.0'), /v1\.3\.0 is already published; a rerun never replaces a published release's files/)
-  assert.deepEqual(store.releases, before)
+  const held = publicRelease(root, '1.3.0')
+  const cases = [
+    ['other bytes', held.assets.map((asset) => (asset.name === 'latest.yml' ? { ...asset, digest: 'sha256:01d' } : asset)), /latest\.yml has other bytes/],
+    ['one file less', held.assets.filter(({ name }) => name !== 'latest.yml'), /latest\.yml is missing/],
+    ['one file more', [...held.assets, { name: 'Transfer-1.3.0-linux.deb', digest: 'sha256:01d' }], /Transfer-1\.3\.0-linux\.deb was not packaged/]
+  ]
+  for (const [what, assets, difference] of cases) {
+    // A draft beside it, which a run that fails on the public release must not have deleted either
+    const before = [{ ...held, assets }, draft('v1.3.0')]
+    const store = fakeReleases(before)
+    assert.throws(() => publish(store, root, '1.3.0'), (error) => {
+      assert.match(error.message, /^v1\.3\.0 is already published with other files than this run packaged/, what)
+      assert.match(error.message, difference, what)
+      return true
+    })
+    assert.deepEqual(store.releases, before, what)
+  }
+})
+
+test('a rerun over the same files still fails when the public release is not marked as its tag requires, and leaves the mark alone (mac-distribution::REQ-009/AC-03)', (t) => {
+  const cases = [
+    ['1.3.0', { latest: false }, /v1\.3\.0 was published but is not as intended: expected a formal release, Latest/],
+    ['1.3.0-beta.1', { prerelease: false }, /v1\.3\.0-beta\.1 was published but is not as intended: expected a prerelease, not Latest/]
+  ]
+  for (const [version, mark, message] of cases) {
+    const { root } = packagedFiles(t, version)
+    const before = [{ ...publicRelease(root, version), ...mark }, formal('v1.2.3')]
+    const store = fakeReleases(before)
+    assert.throws(() => publish(store, root, version), message)
+    assert.deepEqual(store.releases, before, version)
+  }
 })
 
 test('a formal release that does not end up Latest fails the run', (t) => {

@@ -114,7 +114,7 @@ Applies to: every published GitHub release, formal or prerelease. `<v>` is the v
 
 - mac-distribution::REQ-009/AC-01: The GitHub release becomes public in one step, after the Windows and the macOS packaging have both succeeded and every file of mac-distribution::REQ-007 is in it with the same SHA-256 as the packaged one. Until then it is a draft, which only the repository's writers see.
 - mac-distribution::REQ-009/AC-02: When either platform's packaging, an upload or that check fails, nothing is published for either platform.
-- mac-distribution::REQ-009/AC-03: A rerun discards the drafts an earlier run left for the tag and starts again. A tag whose release is already public is refused, and its files stay as they are.
+- mac-distribution::REQ-009/AC-03: A rerun discards the drafts an earlier run left for the tag and starts again. Once the tag's release is public, a rerun changes nothing in it. A rerun whose packaged files are exactly the ones it holds, by name and SHA-256, succeeds if the release is marked Latest or Pre-release as its tag requires, and the R2 sync of a formal tag follows; any other rerun is refused.
 
 ## Constraints
 

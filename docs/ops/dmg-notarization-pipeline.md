@@ -59,7 +59,7 @@
 - 前两个 DMG 已成功、第三个失败:整个 job 失败,三个都不进入 GitHub Release/R2;已有 Apple submission 仅作为审计记录保留。
 - Actions artifact 上传失败,或另一平台打包失败:`publish` 因 `needs` 不运行,两个平台都不发布。
 - 草稿上传失败、缺文件或 SHA-256 不符:`publish` 失败,只留下草稿,不公开;R2 `sync` 因 `needs` 不运行。重跑先删掉这个 tag 留下的草稿。
-- 这个 tag 的 Release 已经公开:`publish` 拒绝,已公开的文件不变。
+- 这个 tag 的 Release 已经公开:已公开的文件不变。重跑时,打包出的文件与已公开的完全相同(文件名与 SHA-256)才放行,只核对 Latest / Pre-release 标记,再继续 `sync`;有任何不同,`publish` 拒绝。只有「Re-run failed jobs」沿用同一批文件,重跑全部 job 会重新打包,因此被拒绝。
 - R2 上传失败:GitHub Release 已公开;安装包先于 `latest.json` 上传,重跑 `sync` 可恢复。
 
 ### Publisher pushes a prerelease tag
