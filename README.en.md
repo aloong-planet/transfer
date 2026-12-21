@@ -93,7 +93,7 @@ pnpm dist:mac:release  # macOS release packaging: signed, and each .app and DMG 
 pnpm dist:win          # Windows (NSIS installer + portable)
 ```
 
-macOS packaging needs the Developer ID certificate and fails without it; there is no unsigned macOS build. CI (GitHub Actions, `.github/workflows/build.yml`) builds macOS / Windows artifacts when a tag is pushed (or manually triggered); formal and prerelease tags are both notarized. Details: [docs/ops/mac-signing.md](docs/ops/mac-signing.md).
+macOS packaging needs the Developer ID certificate and fails without it; there is no unsigned macOS build. CI (GitHub Actions, `.github/workflows/build.yml`) builds macOS / Windows artifacts when a tag is pushed (or manually triggered). The tag must be the version in `package.json`; formal releases and prereleases are both notarized, and the GitHub release becomes public in one step once both platforms are packaged. Details: [docs/ops/mac-signing.md](docs/ops/mac-signing.md).
 
 > Windows builds are unsigned and show a one-time system security prompt on first open on another machine — this is normal. A locally packaged macOS build is not notarized, so once it reaches another machine by a route that sets the quarantine attribute (a download, AirDrop), Gatekeeper blocks its first launch; use the release packaging to distribute.
 

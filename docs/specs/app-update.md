@@ -2,6 +2,8 @@
 
 > Related: [ADR-0030](../adr/0030-app-updates-from-github-releases.md) (app updates) · [ADR-0024](../adr/0024-packaged-build-refuses-launch-inputs.md) (launch inputs) · [mac-distribution](mac-distribution.md) (what a release carries) · CONTEXT: **应用更新(app update)**, **更新包**
 
+> Pending: Transfer contains an updater. Until then no copy checks for, downloads or installs an update, and none has the update button or the Updates section.
+
 ## Problem Statement
 
 An installed copy of Transfer cannot learn by itself that a newer version exists, so users stay on whatever they first downloaded. Transfer promises to work without a server, so looking for a new version has to be something the user can turn off, and it must not get in the way of what they are sending or receiving.

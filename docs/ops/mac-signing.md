@@ -1,6 +1,7 @@
 # macOS 签名、公证与发布
 
-> - Formal tag (e.g. `v0.9.1`) and prerelease tag (`-beta`, `-rc`, `-alpha`, `-dev`): identical packaging — each `.app` and each DMG is signed with Developer ID, notarized and stapled, and passes the full gate. A formal tag publishes to GitHub Latest and syncs R2; a prerelease publishes to GitHub Pre-release only.
+> - Formal tag (e.g. `v1.3.0`) and prerelease tag (`-alpha` or `-beta`, alone or with a number, such as `v1.3.0-beta.2`): identical packaging — each `.app` and each DMG is signed with Developer ID, notarized and stapled, and passes the full gate. A formal tag publishes to GitHub Latest and syncs R2; a prerelease publishes to GitHub Pre-release only. Any other `v*` tag, and one whose version is not the one in `package.json`, fails before anything is packaged.
+> - A release is published whole: the GitHub release becomes public only once the packages of both platforms are in it and checked ([Publishing](#publishing)).
 > - Manual workflow run: with `verify_formal_macos=true` it runs the release packaging and gate; without it, local packaging (signed, not notarized). Neither creates a GitHub Release or touches R2.
 > - No Developer ID certificate → every packaging command and every CI tier fails; there is no unsigned macOS build. A release missing an Apple credential, or any architecture failing the gate, publishes nothing (fail-closed).
 > - The commands each environment runs are declared in `capabilities.toml` (`macos-distribution.profiles`); the requirements and boundaries are in [specs/mac-distribution.md](../specs/mac-distribution.md), the decision in ADR-0023.
@@ -27,17 +28,19 @@ The release order is fixed. Each packaging is one electron-builder call (`build/
 ```text
 build and sign Transfer.app (each arch)
 → afterSign hook: notarize and staple that .app   ← before its DMG exists (release only)
-→ build and sign its DMG from that .app (same builder call, not re-signed)
+→ build and sign its DMG, and build its ZIP, from that .app (same builder call, not re-signed)
 → notarize, staple and gate each DMG, including the app inside it (release only)
-→ upload to GitHub Release
+→ wait for the Windows packages, then publish the GitHub release, whole
 → formal release only: sync R2
 ```
 
-Staying on the builder's ordinary single-call path keeps what it does only inside one build — it writes `Contents/Resources/app-update.yml` into each app only when the same call also builds a DMG or zip. Transfer has no auto-updater, so nothing reads that file today.
+Staying on the builder's ordinary single-call path keeps what it does only inside one build — it writes `Contents/Resources/app-update.yml` into each app only when the same call also builds a DMG or zip.
 
-The architecture set (`arm64`, `x64`, `universal`) is read from `mac.target` in `electron-builder.yml`. Packaging locates each built app by its binary's architectures, not by directory name: x64 builds into `release/<v>/mac/`, the others into `mac-<arch>/`. This build's earlier output (`mac*/` directories, DMGs, logs) is cleared before the build, so a leftover never reaches Apple; a missing or extra app or DMG fails the packaging.
+Beside each DMG the build leaves the ZIP that installed copies update from (macOS updates install from a ZIP, never from a DMG), its `.blockmap`, and one `latest-mac.yml` with the size and SHA-512 of the three ZIPs. The packaging checks the app inside each ZIP as it does the DMG's (signature, and in release its own ticket), and the DMG gate checks `latest-mac.yml` against the ZIPs before it submits anything. Nothing may write a ZIP after the build, since its hash is already recorded.
 
-`build/mac-packaging.cjs` and its tests `build/mac-packaging.test.cjs` are the electron-scaffold skill's asset (`assets/` in zhoulf1006/skillshed), copied here unchanged; `pnpm test` runs the tests with `node --test`. Do not edit the copies: change the asset, then copy both files again. The script requires `dmg.artifactName: ${productName}-${version}-mac-${arch}.dmg` in `electron-builder.yml` and checks it on every run.
+The architecture set (`arm64`, `x64`, `universal`) is read from `mac.target` in `electron-builder.yml`. Packaging locates each built app by its binary's architectures, not by directory name: x64 builds into `release/<v>/mac/`, the others into `mac-<arch>/`. This build's earlier output (`mac*/` directories, DMGs, ZIPs, `*-mac.yml`, logs) is cleared before the build, so a leftover never reaches Apple; a missing or extra app or DMG fails the packaging.
+
+`build/mac-packaging.cjs` and its tests `build/mac-packaging.test.cjs` are the electron-scaffold skill's asset (`assets/` in zhoulf1006/skillshed), copied here unchanged; `pnpm test` runs the tests with `node --test`. Do not edit the copies: change the asset, then copy both files again. What the script requires of `electron-builder.yml` is in its header, and it checks that on every run before building.
 
 任何签名或公证都必须发生在最终上传之前;staple 后不能再修改 DMG 字节。
 
@@ -45,7 +48,7 @@ The architecture set (`arm64`, `x64`, `universal`) is read from `mac.target` in 
 
 ## GitHub Actions 分档
 
-The macOS job in `.github/workflows/build.yml` uses three job-level values:
+A tag push first runs the `tag` job of `.github/workflows/build.yml` (`scripts/release-tag.mjs`): which tags release, and that the tag is the version in `package.json`. Both platforms are packaged only after it. The macOS job uses three job-level values:
 
 - `HAS_CSC`: whether `CSC_LINK` is set.
 - `HAS_APPLE`: whether `APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD` and `APPLE_TEAM_ID` are all set.
@@ -58,7 +61,7 @@ The macOS job in `.github/workflows/build.yml` uses three job-level values:
 | manual, `verify_formal_macos=true` | `dist:mac:release` | Actions artifact only |
 | manual, without it | `dist:mac:local` | Actions artifact only |
 
-A missing `CSC_LINK` fails the job in every tier before packaging; a `release` run missing an Apple credential fails before packaging too. The local step is given no Apple credential. Packaging (including every notarization and gate) runs before `actions/upload-artifact`, so any failure blocks the upload and the Release. Publishing is decided by the tag event on the publish steps, never by `MAC_PROFILE`; the R2 `sync` job needs both platform jobs and runs only on a clean tag.
+A missing `CSC_LINK` fails the job in every tier before packaging; a `release` run missing an Apple credential fails before packaging too. The local step is given no Apple credential. Packaging (including every notarization and gate) runs before `actions/upload-artifact`, so any failure blocks the upload and the release. Publishing is decided by the tag push on the `publish` job, never by `MAC_PROFILE`; `publish` needs both platform jobs, and the R2 `sync` job needs `publish` and runs only on a clean tag.
 
 ## GitHub Secrets
 
@@ -84,15 +87,27 @@ rm /tmp/cert.p12
 
 ## 发布用法
 
-```bash
-# 正式版:GitHub Latest + R2,macOS DMG 必须通过完整公证门禁
-git tag v0.9.1
-git push origin v0.9.1
+The tag must be the version in `package.json`, so the version change is merged first, prereleases included (`"version": "1.3.0-beta.1"` for the tag `v1.3.0-beta.1`).
 
-# 预发布:只到 GitHub Pre-release,不同步 R2
-git tag v0.9.1-beta
-git push origin v0.9.1-beta
+```bash
+# Formal release: GitHub Latest and R2
+git tag v1.3.0
+git push origin v1.3.0
+
+# Prerelease: GitHub Pre-release only, R2 untouched
+git tag v1.3.0-beta.1
+git push origin v1.3.0-beta.1
 ```
+
+### Publishing
+
+The `publish` job (`scripts/publish-release.mjs`) takes both platforms' artifacts and publishes all of it or nothing:
+
+1. It checks that the files are exactly those a release carries ([mac-distribution](../specs/mac-distribution.md), mac-distribution::REQ-007), that each update copy equals the package it copies, and that `latest-mac.yml` and `latest.yml` match their files.
+2. It uploads them to a draft release, which only people who can write to the repository see, and compares the SHA-256 GitHub reports for each with the packaged file.
+3. It makes the draft public in one step, marked Latest or Pre-release, and reads the mark back.
+
+When a run fails before step 3, nothing is public. Fix the cause and re-run the failed jobs: the drafts left for the tag are deleted first. A tag whose release is already public is refused, and its files never change, because installed copies may have read them; publish a new version instead. When only `sync` failed, re-running it is enough.
 
 ## 本地构建
 
@@ -165,7 +180,8 @@ ps -o args= -p "$(pgrep -n -f "$APP/Contents/MacOS/Transfer")"   # only --user-d
 ls -A "$T/c"                    # Transfer's data is written here, not under ~/Library/Application Support/Transfer
 # then quit that copy from its menu
 
-# The fuses, read from the binary (a correct electron-builder.yml proves nothing). @electron/fuses comes in through
+# The fuses, read from the binary (a correct electron-builder.yml proves nothing). Every macOS Developer ID packaging
+# reads them back itself, in every slice; do this for the Mac App Store build. @electron/fuses comes in through
 # electron-builder and is not a direct dependency, so `pnpm exec` cannot find it; this is the version the builder uses
 npx --yes --package=@electron/fuses@1.8.0 electron-fuses read --app "$APP"
 ```
@@ -223,19 +239,22 @@ xcrun stapler validate "/挂载点/Transfer.app"
 
 ## 产物与发布
 
-三个文件名分别为:
+A person downloads one of three DMGs, and an installed copy updates from the ZIP of its architecture:
 
 ```text
-Transfer-<version>-mac-arm64.dmg
-Transfer-<version>-mac-x64.dmg
-Transfer-<version>-mac-universal.dmg
+Transfer-<version>-mac-arm64.dmg         Transfer-<version>-mac-arm64.zip      (and .zip.blockmap)
+Transfer-<version>-mac-x64.dmg           Transfer-<version>-mac-x64.zip        (and .zip.blockmap)
+Transfer-<version>-mac-universal.dmg     Transfer-<version>-mac-universal.zip  (and .zip.blockmap)
+                                         latest-mac.yml
 ```
 
 - arm64:Apple Silicon 原生版本。
 - x64:Intel 版本;Apple Silicon 可通过 Rosetta 运行。
 - universal:同时包含 arm64 和 x64,供无法确定架构的用户使用。
 
-正式版同步顺序是安装包先上传到 `releases/v<version>/`,最后才覆盖 R2 根目录的 `latest.json`。预发布不会启动 `sync` job,因此不会污染 R2 的正式版下载指针。
+`pnpm dist:win` ends with `scripts/win-update-files.mjs`, which does the same for Windows: `-win-setup-update.exe` (with its `.blockmap`) and `-win-portable-update.exe`, copies of the two packages under names of their own so that updates do not count as downloads, and `latest.yml`, which lists the two.
+
+正式版同步顺序是五个安装包先上传到 `releases/v<version>/`,最后才覆盖 R2 根目录的 `latest.json`;更新用的文件只在 GitHub Release 上,不进 R2。预发布不会启动 `sync` job,因此不会污染 R2 的正式版下载指针。
 
 ## 验证边界
 

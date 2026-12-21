@@ -148,6 +148,8 @@ Applies to: every packaged build — macOS Developer ID in both profiles, the Ma
 - mac-distribution::CON-006/AC-04: A launch with neither opens as it always has: with no arguments (Finder, the Dock, `open`, a Windows shortcut), and with only `--user-data-dir`, which keeps everything Transfer stores in its data directory in the directory named.
 - mac-distribution::CON-006/AC-05: A run from source is not affected: it still takes `ELECTRON_RENDERER_URL` and the `TRANSFER_*` seams, so development, e2e and smoke runs work as before.
 
+> Pending: a packaged build accepts `--updated` (mac-distribution::CON-006/AC-01). Until then it refuses that argument like any other.
+
 ### mac-distribution::CON-007 Node's entries are closed in every shipped build (direct acceptance)
 
 Applies to: the same builds as mac-distribution::CON-006. Read from each built Electron binary, not from the config: `runAsNode`, `enableNodeOptionsEnvironmentVariable` and `enableNodeCliInspectArguments` are disabled, so `ELECTRON_RUN_AS_NODE`, `NODE_OPTIONS` and `--inspect` reach nothing — Node reads them before the main module runs, where mac-distribution::CON-006 cannot act. The other fuses are as ADR-0024 sets them: `onlyLoadAppFromAsar` and `enableEmbeddedAsarIntegrityValidation` enabled; `grantFileProtocolExtraPrivileges`, `enableCookieEncryption` and `loadBrowserProcessSpecificV8Snapshot` disabled.
@@ -215,7 +217,7 @@ Applies to: the same builds as mac-distribution::CON-006. Read from each built E
 - The launch guard is the main module's first import, so it decides while the main module loads: before the app name is set, the `app://` scheme is registered, the single-instance lock is taken, or any other module's top-level code runs. It exits through the app with code 64, the contract with the packaging check. Its decision is a pure function of whether the build is packaged, the arguments after the executable and the environment.
 - The guard does not model how Chromium reads an argument: every argument after the executable must be exactly an accepted one — `--user-data-dir=` followed by its value, or the `-psn_` token — and anything else is refused, switch or not. Seams are recognised by their `TRANSFER_` prefix, so a new seam is refused without touching the guard; variable names are compared without regard to case on every platform.
 - The release's update information (mac-distribution::REQ-007/AC-04) is YAML in electron-updater's form: `version`; `files`, a list of `url` (the file's name), `sha512` (base64) and `size` (bytes); `path` and `sha512` repeating the first file; and `releaseDate`. Copies already installed read it, so a later release keeps the names and the form.
-- The fuses are set in the builder config, which writes them into each platform's Electron binary before it is signed.
+- The fuses are set in the builder config, which writes them into each platform's Electron binary before it is signed. Each macOS Developer ID packaging reads them back from every built app and fails when one differs from the config.
 
 ## Testing Decisions
 

@@ -91,7 +91,7 @@ pnpm dist:mac:release  # macOS 发布打包:签名 + .app 与 dmg 各自公证(�
 pnpm dist:win          # Windows(NSIS 安装版 + portable 免安装版)
 ```
 
-macOS 打包必须有 Developer ID 证书,没有就直接报错,不产出未签名的包。CI(GitHub Actions,`.github/workflows/build.yml`)在打 tag(或手动触发)时构建 macOS / Windows 产物;正式版与预发布 tag 都会公证。细节见 [docs/ops/mac-signing.md](docs/ops/mac-signing.md)。
+macOS 打包必须有 Developer ID 证书,没有就直接报错,不产出未签名的包。CI(GitHub Actions,`.github/workflows/build.yml`)在打 tag(或手动触发)时构建 macOS / Windows 产物;tag 须与 `package.json` 的版本号一致,正式版与预发布都会公证,两个平台都打包成功后才一次公开 GitHub Release。细节见 [docs/ops/mac-signing.md](docs/ops/mac-signing.md)。
 
 > Windows 包未签名,在对方机器上首次打开会有一次性系统安全提示,属正常。本地打的 macOS 包未公证,经下载、AirDrop 等带隔离属性的途径传到别的机器后,首次打开会被 Gatekeeper 拦下;要分发请用发布打包。
 

@@ -12,11 +12,32 @@ on:
     tags:
       - 'v*'
 
+# Only the publish job may write; every other job reads
+permissions:
+  contents: read
+
 jobs:
+  # Before anything is packaged: which tags release, and that the tag is the version in package.json
+  # (mac-distribution::REQ-008). The job runs in a manual run too, with nothing to check, because a job whose `needs` was
+  # skipped is skipped itself.
+  tag:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+
+      - name: Check the tag
+        if: github.event_name == 'push'
+        run: node scripts/release-tag.mjs
+
   build-win:
+    needs: tag
     runs-on: windows-latest
-    permissions:
-      contents: write        # 发布 Release 需要写权限
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -45,42 +66,32 @@ jobs:
           CSC_LINK: ''
           WIN_CSC_LINK: ''
 
-      # 匹配安装版(-setup.exe)与免安装版(-portable.exe);排除 win-unpacked 里的中间件 exe
-      - name: Upload win exe (artifact)
+      # The two files a person downloads, and what an installed copy updates from (scripts/win-update-files.mjs).
+      # Named one by one: win-unpacked holds other executables.
+      - name: Upload Windows packages (artifact)
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: Transfer-windows
           path: |
-            release/*/*-setup.exe
-            release/*/*-portable.exe
+            release/*/*-win-setup.exe
+            release/*/*-win-portable.exe
+            release/*/*-win-setup-update.exe
+            release/*/*-win-setup-update.exe.blockmap
+            release/*/*-win-portable-update.exe
+            release/*/latest.yml
           if-no-files-found: error
           retention-days: 7
 
-      # tag 触发时,直接在 GitHub 服务器上把 exe 发布成 Release —— 免去本地下载
-      - name: Publish to Release
-        if: startsWith(github.ref, 'refs/tags/')
-        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
-        with:
-          files: |
-            release/*/*-setup.exe
-            release/*/*-portable.exe
-          fail_on_unmatched_files: true
-          # 预发布 tag(-beta/-rc/-alpha/-dev)标 Pre-release;干净 tag = 正式版(Latest)
-          prerelease: ${{ endsWith(github.ref, '-beta') || endsWith(github.ref, '-rc') || endsWith(github.ref, '-alpha') || endsWith(github.ref, '-dev') }}
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
   build-mac:
+    needs: tag
     runs-on: macos-latest     # dmg 必须在 macOS runner 上打;macos-latest 现为 Apple Silicon(arm64)
-    permissions:
-      contents: write
     env:
       # Secrets cannot appear in a step's `if`, so they are turned into booleans here first.
       HAS_CSC: ${{ secrets.CSC_LINK != '' }}
       HAS_APPLE: ${{ secrets.APPLE_ID != '' && secrets.APPLE_APP_SPECIFIC_PASSWORD != '' && secrets.APPLE_TEAM_ID != '' }}
       # docs/specs/mac-distribution.md: every v* tag (formal or prerelease) and a manual run with the
       # verification switch take the release path; a manual run without it is local packaging (signed only).
-      # This picks the packaging only — publishing is decided by the tag event on the publish steps below.
+      # This picks the packaging only — publishing is decided by the tag event on the publish job below.
       MAC_PROFILE: ${{ (startsWith(github.ref, 'refs/tags/') || (github.event_name == 'workflow_dispatch' && inputs.verify_formal_macos)) && 'release' || 'local' }}
     steps:
       - name: Checkout
@@ -112,8 +123,8 @@ jobs:
           echo "::error::Release packaging notarizes every app and DMG, but APPLE_ID / APPLE_APP_SPECIFIC_PASSWORD / APPLE_TEAM_ID is missing."
           exit 1
 
-      # Signs and notarizes each app, builds and signs each DMG, then notarizes and gates each DMG. Any
-      # failure stops the job before anything is uploaded.
+      # Signs and notarizes each app, builds its DMG and ZIP from it, signs the DMG, then notarizes and gates each DMG.
+      # Any failure stops the job before anything is uploaded.
       - name: Package and notarize macOS DMGs (release)
         if: env.MAC_PROFILE == 'release'
         run: pnpm run dist:mac:release
@@ -132,37 +143,70 @@ jobs:
           CSC_LINK: ${{ secrets.CSC_LINK }}
           CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
 
-      - name: Upload dmg (artifact)
+      # The DMGs, what an installed copy updates from (the ZIPs, their blockmaps and latest-mac.yml), and Apple's logs
+      - name: Upload macOS packages (artifact)
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: Transfer-macos-dmg
+          name: Transfer-macos
           path: |
             release/*/*.dmg
+            release/*/*.zip
+            release/*/*.zip.blockmap
+            release/*/latest-mac.yml
             release/*/*.notary-log.json
           if-no-files-found: error
           retention-days: 7
 
-      # 与 build-win 发到同一个 tag 的 Release(action-gh-release 对同 tag 是 upsert,追加文件)
-      - name: Publish to Release
-        if: startsWith(github.ref, 'refs/tags/')
-        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
+  # Both platforms or nothing (mac-distribution::REQ-009): every file goes into a draft, is checked against the packaged
+  # one, and the draft becomes public in one step (scripts/publish-release.mjs). Runs on a tag push only, never on a
+  # manual run, whichever ref that was started on (mac-distribution::CON-004).
+  publish:
+    needs: [build-win, build-mac]
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          files: release/*/*.dmg
-          fail_on_unmatched_files: true
-          prerelease: ${{ endsWith(github.ref, '-beta') || endsWith(github.ref, '-rc') || endsWith(github.ref, '-alpha') || endsWith(github.ref, '-dev') }}
+          persist-credentials: false
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: 'pnpm'
+
+      # For the YAML parser that reads the update information. No install script runs in the job that may write
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile --ignore-scripts
+
+      # Each artifact into a directory of its own under artifact/
+      - name: Download both platforms' packages
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: artifact
+
+      - name: Publish the GitHub release
+        run: node scripts/publish-release.mjs artifact
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
 
   # ─────────────────────────────────────────────────────────────────────────
-  # 汇总同步 job:两平台产物都齐后,统一
+  # 汇总同步 job:GitHub Release 整体公开之后(publish),统一
   #   ① 推所有安装包 → Cloudflare R2(全球下载源)
   #   ② 生成 latest.json 并上传 R2(落地页读它拿最新版本/文件清单)
   # 仅干净正式版 tag 运行；预发布只停留在 GitHub Release，不生成/覆盖 R2 latest.json。
-  # 各平台的 GitHub Release 已在上面各 job 发好,本 job 失败不影响它。
+  # GitHub Release 已由 publish job 发好,本 job 失败不影响它。自动更新用的文件只在 GitHub Release 上,不进 R2。
   # ─────────────────────────────────────────────────────────────────────────
   sync:
-    needs: [build-win, build-mac]
-    if: startsWith(github.ref, 'refs/tags/') && !(endsWith(github.ref, '-beta') || endsWith(github.ref, '-rc') || endsWith(github.ref, '-alpha') || endsWith(github.ref, '-dev'))
+    needs: publish
+    # A `-` marks exactly the prereleases among the tags the tag job lets through
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/') && !contains(github.ref_name, '-')
     runs-on: ubuntu-latest
     env:
       # 提升到 job env 供 step 的 if 判断(与 mac job 同款写法,跨版本稳)
@@ -185,7 +229,7 @@ jobs:
       - name: Download macos artifact
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: Transfer-macos-dmg
+          name: Transfer-macos
           path: dist/mac
 
       - name: List downloaded artifacts
@@ -197,7 +241,7 @@ jobs:
           RELEASE_TIMESTAMP: ${{ github.event.head_commit.timestamp }}
         run: node build/gen-latest-json.cjs "${{ steps.ver.outputs.version }}" dist dist/latest.json
 
-      # ② 推 R2:所有安装包 → releases/vX.Y.Z/,latest.json → 根(覆盖)。用 aws-cli(S3 兼容)。
+      # ② 推 R2:五个安装包(-update 副本不匹配下面的文件名)→ releases/vX.Y.Z/,latest.json → 根(覆盖)。用 aws-cli(S3 兼容)。
       - name: Upload to Cloudflare R2
         if: env.HAS_R2 == 'true'
         env:
