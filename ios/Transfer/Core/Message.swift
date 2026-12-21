@@ -84,6 +84,18 @@ struct KeptReceipt: Codable, Hashable, Sendable {
     var endedAt: Date?
 
     var key: String { uploadKey(sessionId, fileId) }
+
+    /// The receipts kept at a start: one whose transfer had not ended counts its 24 hours from `now`, and one whose 24
+    /// hours are over goes (transfer-chat::REQ-012/AC-08)
+    static func restored(_ stored: [KeptReceipt], at now: Date) -> [KeptReceipt] {
+        stored.compactMap { stored in
+            let endedAt = stored.endedAt ?? now
+            guard !LocalSend.waitIsOver(since: endedAt, at: now) else { return nil }
+            var receipt = stored
+            receipt.endedAt = endedAt
+            return receipt
+        }
+    }
 }
 
 enum AppFolders {

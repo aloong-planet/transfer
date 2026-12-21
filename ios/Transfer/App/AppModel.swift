@@ -160,11 +160,7 @@ final class AppModel: PeerServerDelegate {
         // A file that arrived whole stays confirmable to its sender across the restart for its 24 hours; one whose
         // transfer had not ended counts from this start (transfer-chat::REQ-012/AC-08)
         let receipts = storage.loadReceipts()
-        let restored = receipts.compactMap { stored -> KeptReceipt? in
-            var receipt = stored
-            receipt.endedAt = stored.endedAt ?? now
-            return LocalSend.waitIsOver(since: receipt.endedAt ?? now, at: now) ? nil : receipt
-        }
+        let restored = KeptReceipt.restored(receipts, at: now)
         restored.forEach(peerServer.rememberReceipt)
         if restored != receipts { storage.save(receipts: restored) }
         peerServer.delegate = self

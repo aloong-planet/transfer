@@ -518,6 +518,50 @@ struct SessionTests {
         #expect(another != nil)
     }
 
+    enum LastWaitingEnds { case receiverCancels, senderCancels, resendTakesOver }
+
+    /// When the last waiting file of a transfer that stopped ends with no byte arrived since the stop, a file of it
+    /// that arrived whole is kept for 24 hours from the stop (transfer-chat::REQ-012/AC-08)
+    @Test(arguments: [LastWaitingEnds.receiverCancels, .senderCancels, .resendTakesOver])
+    func aFileThatArrivedWholeIsKeptForTwentyFourHoursFromTheStop(_ ends: LastWaitingEnds) {
+        var manager = SessionManager()
+        let id = manager.open(remoteIP: "1", fingerprint: "f", files: summed, now: start) ?? ""
+        let tokens = manager.accept(id, now: start) ?? [:]
+        _ = manager.markReceived(id, fileId: "a", now: start)
+        let stop = start + 10
+        _ = manager.stop(now: stop)
+        let later = stop + LocalSend.waitLimit / 2
+        let ended: Bool = switch ends {
+        case .receiverCancels: manager.cancelWaiting(sessionId: id, fileId: "b", now: later) != nil
+        case .senderCancels: manager.cancelFile(sessionId: id, fileId: "b", token: tokens["b"]!, now: later) != nil
+        case .resendTakesOver: manager.takeOverWaiting(fingerprint: "f", meta: summed["b"]!, now: later) != nil
+        }
+        _ = manager.sweep(now: stop + LocalSend.waitLimit - 1)
+        let early = manager.resumeQuery(sessionId: id, fileId: "a", token: tokens["a"]!, remoteIP: "2", now: stop + LocalSend.waitLimit - 1)
+        _ = manager.sweep(now: stop + LocalSend.waitLimit)
+        let late = manager.resumeQuery(sessionId: id, fileId: "a", token: tokens["a"]!, remoteIP: "2", now: stop + LocalSend.waitLimit)
+        #expect(ended)
+        #expect(early == .received(size: 1, resumed: nil))
+        #expect(late == .reject(404))
+    }
+
+    /// A file that arrived whole of a waiting transfer that still has a file to receive is answered once the receiver
+    /// is free: asking about it continues the transfer (transfer-chat::REQ-012/AC-04, AC-08)
+    @Test func aFileThatArrivedWholeOfATransferWithAFileLeftWaitsWhileTheReceiverIsBusy() {
+        var manager = SessionManager()
+        let id = manager.open(remoteIP: "1", fingerprint: "f", files: summed, now: start) ?? ""
+        let tokens = manager.accept(id, now: start) ?? [:]
+        _ = manager.markReceived(id, fileId: "a", now: start)
+        _ = manager.stop(now: start + 10)
+        let other = manager.open(remoteIP: "3", fingerprint: "g", files: files, now: start + 20) ?? ""
+        _ = manager.accept(other, now: start + 20)
+        let asked = manager.resumeQuery(sessionId: id, fileId: "a", token: tokens["a"]!, remoteIP: "1", now: start + 30)
+        let confirmed = manager.upload(sessionId: id, fileId: "a", token: tokens["a"]!, remoteIP: "1", now: start + 30)
+        #expect(asked == .reject(409))
+        if case .confirm = confirmed { Issue.record("confirmed while the receiver is busy") }
+        #expect(manager.session?.id == other)
+    }
+
     /// Kept bytes a resend continues from are read for their checksum; bytes that are gone, or more than the file, are
     /// not taken up (transfer-chat::REQ-014/AC-04)
     @Test func keptBytesAreReadForTheirChecksumUpToTheFilesSize() async throws {

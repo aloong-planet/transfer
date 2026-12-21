@@ -209,8 +209,8 @@ extension WholeApp {
             }
         }
 
-        // transfer-chat::REQ-012/AC-08 with the phone's receipts.json at a start: every kept file is answered as
-        // arrived; one whose transfer had not ended counts its 24 hours from this start, and one past them is dropped
+        // transfer-chat::REQ-012/AC-08 with the phone's receipts.json at a start: the receipts its rule keeps are
+        // answered as arrived, and written back as it changed them
         @Test func theFilesKeptAtAStartAreAnsweredUntilTheirTwentyFourHoursAreOver() async throws {
             try await withStorage { storage in
                 let day: TimeInterval = 24 * 60 * 60
@@ -605,6 +605,18 @@ struct WaitingSendTests {
         let cancel = KeptCancel(direction: .sent, peer: "p", sessionId: "s", fileId: "f", token: "t", stoppedAt: stopped)
         #expect(!cancel.isOver(at: stopped + 24 * 60 * 60 - 1))
         #expect(cancel.isOver(at: stopped + 24 * 60 * 60))
+    }
+
+    /// The receipts kept at a start: one whose transfer had not ended counts from the start, and one goes once its 24
+    /// hours from its end are over (transfer-chat::REQ-012/AC-08)
+    @Test func theReceiptsKeptAtAStartAreThoseWhoseTwentyFourHoursAreNotOver() {
+        let now = Date(timeIntervalSinceReferenceDate: 100_000)
+        let day: TimeInterval = 24 * 60 * 60
+        let receipt = { (id: String, endedAt: Date?) in KeptReceipt(sessionId: id, fileId: "f", token: "t", size: 1, endedAt: endedAt) }
+        let restored = KeptReceipt.restored([
+            receipt("short-of-24-hours", now - day + 1), receipt("going-on", nil), receipt("24-hours", now - day)
+        ], at: now)
+        #expect(restored == [receipt("short-of-24-hours", now - day + 1), receipt("going-on", now)])
     }
 }
 

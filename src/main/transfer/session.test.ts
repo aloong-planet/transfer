@@ -713,6 +713,27 @@ describe('SessionManager — kept receipts', () => {
     expect(sm.resumeQuery(r.sessionId, 'aaa', r.files.aaa, '1.1.1.1')).toEqual({ kind: 'reject', status: 404 })
   })
 
+  test.each([
+    ['the receiver cancels it', (_r: { sessionId: string; files: Record<string, string> }) => sm.cancelWaiting('b').kind],
+    ['its sender cancels it', (r: { sessionId: string; files: Record<string, string> }) => sm.cancelFile(r.sessionId, 'b', r.files.b).kind],
+    ['a resend takes it over', () => (sm.takeOverWaiting('A', { ...resumableFiles('b').b, sha256: 'sha-b' }) ? 'cancelled' : 'none')]
+  ])('when %s, the last waiting file of a transfer that stopped, its whole file is kept for 24 hours from the stop', (_how, end) => {
+    const files = { ...resumableFiles('aaa'), b: { ...resumableFiles('b').b, sha256: 'sha-b' } }
+    const r = accept('1.1.1.1', 'A', files)
+    sm.markReceived(r.sessionId, 'aaa')
+    clock += IDLE
+    sm.sweep() // stops here
+    const stop = clock
+    clock += LIMIT / 2
+    expect(end(r)).toBe('cancelled')
+    clock = stop + LIMIT - 1
+    sm.sweep()
+    expect(sm.resumeQuery(r.sessionId, 'aaa', r.files.aaa, '2.2.2.2')).toMatchObject({ kind: 'received', size: 333 })
+    clock = stop + LIMIT
+    sm.sweep()
+    expect(sm.resumeQuery(r.sessionId, 'aaa', r.files.aaa, '2.2.2.2')).toEqual({ kind: 'reject', status: 404 })
+  })
+
   test('a transfer whose sender does not resume keeps no receipt (transfer-chat::REQ-015)', () => {
     const r = accept('1.1.1.1', 'A', filesOf('aaa'))
     sm.markReceived(r.sessionId, 'aaa')
