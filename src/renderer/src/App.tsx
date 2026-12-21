@@ -1469,7 +1469,7 @@ function InstallConfirm(props: { onCancel: () => void; onInstall: () => void }):
   )
 }
 
-/** The Updates section of Settings (app-update::REQ-003, REQ-004, REQ-006). All of it takes effect at once, without Save */
+/** The Updates section of Settings (app-update::REQ-003, app-update::REQ-004, app-update::REQ-006). All of it takes effect at once, without Save */
 function UpdatesSection(props: {
   updates: UpdatesView
   onSetAutoCheck: (on: boolean) => void

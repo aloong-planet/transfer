@@ -88,7 +88,7 @@ const smallestWindow = (): Promise<void> =>
 
 const DANGER = 'rgb(220, 38, 38)' // --danger in the light theme
 
-test('a new version downloads on its own, and its button installs it (app-update::US-001, REQ-001)', async () => {
+test('a new version downloads on its own, and its button installs it (app-update::US-001, app-update::REQ-001)', async () => {
   script({ check: 'found', version: '1.4.0', steps: [37, 100], holdCheck: true, holdDownload: true })
   const page = await launch()
   const theme = page.getByTestId('btn-theme')
@@ -121,7 +121,7 @@ test('a new version downloads on its own, and its button installs it (app-update
   expect(requests()).toEqual(['check', 'install'])
 })
 
-test('the switch takes effect at once and decides whether the next launch checks (app-update::US-002, REQ-003/AC-02)', async () => {
+test('the switch takes effect at once and decides whether the next launch checks (app-update::US-002, app-update::REQ-003/AC-02)', async () => {
   script({ check: 'upToDate' })
   let page = await launch()
   expect(requests()).toEqual(['check'])
@@ -144,7 +144,7 @@ test('the switch takes effect at once and decides whether the next launch checks
   expect(requests()).toEqual(['check', 'check'])
 })
 
-test('a check by hand reports in the result line, an automatic one does not (app-update::US-003/AC-01, REQ-004)', async () => {
+test('a check by hand reports in the result line, an automatic one does not (app-update::US-003/AC-01, app-update::REQ-004)', async () => {
   script({ check: 'fail' })
   let page = await launch()
   await openSettings(page)
@@ -191,7 +191,7 @@ test('the first run after the version went up says it is up to date (app-update:
   await expect(line(page)).toHaveText('')
 })
 
-test('Check for Updates… opens Settings at the Updates section, also without a window (app-update::US-003/AC-02, AC-05)', async () => {
+test('Check for Updates… opens Settings at the Updates section, also without a window (app-update::US-003/AC-02, app-update::US-003/AC-05)', async () => {
   test.skip(process.platform !== 'darwin', 'only macOS has this menu item')
   const choose = (): Promise<void> =>
     running!.evaluate(({ Menu }) => Menu.getApplicationMenu()!.getMenuItemById('checkForUpdates')!.click())
@@ -224,7 +224,7 @@ test('Check for Updates… opens Settings at the Updates section, also without a
   expect(requests()).toEqual(['check', 'check'])
 })
 
-test('with a file unfinished an install asks first (app-update::REQ-002, REQ-003/AC-03, AC-04)', async () => {
+test('with a file unfinished an install asks first (app-update::REQ-002, app-update::REQ-003/AC-03, app-update::REQ-003/AC-04)', async () => {
   script({ check: 'found', version: '1.4.0' })
   const page = await launch()
   const ready = page.getByRole('button', { name: /^Version 1\.4\.0 is downloaded/ })
@@ -270,7 +270,7 @@ test('with a file unfinished an install asks first (app-update::REQ-002, REQ-003
   expect(requests()).toEqual(['check', 'install'])
 })
 
-test('a failed install opens Settings with the reason, and the next check offers it again (app-update::REQ-005/AC-03, AC-04)', async () => {
+test('a failed install opens Settings with the reason, and the next check offers it again (app-update::REQ-005/AC-03, app-update::REQ-005/AC-04)', async () => {
   script({ check: 'found', version: '1.4.0', installFails: true })
   const page = await launch()
   await smallestWindow()

@@ -130,7 +130,7 @@ const zh = {
   'settings.lang.en': 'English',
   'settings.lang.systemHint': '改系统语言后需重启应用生效',
 
-  // settings.update: the Updates section of Settings (app-update::REQ-003, REQ-004, REQ-006)
+  // settings.update: the Updates section of Settings (app-update::REQ-003, app-update::REQ-004, app-update::REQ-006)
   'settings.sectionUpdates': '更新',
   'settings.update.auto': '自动检查更新',
   'settings.update.autoHint': '有新版本时在后台下载。下载完成后,点侧栏顶部的更新按钮安装并重启;不点则在退出时安装。',
@@ -146,7 +146,7 @@ const zh = {
   'settings.update.byStore': '此版本由 App Store 更新。',
   'settings.update.fromSource': '从源码运行时不检查更新。',
 
-  // update: the update button and the confirmation before an install (app-update::REQ-001, REQ-002)
+  // update: the update button and the confirmation before an install (app-update::REQ-001, app-update::REQ-002)
   'update.downloading': '正在下载更新 {percent}%',
   'update.ready': '版本 {version} 已下载(点击安装并重启)',
   'update.installing': '正在安装更新…',
