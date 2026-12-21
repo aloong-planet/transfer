@@ -25,6 +25,16 @@ The interface follows the system's language, or the user fixes it to Chinese or 
 - language::REQ-003/AC-02: Every frame of the main window, the first included, is drawn in the language in force; no frame in the other language is shown before it.
 - language::REQ-003/AC-03: Each window that shows interface text declares the language in force to assistive technology, as `zh-Hans` for Chinese and `en` for English, from the first frame that shows that text, and follows a change of language without being reopened. The main window's start-up placeholder before that frame, which shows only the product name, declares `zh-Hans`.
 - language::REQ-003/AC-04: The macOS prompt that asks whether Transfer may use the local network follows the system's list of preferred languages, not the language preference (language::REQ-001): it is in the interface's Chinese when the first language in that list that is Chinese or English is Chinese, and in English otherwise, including when the list holds neither. For this prompt a Chinese language is one beginning with zh, in Simplified or Traditional script or with no script given, whatever its region, and any other tag macOS matches to Chinese; language::REQ-002/AC-01 counts every zh language, and this statement does not. The matching is macOS's own, measured on macOS 26.0.1.
+- language::REQ-003/AC-05: The language applies to the application menu, in the macOS menu bar and in the window's menu bar on Windows. Its entries, their order and their shortcuts are those of Electron's default menu, with one more on macOS ([app-update::US-003/AC-02](app-update.md)). The product name stays Transfer, and what the system itself adds to a menu keeps the system's language. The labels:
+
+  | Menu | Labels |
+  |---|---|
+  | Transfer (macOS) | 关于 Transfer / About Transfer; 检查更新… / Check for Updates…; 服务 / Services; 隐藏 Transfer / Hide Transfer; 隐藏其他 / Hide Others; 全部显示 / Show All; 退出 Transfer / Quit Transfer |
+  | 文件 / File | macOS: 关闭窗口 / Close Window. Windows: 退出 / Exit |
+  | 编辑 / Edit | 撤销 / Undo; 重做 / Redo; 剪切 / Cut; 复制 / Copy; 粘贴 / Paste; 删除 / Delete; 全选 / Select All. macOS also: 粘贴并匹配样式 / Paste and Match Style; 替换 / Substitutions, with 显示替换 / Show Substitutions, 智能引号 / Smart Quotes, 智能破折号 / Smart Dashes, 文本替换 / Text Replacement; 语音 / Speech, with 开始朗读 / Start Speaking, 停止朗读 / Stop Speaking |
+  | 显示 / View | 重新加载 / Reload; 强制重新加载 / Force Reload; 切换开发者工具 / Toggle Developer Tools; 实际大小 / Actual Size; 放大 / Zoom In; 缩小 / Zoom Out; 切换全屏 / Toggle Full Screen |
+  | 窗口 / Window | 最小化 / Minimize; 缩放 / Zoom. macOS: 前置全部窗口 / Bring All to Front. Windows: 关闭 / Close |
+  | 帮助 / Help | none in an installed copy |
 
 ### language::REQ-004 Dates and times follow the system's region
 

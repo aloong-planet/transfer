@@ -15,7 +15,7 @@ The sidebar and conversation behind the dialog are context only; the mask dims a
 
 - The dialog and its other sections are drawn from the settings dialog as the app has it: a minimal row layout, labels with a colon at content width, dropdowns rather than segmented controls, and the icon button at the far right of the storage row.
 - The Updates section holds what Agentshed's settings page holds, laid out as the dialog's own rows are: a checkbox row with a hint, as in the Receiving and Device Discovery sections, and a value row with its text links below it, as in the Storage section. The user chose this content and the reporting of outcomes on the version row.
-- The confirmation asked when an update is installed while files are being transferred is the one drawn on the main window's page.
+- The confirmation asked when an update is installed while a file has not finished transferring is the one drawn on the main window's page.
 
 ## Demo scaffolding
 

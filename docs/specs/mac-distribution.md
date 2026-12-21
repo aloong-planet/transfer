@@ -1,6 +1,6 @@
 # macOS distribution (Developer ID / DMG)
 
-> Related: ADR-0010 · ADR-0023 · ADR-0024 · [ops/mac-signing.md](../ops/mac-signing.md)
+> Related: ADR-0010 · ADR-0023 · ADR-0024 · ADR-0030 · [ops/mac-signing.md](../ops/mac-signing.md)
 
 ## Problem Statement
 
@@ -12,7 +12,9 @@ A signed build is also what macOS trusts: what the user has granted Transfer, su
 
 Every packaged macOS build is signed with Developer ID; without the certificate, packaging fails instead of producing anything. Builds that are published — formal releases and prereleases alike — notarize and staple both each `.app` and each DMG and pass the full gate before upload. Local packaging signs only, with notarization switched off explicitly. Two entry commands named after their environment run one builder call each; the release one notarizes each `.app` from a hook inside that call and gates the DMGs after it. Dev mode neither signs nor notarizes.
 
-Every packaged build — macOS Developer ID, Mac App Store and Windows — refuses, before it loads anything, a launch that carries any argument other than `--user-data-dir`, the development server's URL or a `TRANSFER_*` test seam, and Node's entries are switched off in the build itself. Each macOS Developer ID packaging launches the built app to prove the refusal, and that a plain launch still opens. A run from source keeps its seams.
+A version is published whole: the GitHub release becomes public once the packages of both platforms are in it, together with what installed copies read to update themselves ([app-update](app-update.md)).
+
+Every packaged build — macOS Developer ID, Mac App Store and Windows — refuses, before it loads anything, a launch that carries the development server's URL, a `TRANSFER_*` test seam or an argument outside a short list, and Node's entries are switched off in the build itself. Each macOS Developer ID packaging launches the built app to prove the refusal, and that a plain launch still opens. A run from source keeps its seams.
 
 ## User Stories
 
@@ -21,14 +23,14 @@ Every packaged build — macOS Developer ID, Mac App Store and Windows — refus
 As the publisher, I want a clean version tag to produce notarized DMGs for every architecture, so that users can open the download and the app it contains on any Mac, even offline.
 
 - mac-distribution::US-001/AC-01: On a clean `v*` tag, the macOS job runs the release command: each architecture's `.app` is notarized and stapled before its DMG is built, and each DMG is then signed, notarized, stapled and passes the full gate (mac-distribution::REQ-005).
-- mac-distribution::US-001/AC-02: The DMGs are published to the GitHub Release marked Latest, and synced to R2 with `latest.json` updated last, only after every architecture has passed the gate and the Windows job has succeeded.
+- mac-distribution::US-001/AC-02: The GitHub release is published (mac-distribution::REQ-009) marked Latest. Only then are the five installers synced to R2, with `latest.json` updated last.
 
 ### mac-distribution::US-002 Publish a prerelease
 
 As the publisher, I want a prerelease tag to be packaged exactly like a formal release, so that testers get the same notarized build the formal release will be.
 
-- mac-distribution::US-002/AC-01: On a `v*` tag ending in `-beta`, `-rc`, `-alpha` or `-dev`, the macOS job runs the same release command and gate as mac-distribution::US-001/AC-01.
-- mac-distribution::US-002/AC-02: The DMGs are published to the GitHub Release marked Pre-release; R2 and `latest.json` are not touched.
+- mac-distribution::US-002/AC-01: On a prerelease tag (mac-distribution::REQ-008), the macOS job runs the same release command and gate as mac-distribution::US-001/AC-01.
+- mac-distribution::US-002/AC-02: The GitHub release is published (mac-distribution::REQ-009) marked Pre-release; R2 and `latest.json` are not touched.
 
 ### mac-distribution::US-003 Verify the release path without publishing
 
@@ -93,6 +95,27 @@ Applies to: every macOS Developer ID packaging, in either profile, locally and i
 - mac-distribution::REQ-006/AC-02: It then launches each such app with only a temporary settings directory, and fails if the app exits within the observation window.
 - mac-distribution::REQ-006/AC-03: An app built for an architecture this machine cannot run is reported and skipped; when none can run, the packaging fails.
 
+### mac-distribution::REQ-007 What a release carries
+
+Applies to: every published GitHub release, formal or prerelease. `<v>` is the version.
+
+- mac-distribution::REQ-007/AC-01: The five installers a person downloads: `Transfer-<v>-mac-universal.dmg`, `Transfer-<v>-mac-arm64.dmg`, `Transfer-<v>-mac-x64.dmg`, `Transfer-<v>-win-setup.exe` and `Transfer-<v>-win-portable.exe`.
+- mac-distribution::REQ-007/AC-02: What an installed macOS copy updates from: for each of the three architectures `Transfer-<v>-mac-<arch>.zip`, holding the same notarized and stapled app as that architecture's DMG, with its `.blockmap`; and `latest-mac.yml`, which lists exactly these ZIPs.
+- mac-distribution::REQ-007/AC-03: What an installed Windows copy updates from: `Transfer-<v>-win-setup-update.exe`, with its `.blockmap`, and `Transfer-<v>-win-portable-update.exe`, byte for byte the setup and the portable file of AC-01; and `latest.yml`, which lists exactly these two, the setup first.
+- mac-distribution::REQ-007/AC-04: `latest-mac.yml` and `latest.yml` carry the version, and for each file its name, its size and its SHA-512 as published.
+- mac-distribution::REQ-007/AC-05: Updates do not count as downloads: the download count on the website counts the files of AC-01 only.
+
+### mac-distribution::REQ-008 Which tags release
+
+- mac-distribution::REQ-008/AC-01: A tag `v<major>.<minor>.<patch>` is a formal release. The same followed by `-alpha` or `-beta`, or by either with a dot and a number (`-beta.2`), is a prerelease.
+- mac-distribution::REQ-008/AC-02: Any other `v*` tag, and a tag whose version is not the one in `package.json`, fails the run before anything is packaged.
+
+### mac-distribution::REQ-009 A release is published whole
+
+- mac-distribution::REQ-009/AC-01: The GitHub release becomes public in one step, after the Windows and the macOS packaging have both succeeded and every file of mac-distribution::REQ-007 is in it with the same SHA-256 as the packaged one. Until then it is a draft, which only the repository's writers see.
+- mac-distribution::REQ-009/AC-02: When either platform's packaging, an upload or that check fails, nothing is published for either platform.
+- mac-distribution::REQ-009/AC-03: A rerun discards the drafts an earlier run left for the tag and starts again. A tag whose release is already public is refused, and its files stay as they are.
+
 ## Constraints
 
 ### mac-distribution::CON-001 Command names (direct acceptance)
@@ -109,7 +132,7 @@ Applies to: the release path. The app is notarized and stapled before its DMG is
 
 ### mac-distribution::CON-004 Publishing follows the tag event (direct acceptance)
 
-Applies to: the build workflow. Steps that create a GitHub Release run only on a tag event; the Pre-release marking follows the tag suffix; the R2 sync runs only on a clean tag and only after both platform jobs succeed. The manual verification switch never grants publishing.
+Applies to: the build workflow. Steps that create or publish a GitHub release run only on a tag event, and the R2 sync only on a formal tag. The manual verification switch never grants publishing.
 
 ### mac-distribution::CON-005 Unchanged neighbours (direct acceptance)
 
@@ -119,7 +142,7 @@ Applies to: the Windows job, the Mac App Store scripts and dev mode. Windows pac
 
 Applies to: every packaged build — macOS Developer ID in both profiles, the Mac App Store build, and the Windows installer and portable builds. The decision and what was rejected are in ADR-0024.
 
-- mac-distribution::CON-006/AC-01: A launch carrying any argument after the executable other than `--user-data-dir=<directory>` exits with code 64 before anything loads — whether the argument is a switch or not, known or not, and however it is spelled. The `-psn_` token that older macOS versions passed to every launch is the one other argument accepted.
+- mac-distribution::CON-006/AC-01: A launch carrying any argument after the executable other than `--user-data-dir=<directory>` exits with code 64 before anything loads — whether the argument is a switch or not, known or not, and however it is spelled. Two other arguments are accepted: the `-psn_` token that older macOS versions passed to every launch, and exactly `--updated`, with which the Windows installer starts the app after an update.
 - mac-distribution::CON-006/AC-02: A launch whose environment holds `ELECTRON_RENDERER_URL`, whatever its value (empty included), or any variable whose name starts with `TRANSFER_`, exits the same way. Names are compared without regard to letter case, because Windows reads variable names that way.
 - mac-distribution::CON-006/AC-03: The refusal is one line on standard error naming the refused inputs in order — the arguments, then the variables — with no value: a switch by its name, any other argument by a placeholder, since it can be a path. Nothing is shown: no window and no dialog.
 - mac-distribution::CON-006/AC-04: A launch with neither opens as it always has: with no arguments (Finder, the Dock, `open`, a Windows shortcut), and with only `--user-data-dir`, which keeps everything Transfer stores in its data directory in the directory named.
@@ -145,7 +168,7 @@ Applies to: the same builds as mac-distribution::CON-006. Read from each built E
 ### Whoever can start a packaged build
 
 - A Chromium switch, known or not (`--remote-debugging-port`, `--remote-debugging-pipe`, `--gpu-launcher=<program>`, `--js-flags`, a made-up name), in any spelling Chromium would read — one dash or two, a slash on Windows, any letter case: exit 64 before anything loads; no port opens and no named program runs (mac-distribution::CON-006/AC-01). The guard does not need to know which spellings Chromium reads, since it accepts only the exact form of the one switch it allows.
-- A spelling that only resembles the accepted switch (`--USER-DATA-DIR=…`, `-user-data-dir=…`, `--user-data-dir-x=…`, `--user-data-dir` with no `=`): refused (mac-distribution::CON-006/AC-01).
+- A spelling that only resembles an accepted argument (`--USER-DATA-DIR=…`, `-user-data-dir=…`, `--user-data-dir-x=…`, `--user-data-dir` with no `=`, `--updated=…`, `--updated-x`, `--Updated`): refused (mac-distribution::CON-006/AC-01).
 - `--user-data-dir=<directory>` beside a refused input, before or after it: refused; the accepted argument does not shield the other (mac-distribution::CON-006/AC-01).
 - An argument that is not a switch, such as a file path: refused; Transfer takes nothing from its command line. On Windows, dropping a file onto Transfer's executable therefore no longer opens it (mac-distribution::CON-006/AC-01).
 - `--type=` with an empty value reaches the main process like any launch: refused. `--type=<process type>` is read by Chromium before any JavaScript and never reaches the guard; started by hand it crashes with or without the guard and opens nothing (ADR-0024).
@@ -168,13 +191,13 @@ Applies to: the same builds as mac-distribution::CON-006. Read from each built E
 - One architecture's app or DMG fails after another succeeded: the whole run fails and nothing is uploaded; the accepted submissions remain only as Apple-side records.
 - Apple network error or timeout during submission: the step fails; rerunning the workflow repeats the whole release path.
 - DMG-level failures (signature content, submission, log, staple, Gatekeeper, mounted app): as in mac-distribution::REQ-005; nothing is uploaded.
-- Upload or Release creation fails after the gate passed: the job fails and the R2 sync does not run; rerunning is safe because nothing was published.
-- R2 upload fails: the GitHub Release already exists; installers go up before `latest.json`, so a rerun of the sync recovers.
+- One platform's packaging fails, or an upload or the check of the draft does: mac-distribution::REQ-009/AC-02, and the R2 sync does not run. A rerun follows mac-distribution::REQ-009/AC-03.
+- R2 upload fails: the GitHub release is already public; installers go up before `latest.json`, so a rerun of the sync recovers.
 
 ### Tag shapes
 
-- A clean tag and a prerelease tag run identical macOS packaging; only the Release marking and the R2 sync differ (mac-distribution::US-001, mac-distribution::US-002).
-- A `v*` tag with a suffix other than the four listed is treated as a formal release (existing behaviour, unchanged).
+- A clean tag and a prerelease tag run identical macOS packaging; only the marking and the R2 sync differ (mac-distribution::US-001, mac-distribution::US-002).
+- `-rc`, `-dev`, `-beta2` and any other suffix: mac-distribution::REQ-008/AC-02.
 
 ### Users installing
 
@@ -191,6 +214,7 @@ Applies to: the same builds as mac-distribution::CON-006. Read from each built E
 - The CI macOS job chooses the release command for any `v*` tag and for a manual run with the verification switch, and the local command otherwise; a missing certificate secret fails the job in every tier.
 - The launch guard is the main module's first import, so it decides while the main module loads: before the app name is set, the `app://` scheme is registered, the single-instance lock is taken, or any other module's top-level code runs. It exits through the app with code 64, the contract with the packaging check. Its decision is a pure function of whether the build is packaged, the arguments after the executable and the environment.
 - The guard does not model how Chromium reads an argument: every argument after the executable must be exactly an accepted one — `--user-data-dir=` followed by its value, or the `-psn_` token — and anything else is refused, switch or not. Seams are recognised by their `TRANSFER_` prefix, so a new seam is refused without touching the guard; variable names are compared without regard to case on every platform.
+- The release's update information (mac-distribution::REQ-007/AC-04) is YAML in electron-updater's form: `version`; `files`, a list of `url` (the file's name), `sha512` (base64) and `size` (bytes); `path` and `sha512` repeating the first file; and `releaseDate`. Copies already installed read it, so a later release keeps the names and the form.
 - The fuses are set in the builder config, which writes them into each platform's Electron binary before it is signed.
 
 ## Testing Decisions
@@ -210,7 +234,6 @@ Applies to: the same builds as mac-distribution::CON-006. Read from each built E
 - A quiet mode, or any other test-only input, for an installed copy: an accepted seam is a launch input like any other (ADR-0024).
 - A packaging check of the refusal for the Mac App Store and Windows builds: the packaging asset covers macOS Developer ID builds only.
 - Windows code signing.
-- Changing which tag suffixes count as prereleases.
 - A partial release (publishing the architectures that passed when another failed).
 - Release notes; their macOS section follows the cross-project release rules.
 

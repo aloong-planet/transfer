@@ -48,3 +48,4 @@ The files named without a link in the Sources of older entries (such as `https-m
 | [0027](0027-ios-background-transfers-and-notifications.md) | iPhone transfers go on as a continued background task, and notifications use Apple's local push | Accepted |
 | [0028](0028-resume-transfers-by-receiver-offset.md) | An interrupted transfer resumes from what the receiver holds, through Transfer's own extension of the protocol | Accepted |
 | [0029](0029-texts-and-attachments-in-separate-lanes.md) | Texts and attachments go to a device in two lanes, and the receiver takes a text while it takes files | Accepted |
+| [0030](0030-app-updates-from-github-releases.md) | Installed copies update themselves from GitHub Releases, offered rather than pushed | Accepted |

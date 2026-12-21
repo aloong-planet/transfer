@@ -30,7 +30,7 @@ window.PROTOTYPE_COPY = {
     updateReady: '版本 {version} 已下载(点击安装并重启)',
     updateInstalling: '正在安装更新…',
     confirmTitle: '安装更新会中断传输',
-    confirmBody: '有文件正在传输。安装更新会重启 Transfer,这些文件会中断,需要重新发送。',
+    confirmBody: '有文件还没传完。安装更新会重启 Transfer,这些文件会中断,需要重新发送。',
     confirmInstall: '安装并重启'
   },
   en: {
@@ -56,7 +56,7 @@ window.PROTOTYPE_COPY = {
     updateReady: 'Version {version} is downloaded (click to install and restart)',
     updateInstalling: 'Installing update…',
     confirmTitle: 'Installing will interrupt transfers',
-    confirmBody: 'Files are being transferred. Installing the update restarts Transfer and interrupts them; they will have to be sent again.',
+    confirmBody: 'Some files have not finished transferring. Installing the update restarts Transfer and interrupts them; they will have to be sent again.',
     confirmInstall: 'Install and Restart'
   }
 }

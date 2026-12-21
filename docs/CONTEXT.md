@@ -34,6 +34,12 @@ _Avoid_: 与"本机名"混淆——`device:setAlias` 改**本机名**(identity.j
 **alias / defaultAlias / hasCustomAlias**: `alias` = 合并后的**显示名**(备注优先);`defaultAlias` = 对端广播的原始默认名;`hasCustomAlias` = main 显式下发的布尔。
 _Avoid_: 用 `alias !== defaultAlias` 判断"有无备注"——备注可以与默认名相同,必须用 `hasCustomAlias`。
 
+**应用更新(app update)**: 比正在运行的版本新、且属于这份安装所在渠道的 GitHub 发布(app-update::US-004)。不是安装它的那个动作。
+_Avoid_: 新版本(未必属于本渠道)
+
+**更新包**: 已安装的 app 自己下载来更新自己的文件(mac-distribution::REQ-007)。不是人从官网下载的安装包:两者文件名不同,只有安装包计入下载次数。
+_Avoid_: 安装包
+
 **overlay**: 截图选区窗口。懒建后**常驻复用**,只 hide/show 不重建;会变的状态(如语言)靠加载时注初值 + 广播事件热更(见 ADR-0009)。
 _Avoid_: "每次打开重新加载"——错误假设,曾因此出 bug。
 
