@@ -11,6 +11,7 @@ import { addUnread, removeUnread, shouldCountUnread, totalUnread } from '@shared
 import { OFFLINE_KEEP_PRESETS } from '@shared/offline-keep'
 import { isTerminal, isTransferring, canRespond, canResend } from '@shared/message'
 import type { ErrorReason } from '@shared/message'
+import { isUpdateInFlight, updateAction, updateLineText, type UpdateState } from '@shared/update'
 import { failedLabelKey } from '@shared/i18n/failed-label'
 import { regionFormatFromSearch, regionFormats, type RegionFormats } from '@shared/i18n/region-format'
 import type {
@@ -20,10 +21,12 @@ import type {
   ProgressPayload,
   PreparingPayload,
   ReceiveDirInfo,
+  UpdatesView,
   LangPref
 } from '@shared/ipc'
 import { ErrorBoundary } from './ErrorBoundary'
 import { useI18n } from './i18n'
+import { useUpdates, useUpdatesRequest } from './use-updates'
 import type { TFn } from '@shared/i18n/t'
 import type { TKey } from '@shared/i18n/dict'
 import {
@@ -45,6 +48,8 @@ import {
   FileIcon,
   RadarIcon,
   MessageCircleIcon,
+  DownloadIcon,
+  LoaderCircleIcon,
   SendIcon, ChevronDownIcon } from './icons'
 import { fmtDuration, fmtSpeed, nextSpeed, type SpeedSample } from './transfer-stats'
 
@@ -110,6 +115,24 @@ export function App(): JSX.Element {
     })
   }, [])
   const [showSettings, setShowSettings] = useState(false)
+  const { updates, setAutoCheck } = useUpdates()
+  /** Counts the requests to show the Updates section while Settings is open, so that each one scrolls to it; 0: none */
+  const [updatesRequest, setUpdatesRequest] = useState(0)
+  useUpdatesRequest(
+    useCallback(() => {
+      setShowSettings(true)
+      setUpdatesRequest((n) => n + 1)
+    }, [])
+  )
+  const closeSettings = (): void => {
+    setShowSettings(false)
+    setUpdatesRequest(0)
+  }
+  /** The confirmation before an install that would interrupt files (app-update::REQ-002) */
+  const [confirmingInstall, setConfirmingInstall] = useState(false)
+  const installUpdate = async (): Promise<void> => {
+    if ((await window.transfer.installUpdate(false)) === 'needsConfirmation') setConfirmingInstall(true)
+  }
   const [view, setView] = useState<'chat' | 'downloads'>('chat')
   const [auto, setAuto] = useState<AutoAcceptSettings>({ enabled: false, maxBytes: 100 * 1024 * 1024 })
   // 每个对端的未读数(app 内角标 + 总数驱动 Dock)。正在看该会话时清零。
@@ -266,6 +289,8 @@ export function App(): JSX.Element {
           }}
           onShowDownloads={() => setView('downloads')}
           onOpenSettings={() => setShowSettings(true)}
+          update={updates?.state ?? null}
+          onInstallUpdate={installUpdate}
         />
       </ErrorBoundary>
       <div style={S.main}>
@@ -289,11 +314,24 @@ export function App(): JSX.Element {
       {showSettings && (
         <SettingsModal
           value={auto}
-          onClose={() => setShowSettings(false)}
+          updates={updates}
+          updatesRequest={updatesRequest}
+          onSetAutoCheck={setAutoCheck}
+          onInstallUpdate={installUpdate}
+          onClose={closeSettings}
           onSave={async (s) => {
             const next = await window.transfer.setAutoAccept(s)
             setAuto(next)
-            setShowSettings(false)
+            closeSettings()
+          }}
+        />
+      )}
+      {confirmingInstall && (
+        <InstallConfirm
+          onCancel={() => setConfirmingInstall(false)}
+          onInstall={() => {
+            setConfirmingInstall(false)
+            void window.transfer.installUpdate(true)
           }}
         />
       )}
@@ -316,8 +354,11 @@ function Sidebar(props: {
   onPick: (fp: string) => void
   onShowDownloads: () => void
   onOpenSettings: () => void
+  /** Null until main has answered */
+  update: UpdateState | null
+  onInstallUpdate: () => void
 }): JSX.Element {
-  const { identity, devices, peer, view, unread, themePref, onCycleTheme, onPick, onShowDownloads, onOpenSettings } = props
+  const { identity, devices, peer, view, unread, themePref, onCycleTheme, onPick, onShowDownloads, onOpenSettings, update, onInstallUpdate } = props
   const { t } = useI18n()
   const online = devices.filter((d) => d.status !== 'offline')
   const offline = devices.filter((d) => d.status === 'offline')
@@ -471,6 +512,7 @@ function Sidebar(props: {
       <div style={S.brand}>
         <strong style={S.brandName}>Transfer</strong>
         <div style={{ display: 'flex', gap: 2 }}>
+          {update && <UpdateButton update={update} onInstall={onInstallUpdate} />}
           {/* data-testid:给 e2e 用的语言无关定位锚。界面语言跟随系统,按 title 文案定位会随
               运行机器的语言变红,不是被测行为的问题。不可见,不影响用户。 */}
           <button
@@ -1333,8 +1375,154 @@ function ShortcutRecorder(): JSX.Element {
   )
 }
 
+/**
+ * The update button (app-update::REQ-001): there while an update is on its way, and a button only once it can be installed.
+ */
+function UpdateButton(props: { update: UpdateState; onInstall: () => void }): JSX.Element | null {
+  const { t } = useI18n()
+  const { phase, version, progress } = props.update
+  if (!isUpdateInFlight(phase)) return null
+  if (phase === 'ready') {
+    const name = t('update.ready', { version: version ?? '' })
+    return (
+      <button
+        className="tf-update-btn"
+        data-testid="btn-update"
+        style={{ ...S.updateBox, cursor: 'pointer' }}
+        title={name}
+        aria-label={name}
+        onClick={props.onInstall}
+      >
+        <span className="tf-update-dot" style={S.updateDot}>
+          <DownloadIcon size={12} />
+        </span>
+      </button>
+    )
+  }
+  const downloading = phase === 'downloading'
+  const name = downloading ? t('update.downloading', { percent: progress }) : t('update.installing')
+  return (
+    <span data-testid="btn-update" role="img" style={S.updateBox} title={name} aria-label={name}>
+      <span className="tf-update-dot" style={S.updateDot}>
+        {downloading ? (
+          <ProgressRing percent={progress} />
+        ) : (
+          <span className="tf-update-spin">
+            <LoaderCircleIcon size={13} />
+          </span>
+        )}
+      </span>
+    </span>
+  )
+}
+
+/** A ring filled clockwise from the top; a drawing of the progress, not an icon */
+function ProgressRing(props: { percent: number }): JSX.Element {
+  const r = 7
+  const length = 2 * Math.PI * r
+  return (
+    <svg width={14} height={14} viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth={2.4}>
+      <circle cx={9} cy={9} r={r} opacity={0.35} />
+      <circle
+        cx={9}
+        cy={9}
+        r={r}
+        strokeLinecap="round"
+        strokeDasharray={length}
+        strokeDashoffset={length * (1 - props.percent / 100)}
+        transform="rotate(-90 9 9)"
+        style={{ transition: 'stroke-dashoffset 0.3s linear' }}
+      />
+    </svg>
+  )
+}
+
+/** Asked before an install while a file has not finished (app-update::REQ-002); it covers Settings when that is open */
+function InstallConfirm(props: { onCancel: () => void; onInstall: () => void }): JSX.Element {
+  const { t } = useI18n()
+  return (
+    <div style={S.modalMask} data-testid="install-confirm-mask" onClick={props.onCancel}>
+      <div
+        role="alertdialog"
+        aria-modal
+        aria-labelledby="install-confirm-title"
+        aria-describedby="install-confirm-body"
+        style={S.confirm}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <h3 id="install-confirm-title" style={S.confirmTitle}>
+          {t('update.confirm.title')}
+        </h3>
+        <p id="install-confirm-body" style={S.confirmBody}>
+          {t('update.confirm.body')}
+        </p>
+        <div style={S.modalActions}>
+          <button autoFocus onClick={props.onCancel} style={S.btn}>
+            {t('common.cancel')}
+          </button>
+          <button onClick={props.onInstall} style={{ ...S.btn, ...S.btnPrimary }}>
+            {t('update.confirm.install')}
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+/** The Updates section of Settings (app-update::REQ-003, REQ-004, REQ-006). All of it takes effect at once, without Save */
+function UpdatesSection(props: {
+  updates: UpdatesView
+  onSetAutoCheck: (on: boolean) => void
+  onInstall: () => void
+}): JSX.Element {
+  const { t } = useI18n()
+  const { copy, version, autoCheck, state } = props.updates
+  const { action, enabled } = updateAction(state.phase)
+  const line = updateLineText(props.updates)
+  return (
+    <section data-testid="updates-section">
+      <div style={S.settingSectionTitle}>{t('settings.sectionUpdates')}</div>
+      {copy === 'self' && (
+        <>
+          <label style={S.settingRow}>
+            <input type="checkbox" checked={autoCheck} onChange={(e) => props.onSetAutoCheck(e.target.checked)} />
+            {t('settings.update.auto')}
+          </label>
+          <div style={S.langHint}>{t('settings.update.autoHint')}</div>
+        </>
+      )}
+      <div style={S.settingRow}>
+        <span>{t('settings.update.currentVersion')}</span>
+        <span style={{ fontVariantNumeric: 'tabular-nums' }}>{version}</span>
+      </div>
+      {copy === 'self' && (
+        <div style={{ ...S.receiveDirActions, alignItems: 'baseline' }}>
+          <button
+            className="tf-link-btn"
+            style={{ flexShrink: 0 }}
+            disabled={!enabled}
+            onClick={() => (action === 'install' ? props.onInstall() : void window.transfer.checkForUpdates())}
+          >
+            {action === 'install' ? t('settings.update.installNow') : t('settings.update.checkNow')}
+          </button>
+          <span role="status" style={{ fontSize: 12, color: line?.danger ? 'var(--danger)' : 'var(--ink-2)' }}>
+            {line && t(line.key, line.version === undefined ? undefined : { version: line.version })}
+          </span>
+        </div>
+      )}
+      {copy === 'store' && <div style={S.langHint}>{t('settings.update.byStore')}</div>}
+      {copy === 'source' && <div style={S.langHint}>{t('settings.update.fromSource')}</div>}
+    </section>
+  )
+}
+
 function SettingsModal(props: {
   value: AutoAcceptSettings
+  updates: UpdatesView | null
+  /** A change asks for the Updates section to be scrolled into view; 0: Settings was opened as usual */
+  updatesRequest: number
+  onSetAutoCheck: (on: boolean) => void
+  onInstallUpdate: () => void
   onClose: () => void
   onSave: (s: Partial<AutoAcceptSettings>) => void
 }): JSX.Element {
@@ -1349,146 +1537,164 @@ function SettingsModal(props: {
     window.transfer.getReceiveDir().then(setRecvDir)
     window.transfer.getOfflineKeep().then(setOfflineKeep)
   }, [])
+  // The Updates section is the last one, so the end of the rows shows it. Again once the receive folder is known: its
+  // notice makes the rows above taller.
+  const rowsRef = useRef<HTMLDivElement | null>(null)
+  const rowsComplete = recvDir !== null && props.updates !== null
+  useLayoutEffect(() => {
+    const rows = rowsRef.current
+    if (props.updatesRequest > 0 && rows) rows.scrollTop = rows.scrollHeight
+  }, [props.updatesRequest, rowsComplete])
   return (
     <div style={S.modalMask} onClick={props.onClose}>
-      <div style={S.modal} onClick={(e) => e.stopPropagation()}>
-        <h3 style={{ marginTop: 0 }}>{t('settings.title')}</h3>
+      <div style={S.settings} data-testid="settings" onClick={(e) => e.stopPropagation()}>
+        <h3 style={S.settingsTitle}>{t('settings.title')}</h3>
 
-        <div style={S.settingSectionTitle}>{t('settings.sectionReceive')}</div>
-        <label style={S.settingRow}>
-          <input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} />
-          {t('settings.autoAcceptLabel')}
-        </label>
-        <label style={{ ...S.settingRow, opacity: enabled ? 1 : 0.5 }}>
-          {t('settings.maxSizeLabel')}
-          <input
-            type="number"
-            value={mb}
-            disabled={!enabled}
-            onChange={(e) => setMb(Math.max(0, Number(e.target.value)))}
-            style={S.numInput}
-          />
-          MB
-        </label>
+        <div ref={rowsRef} style={S.settingsRows} data-testid="settings-rows">
+          <div style={{ ...S.settingSectionTitle, marginTop: 0 }}>{t('settings.sectionReceive')}</div>
+          <label style={S.settingRow}>
+            <input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} />
+            {t('settings.autoAcceptLabel')}
+          </label>
+          <label style={{ ...S.settingRow, opacity: enabled ? 1 : 0.5 }}>
+            {t('settings.maxSizeLabel')}
+            <input
+              type="number"
+              value={mb}
+              disabled={!enabled}
+              onChange={(e) => setMb(Math.max(0, Number(e.target.value)))}
+              style={S.numInput}
+            />
+            MB
+          </label>
 
-        <div style={S.settingSectionTitle}>{t('settings.sectionStorage')}</div>
-        <div style={S.storageRow}>
-          <span style={S.storageLabel}>{t('settings.receiveDirLabel')}</span>
+          <div style={S.settingSectionTitle}>{t('settings.sectionStorage')}</div>
+          <div style={S.storageRow}>
+            <span style={S.storageLabel}>{t('settings.receiveDirLabel')}</span>
+            {/*
+              <bdi> 隔离文本方向。外层 storagePath 是 direction:rtl —— 那是为了让省略号落在
+              **左边**(路径太长时省掉前缀、保留末尾的文件夹名,信息量在末尾)。代价是开头的 "/"
+              属中性字符,会被双向算法重排到末尾,显示成 "Users/me/Downloads/"。
+              包一层 bdi 让路径自成左到右段落,截断仍归外层管。
+              改成整体左到右不行:省略号会跟着跑到右边,把末尾文件夹名截掉。
+            */}
+            <span style={S.storagePath} title={recvDir?.path ?? ''}>
+              <bdi>{recvDir?.path ?? '…'}</bdi>
+            </span>
+            <button
+              className="tf-icon-btn"
+              data-testid="btn-open-receive-dir"
+              style={S.storageIconBtn}
+              title={t('settings.openFolderTitle')}
+              onClick={() => window.transfer.openReceiveDir()}
+            >
+              <FolderOpenIcon size={15} />
+            </button>
+          </div>
           {/*
-            <bdi> 隔离文本方向。外层 storagePath 是 direction:rtl —— 那是为了让省略号落在
-            **左边**(路径太长时省掉前缀、保留末尾的文件夹名,信息量在末尾)。代价是开头的 "/"
-            属中性字符,会被双向算法重排到末尾,显示成 "Users/me/Downloads/"。
-            包一层 bdi 让路径自成左到右段落,截断仍归外层管。
-            改成整体左到右不行:省略号会跟着跑到右边,把末尾文件夹名截掉。
+            三个操作都**立即生效**,不跟随本页的「保存」——与同页的语言、离线设备保留一致。
+            「保存」只管自动接收开关与大小上限。
           */}
-          <span style={S.storagePath} title={recvDir?.path ?? ''}>
-            <bdi>{recvDir?.path ?? '…'}</bdi>
-          </span>
-          <button
-            className="tf-icon-btn"
-            data-testid="btn-open-receive-dir"
-            style={S.storageIconBtn}
-            title={t('settings.openFolderTitle')}
-            onClick={() => window.transfer.openReceiveDir()}
-          >
-            <FolderOpenIcon size={15} />
-          </button>
-        </div>
-        {/*
-          三个操作都**立即生效**,不跟随本页的「保存」——与同页的语言、离线设备保留一致。
-          「保存」只管自动接收开关与大小上限。
-        */}
-        <div style={S.receiveDirActions}>
-          <button
-            className="tf-link-btn"
-            data-testid="btn-change-receive-dir"
-            onClick={async () => {
-              // changed 由 main 判定:只有它同时看得到改动前后的选择。
-              // 在这儿比较展示路径也能得出近似答案,但那是第二处判定,会与 main 的口径漂移。
-              const { info, changed } = await window.transfer.pickReceiveDir()
-              setRecvDir(info)
-              setJustMoved(changed)
-            }}
-          >
-            {t('settings.receiveDir.change')}
-          </button>
-          {/* 已经是默认目录时不出现:那个按钮点了什么也不会发生 */}
-          {recvDir && !recvDir.isDefault && (
+          <div style={S.receiveDirActions}>
             <button
               className="tf-link-btn"
-              data-testid="btn-reset-receive-dir"
+              data-testid="btn-change-receive-dir"
               onClick={async () => {
-                setRecvDir(await window.transfer.resetReceiveDir())
-                setJustMoved(false)
+                // changed 由 main 判定:只有它同时看得到改动前后的选择。
+                // 在这儿比较展示路径也能得出近似答案,但那是第二处判定,会与 main 的口径漂移。
+                const { info, changed } = await window.transfer.pickReceiveDir()
+                setRecvDir(info)
+                setJustMoved(changed)
               }}
             >
-              {t('settings.receiveDir.reset')}
+              {t('settings.receiveDir.change')}
             </button>
+            {/* 已经是默认目录时不出现:那个按钮点了什么也不会发生 */}
+            {recvDir && !recvDir.isDefault && (
+              <button
+                className="tf-link-btn"
+                data-testid="btn-reset-receive-dir"
+                onClick={async () => {
+                  setRecvDir(await window.transfer.resetReceiveDir())
+                  setJustMoved(false)
+                }}
+              >
+                {t('settings.receiveDir.reset')}
+              </button>
+            )}
+          </div>
+          {recvDir?.notice && (
+            <div style={S.receiveDirNotice} data-testid="receive-dir-notice">
+              <TriangleAlertIcon size={14} />
+              <div>
+                <div style={S.receiveDirNoticeTitle}>{t('settings.receiveDir.noticeTitle')}</div>
+                <div style={S.receiveDirNoticeBody}>{t('settings.receiveDir.noticeBody')}</div>
+                <button
+                  className="tf-link-btn tf-link-btn-warn"
+                  data-testid="btn-dismiss-receive-dir-notice"
+                  style={S.receiveDirDismiss}
+                  onClick={async () => setRecvDir(await window.transfer.dismissReceiveDirNotice())}
+                >
+                  {t('settings.receiveDir.dismiss')}
+                </button>
+              </div>
+            </div>
+          )}
+          {justMoved && (
+            <div style={S.receiveDirMoved} data-testid="receive-dir-moved">
+              {t('settings.receiveDir.movedNote')}
+            </div>
+          )}
+
+          <div style={S.settingSectionTitle}>{t('settings.sectionShortcut')}</div>
+          <ShortcutRecorder />
+
+          <div style={S.settingSectionTitle}>{t('settings.sectionDiscovery')}</div>
+          <div style={S.settingRow}>
+            <span style={S.storageLabel}>{t('settings.offlineKeepLabel')}</span>
+            <select
+              value={offlineKeep ?? ''}
+              disabled={offlineKeep === null}
+              onChange={(e) => {
+                const minutes = Number(e.target.value)
+                setOfflineKeep(minutes)
+                void window.transfer.setOfflineKeep(minutes).then(setOfflineKeep)
+              }}
+              style={S.langSelect}
+            >
+              {OFFLINE_KEEP_PRESETS.map((p) => (
+                <option key={p.minutes} value={p.minutes}>
+                  {t(p.labelKey as TKey)}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div style={S.langHint}>{t('settings.offlineKeepHint')}</div>
+
+          <div style={S.settingSectionTitle}>{t('settings.sectionLanguage')}</div>
+          <div style={S.settingRow}>
+            <select
+              value={langPref}
+              onChange={(e) => setLangPref(e.target.value as LangPref)}
+              style={S.langSelect}
+            >
+              <option value="system">{t('settings.lang.system')}</option>
+              <option value="zh">{t('settings.lang.zh')}</option>
+              <option value="en">{t('settings.lang.en')}</option>
+            </select>
+          </div>
+          {langPref === 'system' && <div style={S.langHint}>{t('settings.lang.systemHint')}</div>}
+
+          {props.updates && (
+            <UpdatesSection
+              updates={props.updates}
+              onSetAutoCheck={props.onSetAutoCheck}
+              onInstall={props.onInstallUpdate}
+            />
           )}
         </div>
-        {recvDir?.notice && (
-          <div style={S.receiveDirNotice} data-testid="receive-dir-notice">
-            <TriangleAlertIcon size={14} />
-            <div>
-              <div style={S.receiveDirNoticeTitle}>{t('settings.receiveDir.noticeTitle')}</div>
-              <div style={S.receiveDirNoticeBody}>{t('settings.receiveDir.noticeBody')}</div>
-              <button
-                className="tf-link-btn tf-link-btn-warn"
-                data-testid="btn-dismiss-receive-dir-notice"
-                style={S.receiveDirDismiss}
-                onClick={async () => setRecvDir(await window.transfer.dismissReceiveDirNotice())}
-              >
-                {t('settings.receiveDir.dismiss')}
-              </button>
-            </div>
-          </div>
-        )}
-        {justMoved && (
-          <div style={S.receiveDirMoved} data-testid="receive-dir-moved">
-            {t('settings.receiveDir.movedNote')}
-          </div>
-        )}
 
-        <div style={S.settingSectionTitle}>{t('settings.sectionShortcut')}</div>
-        <ShortcutRecorder />
-
-        <div style={S.settingSectionTitle}>{t('settings.sectionDiscovery')}</div>
-        <div style={S.settingRow}>
-          <span style={S.storageLabel}>{t('settings.offlineKeepLabel')}</span>
-          <select
-            value={offlineKeep ?? ''}
-            disabled={offlineKeep === null}
-            onChange={(e) => {
-              const minutes = Number(e.target.value)
-              setOfflineKeep(minutes)
-              void window.transfer.setOfflineKeep(minutes).then(setOfflineKeep)
-            }}
-            style={S.langSelect}
-          >
-            {OFFLINE_KEEP_PRESETS.map((p) => (
-              <option key={p.minutes} value={p.minutes}>
-                {t(p.labelKey as TKey)}
-              </option>
-            ))}
-          </select>
-        </div>
-        <div style={S.langHint}>{t('settings.offlineKeepHint')}</div>
-
-        <div style={S.settingSectionTitle}>{t('settings.sectionLanguage')}</div>
-        <div style={S.settingRow}>
-          <select
-            value={langPref}
-            onChange={(e) => setLangPref(e.target.value as LangPref)}
-            style={S.langSelect}
-          >
-            <option value="system">{t('settings.lang.system')}</option>
-            <option value="zh">{t('settings.lang.zh')}</option>
-            <option value="en">{t('settings.lang.en')}</option>
-          </select>
-        </div>
-        {langPref === 'system' && <div style={S.langHint}>{t('settings.lang.systemHint')}</div>}
-
-        <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end', marginTop: 16 }}>
+        <div style={{ ...S.modalActions, padding: '0 24px' }}>
           <button onClick={props.onClose} style={S.btn}>
             {t('common.cancel')}
           </button>
@@ -1563,6 +1769,10 @@ const S: Record<string, React.CSSProperties> = {
   brandName: { fontSize: 15, fontWeight: 640, letterSpacing: '-0.01em' },
   // background 不写在这里:它由 .tf-icon-btn 给(内联会压死该 class 的 :hover,见 theme.css)
   iconBtn: { border: 'none', fontSize: 14, cursor: 'pointer', color: 'var(--muted)', width: 26, height: 26, borderRadius: 7, display: 'grid', placeItems: 'center' },
+  // The box of the icons beside it, so that they keep their places when it comes and goes. No background: the circle in it,
+  // coloured by .tf-update-dot, is the button's look
+  updateBox: { width: 26, height: 26, padding: 0, border: 0, background: 'none', display: 'grid', placeItems: 'center', cursor: 'default' },
+  updateDot: { width: 20, height: 20, borderRadius: '50%', display: 'grid', placeItems: 'center' },
   self: { fontSize: 11, color: 'var(--muted)', margin: '3px 0 14px' },
   devHeader: { fontSize: 10, textTransform: 'uppercase', letterSpacing: '0.07em', color: 'var(--muted)', margin: '12px 4px 5px' },
   hint: { color: 'var(--muted)', fontSize: 12.5, padding: 8, lineHeight: 1.5 },
@@ -1707,8 +1917,17 @@ const S: Record<string, React.CSSProperties> = {
   inputIconBtn: { width: 34, height: 34, border: 'none', background: 'none', cursor: 'pointer', opacity: 0.55, display: 'grid', placeItems: 'center', padding: 0, color: 'var(--ink)', flexShrink: 0 },
   textarea: { flex: 1, border: '1px solid var(--line-strong)', borderRadius: 10, padding: '8px 12px', fontSize: 13, resize: 'none', fontFamily: 'inherit', maxHeight: 120, background: 'var(--bg)', color: 'var(--ink)', outline: 'none' },
   sendBtn: { width: 34, height: 34, border: 'none', borderRadius: '50%', background: 'var(--accent-soft)', color: 'var(--accent)', cursor: 'pointer', fontSize: 14, display: 'grid', placeItems: 'center', flexShrink: 0 },
-  modalMask: { position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.4)', display: 'flex', alignItems: 'center', justifyContent: 'center', backdropFilter: 'blur(2px)' },
-  modal: { background: 'var(--card)', color: 'var(--ink)', borderRadius: 14, padding: 24, width: 380, border: '1px solid var(--line)', boxShadow: 'var(--shadow-md)' },
+  // Above the full-size picture and its menu (2000, 2001): the application menu can open Settings over them
+  modalMask: { position: 'fixed', inset: 0, zIndex: 2002, background: 'rgba(0,0,0,0.4)', display: 'flex', alignItems: 'center', justifyContent: 'center', backdropFilter: 'blur(2px)' },
+  // Settings: the title and the buttons stay, the rows between them scroll (app-update::REQ-003/AC-05). The scrollbar's 9px
+  // come out of the rows' right padding and are kept free without a scrollbar too, so the rows never change their width.
+  settings: { background: 'var(--card)', color: 'var(--ink)', borderRadius: 14, padding: '24px 0', width: 430, maxHeight: 'calc(100% - 32px)', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', border: '1px solid var(--line)', boxShadow: 'var(--shadow-md)' },
+  settingsTitle: { margin: '0 0 16px', padding: '0 24px' },
+  settingsRows: { overflowY: 'auto', scrollbarGutter: 'stable', padding: '0 15px 0 24px', minHeight: 0 },
+  modalActions: { display: 'flex', gap: 8, justifyContent: 'flex-end', marginTop: 16 },
+  confirm: { background: 'var(--card)', color: 'var(--ink)', borderRadius: 14, padding: 24, width: 340, boxSizing: 'border-box', border: '1px solid var(--line)', boxShadow: 'var(--shadow-md)' },
+  confirmTitle: { fontSize: 14, margin: '0 0 8px' },
+  confirmBody: { margin: 0, lineHeight: 1.55, color: 'var(--ink-2)' },
   settingRow: { display: 'flex', alignItems: 'center', gap: 8, margin: '10px 0', fontSize: 13 },
   settingSectionTitle: { fontSize: 12, fontWeight: 600, color: 'var(--muted)', letterSpacing: '0.03em', margin: '16px 0 4px' },
   storageRow: { display: 'flex', alignItems: 'center', gap: 6, margin: '8px 0', fontSize: 12 },

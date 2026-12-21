@@ -130,6 +130,26 @@ export function SettingsIcon(props: { size?: number }): JSX.Element {
   )
 }
 
+/** Lucide download: the update button once the update is downloaded */
+export function DownloadIcon(props: { size?: number }): JSX.Element {
+  return (
+    <Icon size={props.size}>
+      <path d="M12 15V3" />
+      <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+      <path d="m7 10 5 5 5-5" />
+    </Icon>
+  )
+}
+
+/** Lucide loader-circle: the update button while the update installs */
+export function LoaderCircleIcon(props: { size?: number }): JSX.Element {
+  return (
+    <Icon size={props.size}>
+      <path d="M21 12a9 9 0 1 1-6.219-8.56" />
+    </Icon>
+  )
+}
+
 /** Lucide paperclip(发送文件) */
 export function PaperclipIcon(props: { size?: number }): JSX.Element {
   return (
