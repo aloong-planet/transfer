@@ -188,6 +188,7 @@ On the desktop and on the iPhone alike, with every receiver:
 | 首个协商请求到达 | 创建挂起会话,在聊天流里问用户,占用单会话锁 | 〔测〕 |
 | 会话占用期间,**别的设备**再来发文件 | 返回 busy(409),不打断进行中的会话 | 〔测〕 |
 | 会话占用期间,**同一设备同一身份**重试文件请求 | 覆盖旧的挂起会话,不返回 409;同一设备发来的文本不算重试(transfer-chat::REQ-016/AC-03) | 〔测〕 |
+| The request such a retry replaced | Its files show 已过期 / Expired at once, without 接收 / Accept and 拒绝 / Decline, on the desktop and on the iPhone alike; the new request is asked about | 〔测〕 |
 | 用户全部接受 | 为每个文件各发一个 token,进入传输态 | 〔测〕 |
 | 用户**部分**接受 | 只为被接受的文件发 token;待收集合 = 拿到 token 的那批,**不是**请求列表全集 | 〔测〕 |
 | 用户拒绝 | 403,立即清理会话 | 〔测〕 |

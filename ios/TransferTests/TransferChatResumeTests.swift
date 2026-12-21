@@ -178,6 +178,30 @@ extension WholeApp {
             #expect(!FileManager.default.fileExists(atPath: held.path))
         }
 
+        // transfer-chat section A on the phone as receiver: a request from the same sender that replaces the one still
+        // asked about closes that ask at once as expired, and the new one is asked about
+        @Test func aRetryOfTheSameSenderClosesTheEarlierAskAsExpired() async throws {
+            let model = AppModel(usesMulticast: false)
+            let autoAccept = model.autoAccept
+            model.autoAccept = false
+            defer { model.autoAccept = autoAccept }
+            model.enterForeground()
+            defer { model.enterBackground() }
+            try await until("the phone's server") { model.isRunning }
+            let own = DeviceInfo(alias: "Sender", fingerprint: "retry-ask-sender", port: 1, protocol: "https")
+            let sender = RawSender(port: model.port, as: own)
+            let asks = { model.conversation(own.fingerprint) }
+            defer { for message in asks() { model.remove(message) } }
+            let data = Data(repeating: 1, count: 10)
+            let first = Task { try? await sender.prepare(data) }
+            try await until("the first ask") { asks().count == 1 }
+            let second = Task { try? await sender.prepare(data) }
+            try await until("the second ask") { asks().count == 2 }
+            #expect(asks().map(\.status) == [.expired, .awaitingAnswer])
+            model.answerIncoming(accept: false)
+            _ = await (first.value, second.value)
+        }
+
         // transfer-chat::REQ-012/AC-08 on the phone as receiver: a file that arrived whole is answered as arrived to its
         // sender after its transfer ended and the app started again, and its confirmation is taken
         @Test func aFileThatArrivedWholeIsAnsweredAsArrivedAfterARestart() async throws {

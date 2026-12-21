@@ -408,6 +408,11 @@ export class ChatService {
     })
   }
 
+  /** The ask was replaced by the same device's new request: it ends as one nobody answered (transfer-chat section A) */
+  expireAsk(transferId: string): void {
+    this.finishPending(transferId, 'expired')
+  }
+
   /** 用户在聊天流点接收/拒绝(IPC message:respond)。重复/过期静默忽略。 */
   respond(transferId: string, accept: boolean): void {
     this.finishPending(transferId, accept ? 'accept' : 'reject')
