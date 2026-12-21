@@ -45,6 +45,9 @@ describe('SessionManager', () => {
       files: filesOf('f1')
     })
     expect(retry.kind).toBe('ask')
+    // the retry names the ask it replaced, which the first request, replacing nothing, does not
+    expect(first).not.toHaveProperty('replaced')
+    expect(retry).toMatchObject({ replaced: first.kind === 'ask' ? first.transferId : 'no first ask' })
     // 新 transferId 覆盖旧的:用旧 transferId 响应应失效
     if (first.kind === 'ask' && retry.kind === 'ask') {
       expect(sm.respond(first.transferId, true).kind).toBe('rejected')
