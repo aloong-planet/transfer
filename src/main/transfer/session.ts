@@ -73,7 +73,8 @@ export type ResumeAnswer =
 
 // ── prepare-upload 决策结果 ────────────────────────────────
 export type PrepareDecision =
-  | { kind: 'ask'; transferId: string } // 新 PENDING,需向用户弹框
+  // 新 PENDING,需向用户弹框; `replaced`: the ask of the same device's earlier request that this one replaced
+  | { kind: 'ask'; transferId: string; replaced?: string }
   | { kind: 'busy' } // 409:已有别的设备的会话
 
 // ── 用户响应结果 ──────────────────────────────────────────
@@ -90,15 +91,39 @@ export type RespondResult =
 
 // ── upload 校验结果 ───────────────────────────────────────
 export type UploadDecision =
-  | { kind: 'accept'; fileMeta: FileMeta; alreadyReceived: boolean; peerFp: string }
+  | { kind: 'accept'; alreadyReceived: false; fileMeta: FileMeta; peerFp: string }
+  | { kind: 'accept'; alreadyReceived: true } // the file arrived whole: the body is discarded
   | { kind: 'reject'; status: 403 | 409 }
+
+/**
+ * A file that arrived whole from a sender that resumes, kept so that its sender, should the answer to its
+ * upload be lost, learns that it arrived (transfer-chat::REQ-012/AC-08)
+ */
+export interface KeptReceipt {
+  sessionId: string
+  fileId: string
+  token: string
+  /** Answered as `Upload-Offset` */
+  size: number
+  /** When its transfer stopped or ended, from which its 24 hours count; null while the transfer goes on */
+  endedAt: number | null
+}
+
+/** Told of every change to the kept receipts, so that they outlive a restart (the table `kept_receipts`) */
+export interface ReceiptListener {
+  kept(receipt: KeptReceipt): void
+  /** Every receipt of this transfer now counts from `endedAt`; null: the transfer goes on again */
+  ended(sessionId: string, endedAt: number | null): void
+  dropped(sessionId: string, fileId: string): void
+}
 
 export interface SessionManagerOpts {
   now: () => number
   dialogTimeoutMs?: number
   idleTimeoutMs?: number
-  /** How long a waiting transfer waits (transfer-chat::REQ-012/AC-05) */
+  /** How long a waiting transfer waits (transfer-chat::REQ-012/AC-05), and how long a receipt is kept (AC-08) */
   waitMaxMs?: number
+  receipts?: ReceiptListener
 }
 
 /**
@@ -118,6 +143,9 @@ export class SessionManager {
    * one learns it with 410 (transfer-chat::REQ-012/AC-06) until that transfer's 24 hours are over
    */
   private readonly cancelled = new Map<string, { token: string; stoppedAt: number }>()
+  /** Files that arrived whole, by sessionId and fileId, until 24 hours from their `endedAt` are over (transfer-chat::REQ-012/AC-08) */
+  private readonly receipts = new Map<string, KeptReceipt>()
+  private readonly receiptListener: ReceiptListener | undefined
   private readonly now: () => number
   private readonly dialogTimeoutMs: number
   private readonly idleTimeoutMs: number
@@ -128,6 +156,7 @@ export class SessionManager {
     this.dialogTimeoutMs = opts.dialogTimeoutMs ?? T_ACCEPT_MS
     this.idleTimeoutMs = opts.idleTimeoutMs ?? T_IDLE_MS
     this.waitMaxMs = opts.waitMaxMs ?? T_WAIT_MAX_MS
+    this.receiptListener = opts.receipts
   }
 
   /** 当前会话快照(测试/调试用) */
@@ -140,12 +169,14 @@ export class SessionManager {
    * 同 IP+fingerprint 的重试会覆盖旧 PENDING(DESIGN §5 H3)。
    */
   onPrepareUpload(req: PendingRequest): PrepareDecision {
+    let replaced: string | undefined
     if (this.session) {
       const same =
         this.session.remoteIp === req.remoteIp && this.session.fingerprint === req.fingerprint
       // 只有旧会话仍在 pending(用户未响应)时才允许重试覆盖;active 传输中不打断
       if (same && this.session.phase === 'pending') {
         // 覆盖:丢弃旧 pending,用新的(调用方负责关旧弹框)
+        replaced = this.transferId ?? undefined
         this.clear()
       } else {
         return { kind: 'busy' }
@@ -169,7 +200,7 @@ export class SessionManager {
       uploads: new Map(),
       stoppedAt: null
     }
-    return { kind: 'ask', transferId }
+    return replaced === undefined ? { kind: 'ask', transferId } : { kind: 'ask', transferId, replaced }
   }
 
   /**
@@ -227,9 +258,15 @@ export class SessionManager {
     // (transfer-chat::REQ-012/AC-01, AC-03, AC-04)
     const w = this.waiting.get(sessionId)
     if (w && w.pending.size === 0 && w.accepted.get(fileId) === token) {
-      return { kind: 'accept', fileMeta: w.requested.get(fileId)!, alreadyReceived: true, peerFp: w.fingerprint }
+      return { kind: 'accept', alreadyReceived: true }
     }
     const s = this.session
+    // A file that arrived whole of a transfer that ended takes its confirming upload the same way, also while
+    // the receiver is busy with another request (transfer-chat::REQ-012/AC-08)
+    if (!this.activeSession(sessionId) && !w) {
+      const kept = this.receipts.get(uploadKey(sessionId, fileId))
+      if (kept) return kept.token === token ? { kind: 'accept', alreadyReceived: true } : { kind: 'reject', status: 403 }
+    }
     // 无会话 / 非本会话 / 非 active(含 pending 门控)→ 403
     if (!s || s.sessionId !== sessionId || s.phase !== 'active') {
       return { kind: 'reject', status: 403 }
@@ -246,8 +283,8 @@ export class SessionManager {
     // 有活动 → reset 空闲计时器
     s.lastActivity = this.now()
 
-    const alreadyReceived = !s.pending.has(fileId)
-    return { kind: 'accept', fileMeta: s.requested.get(fileId)!, alreadyReceived, peerFp: s.fingerprint }
+    if (!s.pending.has(fileId)) return { kind: 'accept', alreadyReceived: true }
+    return { kind: 'accept', alreadyReceived: false, fileMeta: s.requested.get(fileId)!, peerFp: s.fingerprint }
   }
 
   /**
@@ -275,10 +312,16 @@ export class SessionManager {
    * keeps the rule that the address must match too.
    */
   resumeQuery(sessionId: string, fileId: string, token: string, remoteIp: string): ResumeAnswer {
-    if (this.cancelled.get(cancelledKey(sessionId, fileId))?.token === token) return { kind: 'reject', status: 410 }
+    if (this.cancelled.get(uploadKey(sessionId, fileId))?.token === token) return { kind: 'reject', status: 410 }
     const active = this.session?.sessionId === sessionId && this.session.phase === 'active' ? this.session : null
     const s = active ?? this.waiting.get(sessionId)
-    if (!s) return { kind: 'reject', status: 404 }
+    if (!s) {
+      // A transfer that ended: a file of it that arrived whole is answered as arrived, whoever holds the receiver
+      // (transfer-chat::REQ-012/AC-08)
+      const kept = this.receipts.get(uploadKey(sessionId, fileId))
+      if (!kept) return { kind: 'reject', status: 404 }
+      return kept.token === token ? { kind: 'received', size: kept.size } : { kind: 'reject', status: 403 }
+    }
     const expected = s.accepted.get(fileId)
     if (expected === undefined) return { kind: 'reject', status: 404 }
     if (expected !== token) return { kind: 'reject', status: 403 }
@@ -308,6 +351,7 @@ export class SessionManager {
     s.lastActivity = this.now()
     this.session = s
     this.transferId = null
+    this.endReceipts(s.sessionId, null)
     const resumed = [...s.pending]
     return received ? { kind: 'received', size, resumed } : { kind: 'held', resumed }
   }
@@ -389,7 +433,38 @@ export class SessionManager {
    * asking about it is answered 410 (transfer-chat::REQ-012/AC-06), also after a restart of this app
    */
   rememberCancelled(sessionId: string, fileId: string, token: string, stoppedAt: number): void {
-    this.cancelled.set(cancelledKey(sessionId, fileId), { token, stoppedAt })
+    this.cancelled.set(uploadKey(sessionId, fileId), { token, stoppedAt })
+  }
+
+  /**
+   * A file that arrived whole, kept from before this start (transfer-chat::REQ-012/AC-08). One whose transfer
+   * had not ended counts from now; one past its 24 hours goes. The listener is told of either.
+   */
+  rememberReceipt(receipt: KeptReceipt): void {
+    const now = this.now()
+    if (receipt.endedAt === null) this.receiptListener?.ended(receipt.sessionId, now)
+    const endedAt = receipt.endedAt ?? now
+    if (this.isOver(endedAt, now)) {
+      this.receiptListener?.dropped(receipt.sessionId, receipt.fileId)
+      return
+    }
+    this.receipts.set(uploadKey(receipt.sessionId, receipt.fileId), { ...receipt, endedAt })
+  }
+
+  /** The receipts of a transfer count from `endedAt` (null: it goes on), and the listener is told */
+  private endReceipts(sessionId: string, endedAt: number | null): void {
+    let any = false
+    for (const r of this.receipts.values()) {
+      if (r.sessionId !== sessionId) continue
+      r.endedAt = endedAt
+      any = true
+    }
+    if (any) this.receiptListener?.ended(sessionId, endedAt)
+  }
+
+  /** Whether 24 hours from `since` are over at `now` (transfer-chat::REQ-012/AC-05, AC-06, AC-08) */
+  private isOver(since: number, now: number): boolean {
+    return now - since >= this.waitMaxMs
   }
 
   /**
@@ -412,6 +487,7 @@ export class SessionManager {
     this.waiting.set(s.sessionId, s)
     this.session = null
     this.transferId = null
+    this.endReceipts(s.sessionId, s.stoppedAt)
   }
 
   /**
@@ -461,6 +537,12 @@ export class SessionManager {
   markReceived(sessionId: string, fileId: string): { done: boolean; stillActive: boolean } {
     const s = this.session
     if (!s || s.sessionId !== sessionId) return { done: false, stillActive: false }
+    const token = s.accepted.get(fileId)
+    if (s.resumable && s.pending.has(fileId) && token !== undefined) {
+      const receipt: KeptReceipt = { sessionId, fileId, token, size: s.requested.get(fileId)?.size ?? 0, endedAt: null }
+      this.receipts.set(uploadKey(sessionId, fileId), receipt)
+      this.receiptListener?.kept({ ...receipt })
+    }
     s.pending.delete(fileId)
     s.partials.delete(fileId)
     s.uploads.delete(fileId)
@@ -487,12 +569,17 @@ export class SessionManager {
     return { failed: true }
   }
 
-  /** 发送方 cancel(校验 sessionId)。返回是否确实取消了当前会话。 */
-  onCancel(sessionId: string): { cancelled: boolean } {
+  /**
+   * The sender cancels its whole transfer (POST /cancel), checked by sessionId. Returns the accepted files
+   * not yet received, with the bytes held for them, for the caller to delete and report as cancelled
+   * (transfer-chat section B, transfer-chat::REQ-013/AC-02).
+   */
+  onCancel(sessionId: string): { cancelled: false } | { cancelled: true; stopped: StoppedFiles } {
     const s = this.session
     if (!s || s.sessionId !== sessionId) return { cancelled: false }
+    const stopped = this.stoppedFiles(s, this.now())
     this.clear()
-    return { cancelled: true }
+    return { cancelled: true, stopped }
   }
 
   /**
@@ -519,6 +606,7 @@ export class SessionManager {
           this.waiting.set(s.sessionId, s)
           this.session = null
           this.transferId = null
+          this.endReceipts(s.sessionId, s.stoppedAt)
           result.waiting = stopped
         } else {
           this.clear()
@@ -528,12 +616,19 @@ export class SessionManager {
       }
     }
     for (const w of [...this.waiting.values()]) {
-      if (now - (w.stoppedAt ?? now) < this.waitMaxMs) continue
+      if (!this.isOver(w.stoppedAt ?? now, now)) continue
       this.waiting.delete(w.sessionId)
       result.waitExpired.push(this.stoppedFiles(w, w.stoppedAt ?? now))
     }
     for (const [key, c] of [...this.cancelled]) {
-      if (now - c.stoppedAt >= this.waitMaxMs) this.cancelled.delete(key)
+      if (this.isOver(c.stoppedAt, now)) this.cancelled.delete(key)
+    }
+    for (const [key, r] of [...this.receipts]) {
+      // A transfer still current or waiting answers for its files itself
+      if (this.session?.sessionId === r.sessionId || this.waiting.has(r.sessionId)) continue
+      if (!this.isOver(r.endedAt ?? now, now)) continue
+      this.receipts.delete(key)
+      this.receiptListener?.dropped(r.sessionId, r.fileId)
     }
     return result
   }
@@ -554,13 +649,15 @@ export class SessionManager {
   }
 
   private clear(): void {
+    const s = this.session
     // The uploads still in flight belong to a transfer that is over: nothing they write would be used
-    if (this.session) this.abortUploads(this.session)
+    if (s) this.abortUploads(s)
     this.session = null
     this.transferId = null
+    if (s) this.endReceipts(s.sessionId, this.now())
   }
 }
 
-function cancelledKey(sessionId: string, fileId: string): string {
+function uploadKey(sessionId: string, fileId: string): string {
   return `${sessionId}\n${fileId}`
 }

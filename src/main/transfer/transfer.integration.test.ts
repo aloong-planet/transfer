@@ -73,7 +73,6 @@ describe('文件收发(集成)', () => {
   let sendDir: string
   let target: SendTarget
   let sessions: SessionManager
-  let cancelledCount: number
   let receivedTexts: string[]
   let registered: string[]
   // Which prepare-upload path each request reached, with the sender's fingerprint
@@ -84,17 +83,19 @@ describe('文件收发(集成)', () => {
   let autoAcceptImpl: (files: PrepareUploadRequest['files']) => boolean
   // 控制接收方"弹框"决策
   let askImpl: (req: PrepareUploadRequest) => Promise<string[] | false>
+  // The received files the receiver reported as failed, with the reason
+  let failures: Array<[string, string]>
 
   beforeEach(async () => {
     recvDir = mkdtempSync(join(tmpdir(), 'transfer-recv-'))
     sendDir = mkdtempSync(join(tmpdir(), 'transfer-send-'))
     sessions = new SessionManager({ now: () => Date.now() })
-    cancelledCount = 0
     receivedTexts = []
     registered = []
     reached = []
     autoAcceptImpl = () => false // 默认不自动接收
     askImpl = async (req) => Object.keys(req.files) // 默认全接受
+    failures = []
 
     const receiver = await makeReceiverTls()
     server = createHttpServer({
@@ -106,14 +107,14 @@ describe('文件收发(集成)', () => {
         reached.push(['ask', req.info.fingerprint])
         return askImpl(req)
       },
-      onSessionCancelled: () => cancelledCount++,
       onTextMessage: (text, info) => {
         receivedTexts.push(text)
         reached.push(['text', info.fingerprint])
       },
       shouldAutoAcceptFiles: (files) => autoAcceptImpl(files),
       onAutoAccept: (_files, info) => reached.push(['auto', info.fingerprint]),
-      onRegister: (info) => registered.push(info.fingerprint)
+      onRegister: (info) => registered.push(info.fingerprint),
+      onFileFailed: (fileId, reason) => failures.push([fileId, reason])
     })
     // 计数 upload 路由调用(验证文本不产生 upload)
     uploadCount = 0
@@ -271,8 +272,9 @@ describe('文件收发(集成)', () => {
   })
 
   // P1 回归:发送方在接收方弹框挂起期间断开 → respond 后检测到连接已断 → 回滚会话,
-  // 不留孤儿(否则后续 prepare 会被 409 挡住直到 idle 超时)。
-  test('挂起期间发送方断开 → 会话回滚,不挡后续(P1)', async () => {
+  // 不留孤儿(否则后续 prepare 会被 409 挡住直到 idle 超时)。Each file the user accepted then shows
+  // 传输中断 / Transfer interrupted at once (transfer-chat section A); a declined one is not reported.
+  test('挂起期间发送方断开 → 会话回滚,不挡后续(P1),its accepted files reported interrupted', async () => {
     let releaseAsk: (ids: string[]) => void = () => {}
     askImpl = () => new Promise<string[]>((resolve) => (releaseAsk = resolve))
 
@@ -280,7 +282,10 @@ describe('文件收发(集成)', () => {
     const prepareUrl = `https://${HOST}:${target.port}/api/localsend/v2/prepare-upload`
     const { done, abort } = await httpsPostAbortable(prepareUrl, {
       info: selfInfo('S', 'FP'),
-      files: { f1: { id: 'f1', fileName: 'a.bin', size: 1, fileType: 'application/octet-stream' } }
+      files: {
+        f1: { id: 'f1', fileName: 'a.bin', size: 1, fileType: 'application/octet-stream' },
+        f2: { id: 'f2', fileName: 'b.bin', size: 1, fileType: 'application/octet-stream' }
+      }
     })
 
     // 等会话进入 pending,再断开连接
@@ -294,6 +299,9 @@ describe('文件收发(集成)', () => {
     // 会话应被释放(而非悬挂在 ACTIVE)
     await waitUntil(() => sessions.current === null)
     expect(sessions.current).toBeNull()
+    // the report follows the rollback; without it the assertion below shows what was reported
+    await waitUntil(() => failures.length > 0).catch(() => {})
+    expect(failures).toEqual([['f1', 'interrupted']])
 
     // 后续正常发送不被 409 挡住
     askImpl = async (req) => Object.keys(req.files)
@@ -302,8 +310,8 @@ describe('文件收发(集成)', () => {
     expect(res.kind).toBe('done')
   })
 
-  // cancel 端到端:传输中途发送方 cancel → 会话清理 + onSessionCancelled 通知(§9 验收 6)
-  test('发送方 cancel 会话 → 清理并通知(cancel 端到端)', async () => {
+  // cancel 端到端:传输中途发送方 cancel → 会话清理(§9 验收 6);its files reported cancelled: app-core.e2e.test.ts
+  test('发送方 cancel 会话 → 清理(cancel 端到端)', async () => {
     const f = makeFile('c.bin', 1000)
     const res = await sendFiles(target, selfInfo('S', 'FP'), [{ id: f.id, path: f.path }])
     expect(res.kind).toBe('done')
@@ -324,7 +332,6 @@ describe('文件收发(集成)', () => {
     expect(sessions.current?.phase).toBe('active')
     await cancelSession(target, sid)
     expect(sessions.current).toBeNull()
-    expect(cancelledCount).toBeGreaterThanOrEqual(1)
   })
 
   // S2 回归:同一会话内并发上传两个同名(basename)不同内容的文件,
@@ -480,7 +487,6 @@ describe('文件收发(集成)', () => {
       selfInfo: () => ({ ...selfInfo('Receiver', rx.fingerprint), textsAlongsideFiles: true }),
       receiveDir: () => recvDir,
       onPrepareAsk: (_id, req) => askImpl(req),
-      onSessionCancelled: () => cancelledCount++,
       onTextMessage: (text) => receivedTexts.push(text),
       shouldAutoAcceptFiles: (files) => autoAcceptImpl(files),
       onRegister: (info) => (registered = info.fingerprint)
@@ -583,7 +589,6 @@ describe('TLS 指纹 pinning', () => {
       selfInfo: () => selfInfo('Receiver', rx.fingerprint),
       receiveDir: () => recvDir,
       onPrepareAsk: async (_id, req) => Object.keys(req.files), // 全接受
-      onSessionCancelled: () => {},
       onTextMessage: () => {},
       shouldAutoAcceptFiles: () => false
     })

@@ -6,7 +6,7 @@
 import Fastify, { type FastifyInstance } from 'fastify'
 import { EP, isPeerFingerprint } from '@shared/protocol'
 import type { DeviceInfo, FileMeta, PrepareUploadRequest } from '@shared/types'
-import { SessionManager, type SweepResult } from './session'
+import { SessionManager, type StoppedFiles, type SweepResult } from './session'
 import {
   appendToPartial,
   completePartial,
@@ -32,6 +32,8 @@ export interface HttpServerDeps {
    * 返回接受的 fileId 列表(空/false 视为拒绝)。调用方负责挂起+超时(T_ACCEPT_MS)。
    */
   onPrepareAsk: (transferId: string, req: PrepareUploadRequest, fromIp: string) => Promise<string[] | false>
+  /** The same device's new request replaced the one still asked about: that ask is closed as expired (transfer-chat section A) */
+  onAskReplaced?: (transferId: string) => void
   /** 发现层回调:收到 /register 时登记对方(DESIGN §1.1 fallback) */
   onRegister?: (info: DeviceInfo, address: string) => void
   /** 文件落盘完成回调(供 UI/持久化)。fileId 用于精确关联入库消息 */
@@ -64,7 +66,6 @@ export interface HttpServerDeps {
   onFileProgress?: (fileId: string, received: number, total: number) => void
   /** 收到自动接收文件请求时(供入库 recv accepted 消息);需在落盘前拿到 alias */
   onAutoAccept?: (files: PrepareUploadRequest['files'], from: DeviceInfo) => void
-  onSessionCancelled?: () => void
   /**
    * 收到文本消息(DESIGN §11.2):文本正文已在 preview,直接入流显示,不询问用户。
    * 返回后 server 回 204(不走 upload)。fromInfo 供入库 peer_alias。
@@ -141,12 +142,19 @@ export async function sweepReceiver(
   const r = sessions.sweep()
   if (r.waiting) deps.onFilesWaiting?.(r.waiting.fileIds, r.waiting.stoppedAt)
   for (const gone of [r.cleared, ...r.waitExpired]) {
-    if (!gone) continue
-    // the bytes go before the file shows as failed
-    await Promise.all(gone.partials.map(discardPartial))
-    for (const id of gone.fileIds) deps.onFileFailed?.(id, 'interrupted')
+    if (gone) await failStopped(deps, gone, 'interrupted')
   }
   return r
+}
+
+/** A transfer that ended before all its files arrived: each file not received fails, its bytes deleted first */
+async function failStopped(
+  deps: Pick<HttpServerDeps, 'onFileFailed'>,
+  stopped: StoppedFiles,
+  reason: ReceiveFailure
+): Promise<void> {
+  await Promise.all(stopped.partials.map(discardPartial))
+  for (const id of stopped.fileIds) deps.onFileFailed?.(id, reason)
 }
 
 /**
@@ -235,6 +243,7 @@ export function createHttpServer(deps: HttpServerDeps): FastifyInstance {
     if (decision.kind === 'busy') {
       return reply.code(409).send({ message: 'Blocked by another session' })
     }
+    if (decision.replaced !== undefined) deps.onAskReplaced?.(decision.replaced)
 
     // ── 自动接收(DESIGN §11.2):文件全部满足阈值 → 跳过询问,直接 accept 全部 ──
     let accepted: string[] | false
@@ -264,8 +273,11 @@ export function createHttpServer(deps: HttpServerDeps): FastifyInstance {
     // 判据(均已实测坐实):断开时底层 socket 被销毁(req.raw.socket.destroyed=true)。
     // 不能用 req.raw.destroyed(body 读完后正常也为 true),也不能用 reply.raw.writable
     // (客户端 abort 后它仍为 true,是误导信号)。
+    // The files the user accepted show 传输中断 / Transfer interrupted at once (transfer-chat section A),
+    // as an idle transfer that is cleared does: the sender never got their tokens, so it cannot resume them.
     if (req.raw.socket?.destroyed || req.raw.aborted) {
-      deps.sessions.onCancel(result.sessionId)
+      const r = deps.sessions.onCancel(result.sessionId)
+      if (r.cancelled) await failStopped(deps, r.stopped, 'interrupted')
       return reply
     }
     // The resume extension (ADR-0028): only for a sender that resumes
@@ -405,12 +417,12 @@ export function createHttpServer(deps: HttpServerDeps): FastifyInstance {
     return reply.code(204).send()
   })
 
-  // POST /cancel?sessionId=
+  // POST /cancel?sessionId= — the sender cancelled its whole transfer: each file not yet received ends as
+  // cancelled, its bytes deleted first (transfer-chat section B, transfer-chat::REQ-013/AC-02)
   app.post(EP.cancel, async (req, reply) => {
     const q = req.query as Record<string, string | undefined>
-    if (q.sessionId && deps.sessions.onCancel(q.sessionId).cancelled) {
-      deps.onSessionCancelled?.()
-    }
+    const r = q.sessionId ? deps.sessions.onCancel(q.sessionId) : null
+    if (r?.cancelled) await failStopped(deps, r.stopped, 'cancelled')
     return reply.code(200).send()
   })
 

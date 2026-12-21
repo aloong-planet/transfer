@@ -101,7 +101,16 @@ export class AppCore {
       now,
       offlineKeepMs: minutesToKeepMs(opts.settings.getOfflineKeepMinutes())
     })
-    this.sessions = new SessionManager({ now, idleTimeoutMs: opts.receiverTiming?.idleMs })
+    this.sessions = new SessionManager({
+      now,
+      idleTimeoutMs: opts.receiverTiming?.idleMs,
+      // A file that arrived whole stays confirmable across a restart (transfer-chat::REQ-012/AC-08)
+      receipts: {
+        kept: (r) => opts.store.keepReceipt(r),
+        ended: (sessionId, endedAt) => opts.store.endReceipts(sessionId, endedAt),
+        dropped: (sessionId, fileId) => opts.store.dropReceipt(sessionId, fileId)
+      }
+    })
 
     // 聊天编排:持久化 + 发送/接收/确认 + 挂起 resolver 表
     this.chat = new ChatService({
@@ -229,12 +238,15 @@ export class AppCore {
     try {
       // Bytes kept from before this start: past their 24 hours they go (transfer-chat::REQ-013/AC-01)
       await this.kept.startup()
+      // Receipts kept from before this start (transfer-chat::REQ-012/AC-08)
+      for (const r of this.opts.store.listReceipts()) this.sessions.rememberReceipt(r)
       this.server = createHttpServer({
         sessions: this.sessions,
         tls: { key: this.opts.identity.privateKey, cert: this.opts.identity.cert },
         selfInfo: () => this.selfInfo(),
         receiveDir: this.opts.receiveDir,
         onPrepareAsk: (transferId, req, fromIp) => this.chat.askUser(transferId, req, fromIp),
+        onAskReplaced: (transferId) => this.chat.expireAsk(transferId),
         onTextMessage: (text, from) => this.chat.handleIncomingText(text, from),
         shouldAutoAcceptFiles: (files) => this.chat.shouldAutoAcceptFiles(files),
         onAutoAccept: (files, from) => this.chat.handleAutoAccept(files, from),

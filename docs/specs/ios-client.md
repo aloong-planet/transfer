@@ -124,7 +124,7 @@ Conversations are kept in `messages.json` in the app's Application Support folde
 | `partialPath` | string, optional | A received file: the name of the file holding its bytes so far, in the `Incoming` folder of Application Support; set and cleared as the desktop's column `partial_path` says ([transfer-chat](transfer-chat.md), Implementation Decisions) | Absent: read as none |
 | `stoppedAt` | number, optional | When the file's transfer stopped, in seconds since 2001-01-01 00:00 UTC | Absent: read as none; at the start a received file with kept bytes and no time takes the time they were last written |
 | `status` | `{"waiting":{}}` | A file waiting for its connection | An earlier version leaves out a message whose status it does not know |
-| `status` | `{"receiveFailed":{"_0":"cancelled"}}` | A received file cancelled while it waited, by either side | As above |
+| `status` | `{"receiveFailed":{"_0":"cancelled"}}` | A received file cancelled: while it waited, by either side, or with its whole transfer by its sender ([transfer-chat](transfer-chat.md), section B) | As above |
 | `status` | `{"failed":{"_0":"cancelled"}}` | A sent file cancelled while it waited, by either side | As above |
 | `status` | `{"failed":{"_0":"interrupted"}}` | A sent file that could not go on (transfer-chat::REQ-012/AC-05, transfer-chat::REQ-012/AC-07) | As above |
 
@@ -146,6 +146,14 @@ The cancels of waiting files (transfer-chat::REQ-012/AC-06) are kept in `cancels
 | `peer` | string | The other device's fingerprint |
 | `sessionId`, `fileId`, `token` | string | The cancelled upload: what the sender's `DELETE` and the receiver's 410 refer to |
 | `stoppedAt` | number | When the file stopped, in seconds since 2001-01-01 00:00 UTC; its 24 hours (transfer-chat::REQ-012/AC-05) count from here |
+
+The files that arrived whole (transfer-chat::REQ-012/AC-08) are kept in `receipts.json` in the app's Application Support folder, beside `messages.json`. It is a JSON array with one object per file. Entries are kept and dropped as the desktop's table `kept_receipts` says ([transfer-chat](transfer-chat.md), Implementation Decisions). An entry this version cannot read is left out, and the others are read.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `sessionId`, `fileId`, `token` | string | The upload that the sender's `HEAD` and its confirming `POST` refer to |
+| `size` | number | The file's size in bytes, answered as `Upload-Offset` |
+| `endedAt` | number, optional | When the entry's 24 hours start, in seconds since 2001-01-01 00:00 UTC: when its transfer stopped, or when no file of it was left to receive. Absent while its transfer goes on; at a start an entry without it takes that start's time |
 
 ## Out of Scope
 

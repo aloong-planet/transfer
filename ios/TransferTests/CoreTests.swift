@@ -169,7 +169,7 @@ struct SessionTests {
         let busy = manager.open(remoteIP: "3", fingerprint: "g", files: files, now: start + 31) ?? ""
         _ = manager.accept(busy, now: start + 31)
         let whileBusy = manager.resumeQuery(sessionId: id, fileId: "a", token: tokens["a"]!, remoteIP: "2", now: start + 32)
-        _ = manager.end(busy)
+        _ = manager.end(busy, now: start)
         let wrongToken = manager.resumeQuery(sessionId: id, fileId: "a", token: tokens["b"]!, remoteIP: "2", now: start + 33)
         let unknown = manager.resumeQuery(sessionId: "nope", fileId: "a", token: tokens["a"]!, remoteIP: "2", now: start + 33)
         let resumed = manager.resumeQuery(sessionId: id, fileId: "a", token: tokens["a"]!, remoteIP: "2", now: start + 34)
@@ -310,6 +310,100 @@ struct SessionTests {
         #expect(manager.resumeQuery(sessionId: "s", fileId: "f", token: "t", remoteIP: "1", now: start + after) == answer)
     }
 
+    enum LastFile { case arrives, fails }
+
+    /// A file that arrived whole is answered as arrived after its transfer ended, whether the last file arrived or
+    /// failed (transfer-chat::REQ-012/AC-08): the answer to its upload may not have reached its sender
+    @Test(arguments: [LastFile.arrives, .fails])
+    func aFileThatArrivedWholeIsAnsweredAfterItsTransferEnds(last: LastFile) {
+        var manager = SessionManager()
+        let id = manager.open(remoteIP: "1", fingerprint: "f", files: resumable, now: start) ?? ""
+        let tokens = manager.accept(id, now: start) ?? [:]
+        _ = manager.markReceived(id, fileId: "a", now: start + 1)
+        switch last {
+        case .arrives: _ = manager.markReceived(id, fileId: "b", now: start + 2)
+        case .fails: _ = manager.fileFailed(id, fileId: "b", now: start + 2)
+        }
+        #expect(manager.session == nil)
+        #expect(manager.resumeQuery(sessionId: id, fileId: "a", token: tokens["a"]!, remoteIP: "1", now: start + 3) == .received(size: 1, resumed: nil))
+    }
+
+    /// Also while another device holds the receiver and from another address; its confirmation is taken without
+    /// taking the receiver, a wrong token is refused (transfer-chat::REQ-012/AC-08)
+    @Test func aFileThatArrivedWholeIsAnsweredWhileTheReceiverIsBusy() {
+        var manager = SessionManager()
+        let id = manager.open(remoteIP: "1", fingerprint: "f", files: resumable, now: start) ?? ""
+        let tokens = manager.accept(id, now: start) ?? [:]
+        _ = manager.markReceived(id, fileId: "a", now: start)
+        _ = manager.markReceived(id, fileId: "b", now: start)
+        let other = manager.open(remoteIP: "3", fingerprint: "g", files: resumable, now: start + 1) ?? ""
+        _ = manager.accept(other, now: start + 1)
+        let asked = manager.resumeQuery(sessionId: id, fileId: "a", token: tokens["a"]!, remoteIP: "9", now: start + 2)
+        let confirmed = manager.upload(sessionId: id, fileId: "a", token: tokens["a"]!, remoteIP: "9", now: start + 2)
+        let wrong = manager.resumeQuery(sessionId: id, fileId: "a", token: tokens["b"]!, remoteIP: "9", now: start + 2)
+        let wrongUpload = manager.upload(sessionId: id, fileId: "a", token: tokens["b"]!, remoteIP: "9", now: start + 2)
+        #expect(asked == .received(size: 1, resumed: nil))
+        guard case .confirm = confirmed else { Issue.record("not confirmed: \(confirmed)"); return }
+        #expect(wrong == .reject(403))
+        guard case .reject = wrongUpload else { Issue.record("not refused: \(wrongUpload)"); return }
+        #expect(manager.session?.id == other)
+    }
+
+    /// It is kept until 24 hours from the end of its transfer are over; a transfer that waited and went on counts from
+    /// its end (transfer-chat::REQ-012/AC-08)
+    @Test(arguments: [false, true])
+    func aFileThatArrivedWholeIsKeptForTwentyFourHoursFromTheEnd(waitedFirst: Bool) {
+        var manager = SessionManager()
+        let id = manager.open(remoteIP: "1", fingerprint: "f", files: resumable, now: start) ?? ""
+        let tokens = manager.accept(id, now: start) ?? [:]
+        _ = manager.markReceived(id, fileId: "a", now: start)
+        var end = start + 5
+        if waitedFirst {
+            _ = manager.sweep(now: start + 30)
+            end = start + 30 + LocalSend.waitLimit / 2
+            #expect(manager.resumeQuery(sessionId: id, fileId: "b", token: tokens["b"]!, remoteIP: "1", now: end) == .held(resumed: ["b"]))
+        }
+        _ = manager.markReceived(id, fileId: "b", now: end)
+        _ = manager.sweep(now: end + LocalSend.waitLimit - 1)
+        let early = manager.resumeQuery(sessionId: id, fileId: "a", token: tokens["a"]!, remoteIP: "1", now: end + LocalSend.waitLimit - 1)
+        _ = manager.sweep(now: end + LocalSend.waitLimit)
+        let late = manager.resumeQuery(sessionId: id, fileId: "a", token: tokens["a"]!, remoteIP: "1", now: end + LocalSend.waitLimit)
+        #expect(early == .received(size: 1, resumed: nil))
+        #expect(late == .reject(404))
+        #expect(manager.receipts.isEmpty)
+    }
+
+    /// The receipts to keep across a restart: one per file that arrived whole, its end unset while the transfer goes
+    /// on; none for a sender that does not resume (transfer-chat::REQ-012/AC-08, REQ-015)
+    @Test func theReceiptsToKeepAreTheFilesThatArrivedWholeFromASenderThatResumes() {
+        var manager = SessionManager()
+        let id = manager.open(remoteIP: "1", fingerprint: "f", files: resumable, now: start) ?? ""
+        let tokens = manager.accept(id, now: start) ?? [:]
+        _ = manager.markReceived(id, fileId: "a", now: start + 1)
+        let during = manager.receipts
+        _ = manager.markReceived(id, fileId: "b", now: start + 2)
+        let after = Set(manager.receipts.values.map { $0 })
+        let plain = manager.open(remoteIP: "1", fingerprint: "f", files: files, now: start + 3) ?? ""
+        let plainTokens = manager.accept(plain, now: start + 3) ?? [:]
+        _ = manager.markReceived(plain, fileId: "a", now: start + 4)
+        _ = manager.markReceived(plain, fileId: "b", now: start + 4)
+        #expect(Array(during.values) == [KeptReceipt(sessionId: id, fileId: "a", token: tokens["a"]!, size: 1, endedAt: nil)])
+        #expect(after == [
+            KeptReceipt(sessionId: id, fileId: "a", token: tokens["a"]!, size: 1, endedAt: start + 2),
+            KeptReceipt(sessionId: id, fileId: "b", token: tokens["b"]!, size: 1, endedAt: start + 2)
+        ])
+        #expect(manager.resumeQuery(sessionId: plain, fileId: "a", token: plainTokens["a"]!, remoteIP: "1", now: start + 5) == .reject(404))
+    }
+
+    /// A receipt restored after a restart answers until its 24 hours are over (transfer-chat::REQ-012/AC-08)
+    @Test(arguments: [(LocalSend.waitLimit - 1, SessionManager.ResumeAnswer.received(size: 7, resumed: nil)), (LocalSend.waitLimit, .reject(404))])
+    func aRememberedReceiptAnswersUntilItsTwentyFourHoursAreOver(after: TimeInterval, answer: SessionManager.ResumeAnswer) {
+        var manager = SessionManager()
+        manager.rememberReceipt(KeptReceipt(sessionId: "s", fileId: "f", token: "t", size: 7, endedAt: start))
+        _ = manager.sweep(now: start + after)
+        #expect(manager.resumeQuery(sessionId: "s", fileId: "f", token: "t", remoteIP: "1", now: start + after) == answer)
+    }
+
     enum Canceller {
         case sender
         /// The sender, once its ask about the file resumed the transfer, which is then the receiver's current one
@@ -422,6 +516,50 @@ struct SessionTests {
         #expect(taken?.fileId == "b")
         #expect(asked == .received(size: 1, resumed: nil))
         #expect(another != nil)
+    }
+
+    enum LastWaitingEnds { case receiverCancels, senderCancels, resendTakesOver }
+
+    /// When the last waiting file of a transfer that stopped ends with no byte arrived since the stop, a file of it
+    /// that arrived whole is kept for 24 hours from the stop (transfer-chat::REQ-012/AC-08)
+    @Test(arguments: [LastWaitingEnds.receiverCancels, .senderCancels, .resendTakesOver])
+    func aFileThatArrivedWholeIsKeptForTwentyFourHoursFromTheStop(_ ends: LastWaitingEnds) {
+        var manager = SessionManager()
+        let id = manager.open(remoteIP: "1", fingerprint: "f", files: summed, now: start) ?? ""
+        let tokens = manager.accept(id, now: start) ?? [:]
+        _ = manager.markReceived(id, fileId: "a", now: start)
+        let stop = start + 10
+        _ = manager.stop(now: stop)
+        let later = stop + LocalSend.waitLimit / 2
+        let ended: Bool = switch ends {
+        case .receiverCancels: manager.cancelWaiting(sessionId: id, fileId: "b", now: later) != nil
+        case .senderCancels: manager.cancelFile(sessionId: id, fileId: "b", token: tokens["b"]!, now: later) != nil
+        case .resendTakesOver: manager.takeOverWaiting(fingerprint: "f", meta: summed["b"]!, now: later) != nil
+        }
+        _ = manager.sweep(now: stop + LocalSend.waitLimit - 1)
+        let early = manager.resumeQuery(sessionId: id, fileId: "a", token: tokens["a"]!, remoteIP: "2", now: stop + LocalSend.waitLimit - 1)
+        _ = manager.sweep(now: stop + LocalSend.waitLimit)
+        let late = manager.resumeQuery(sessionId: id, fileId: "a", token: tokens["a"]!, remoteIP: "2", now: stop + LocalSend.waitLimit)
+        #expect(ended)
+        #expect(early == .received(size: 1, resumed: nil))
+        #expect(late == .reject(404))
+    }
+
+    /// A file that arrived whole of a waiting transfer that still has a file to receive is answered once the receiver
+    /// is free: asking about it continues the transfer (transfer-chat::REQ-012/AC-04, AC-08)
+    @Test func aFileThatArrivedWholeOfATransferWithAFileLeftWaitsWhileTheReceiverIsBusy() {
+        var manager = SessionManager()
+        let id = manager.open(remoteIP: "1", fingerprint: "f", files: summed, now: start) ?? ""
+        let tokens = manager.accept(id, now: start) ?? [:]
+        _ = manager.markReceived(id, fileId: "a", now: start)
+        _ = manager.stop(now: start + 10)
+        let other = manager.open(remoteIP: "3", fingerprint: "g", files: files, now: start + 20) ?? ""
+        _ = manager.accept(other, now: start + 20)
+        let asked = manager.resumeQuery(sessionId: id, fileId: "a", token: tokens["a"]!, remoteIP: "1", now: start + 30)
+        let confirmed = manager.upload(sessionId: id, fileId: "a", token: tokens["a"]!, remoteIP: "1", now: start + 30)
+        #expect(asked == .reject(409))
+        if case .confirm = confirmed { Issue.record("confirmed while the receiver is busy") }
+        #expect(manager.session?.id == other)
     }
 
     /// Kept bytes a resend continues from are read for their checksum; bytes that are gone, or more than the file, are

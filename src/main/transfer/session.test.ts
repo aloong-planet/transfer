@@ -45,6 +45,9 @@ describe('SessionManager', () => {
       files: filesOf('f1')
     })
     expect(retry.kind).toBe('ask')
+    // the retry names the ask it replaced, which the first request, replacing nothing, does not
+    expect(first).not.toHaveProperty('replaced')
+    expect(retry).toMatchObject({ replaced: first.kind === 'ask' ? first.transferId : 'no first ask' })
     // 新 transferId 覆盖旧的:用旧 transferId 响应应失效
     if (first.kind === 'ask' && retry.kind === 'ask') {
       expect(sm.respond(first.transferId, true).kind).toBe('rejected')
@@ -102,7 +105,7 @@ describe('SessionManager', () => {
     expect(entries.map(([fileId]) => fileId)).toEqual([id])
     const u = sm.onUpload(r.sessionId, id, entries[0][1], '1.1.1.1')
     expect(u).toMatchObject({ kind: 'accept', alreadyReceived: false })
-    if (u.kind === 'accept') expect(u.fileMeta).toEqual({ id, fileName: `${id}.bin`, size: 100, fileType: 'application/octet-stream' })
+    if (u.kind === 'accept' && !u.alreadyReceived) expect(u.fileMeta).toEqual({ id, fileName: `${id}.bin`, size: 100, fileType: 'application/octet-stream' })
   })
 
   test.each(['__proto__', 'constructor', 'toString'])('accepting the id %s that the request did not offer gives no token', (id) => {
@@ -627,5 +630,175 @@ describe('SessionManager — waiting transfers', () => {
     expect(sm.takeOverWaiting(fp, resent('f1', change))).toBeNull()
     clock += LIMIT
     expect(sm.sweep().waitExpired.map((w) => w.fileIds)).toEqual([['f1', 'f2']])
+  })
+})
+
+// A file that arrived whole stays confirmable after its transfer ends (transfer-chat::REQ-012/AC-08):
+// the 200 for it may have been lost, and its sender asks again with HEAD
+describe('SessionManager — kept receipts', () => {
+  let clock: number
+  let sm: SessionManager
+  const IDLE = 30_000
+  const LIMIT = 100_000
+
+  function resumableFiles(...ids: string[]): Record<string, FileMeta> {
+    return Object.fromEntries(ids.map((id) => [id, { ...meta(id, id.length * 111), resumeKey: `key-${id}` }]))
+  }
+
+  function accept(ip: string, fp: string, files: Record<string, FileMeta>) {
+    const d = sm.onPrepareUpload({ remoteIp: ip, fingerprint: fp, files })
+    if (d.kind !== 'ask') throw new Error('expected ask')
+    const r = sm.respond(d.transferId, true)
+    if (r.kind !== 'accepted') throw new Error('expected accepted')
+    return r
+  }
+
+  beforeEach(() => {
+    clock = 1000
+    sm = new SessionManager({ now: () => clock, dialogTimeoutMs: IDLE, idleTimeoutMs: IDLE, waitMaxMs: LIMIT })
+  })
+
+  test.each([
+    ['the last file arrives', (sessionId: string) => sm.markReceived(sessionId, 'b')],
+    ['the last file fails', (sessionId: string) => sm.onUploadFailed(sessionId, 'b')]
+  ])('a file that arrived whole is answered as arrived after %s and its transfer ends', (_how, last) => {
+    const r = accept('1.1.1.1', 'A', resumableFiles('aaa', 'b'))
+    sm.markReceived(r.sessionId, 'aaa')
+    last(r.sessionId)
+    expect(sm.current).toBeNull()
+    expect(sm.resumeQuery(r.sessionId, 'aaa', r.files.aaa, '1.1.1.1')).toMatchObject({ kind: 'received', size: 333 })
+  })
+
+  test('it is answered as arrived also while another device holds the receiver, and from another address', () => {
+    const r = accept('1.1.1.1', 'A', resumableFiles('aaa', 'b'))
+    sm.markReceived(r.sessionId, 'aaa')
+    sm.markReceived(r.sessionId, 'b')
+    accept('2.2.2.2', 'B', resumableFiles('g'))
+    expect(sm.resumeQuery(r.sessionId, 'aaa', r.files.aaa, '3.3.3.3')).toMatchObject({ kind: 'received', size: 333 })
+    expect(sm.onUpload(r.sessionId, 'aaa', r.files.aaa, '3.3.3.3')).toMatchObject({ kind: 'accept', alreadyReceived: true })
+    expect(sm.current?.phase).toBe('active')
+  })
+
+  test('a wrong token is refused and an unknown file is not found', () => {
+    const r = accept('1.1.1.1', 'A', resumableFiles('aaa'))
+    sm.markReceived(r.sessionId, 'aaa')
+    expect(sm.resumeQuery(r.sessionId, 'aaa', 'wrong', '1.1.1.1')).toEqual({ kind: 'reject', status: 403 })
+    expect(sm.onUpload(r.sessionId, 'aaa', 'wrong', '1.1.1.1')).toEqual({ kind: 'reject', status: 403 })
+    expect(sm.resumeQuery(r.sessionId, 'zzz', r.files.aaa, '1.1.1.1')).toEqual({ kind: 'reject', status: 404 })
+  })
+
+  test('it is kept until 24 hours from the end are over', () => {
+    const r = accept('1.1.1.1', 'A', resumableFiles('aaa'))
+    clock += 5_000
+    sm.markReceived(r.sessionId, 'aaa')
+    clock += LIMIT - 1
+    sm.sweep()
+    expect(sm.resumeQuery(r.sessionId, 'aaa', r.files.aaa, '1.1.1.1')).toMatchObject({ kind: 'received' })
+    clock += 1
+    sm.sweep()
+    expect(sm.resumeQuery(r.sessionId, 'aaa', r.files.aaa, '1.1.1.1')).toEqual({ kind: 'reject', status: 404 })
+    expect(sm.onUpload(r.sessionId, 'aaa', r.files.aaa, '1.1.1.1')).toEqual({ kind: 'reject', status: 403 })
+  })
+
+  test('a transfer that waited, went on and ended counts its 24 hours from the end', () => {
+    const r = accept('1.1.1.1', 'A', resumableFiles('aaa', 'b'))
+    sm.markReceived(r.sessionId, 'aaa')
+    clock += IDLE
+    sm.sweep() // waiting from here
+    clock += LIMIT / 2
+    expect(sm.resumeQuery(r.sessionId, 'b', r.files.b, '1.1.1.1')).toMatchObject({ kind: 'held' })
+    sm.markReceived(r.sessionId, 'b') // ends here
+    clock += LIMIT - 1
+    sm.sweep()
+    expect(sm.resumeQuery(r.sessionId, 'aaa', r.files.aaa, '1.1.1.1')).toMatchObject({ kind: 'received' })
+    clock += 1
+    sm.sweep()
+    expect(sm.resumeQuery(r.sessionId, 'aaa', r.files.aaa, '1.1.1.1')).toEqual({ kind: 'reject', status: 404 })
+  })
+
+  test.each([
+    ['the receiver cancels it', (_r: { sessionId: string; files: Record<string, string> }) => sm.cancelWaiting('b').kind],
+    ['its sender cancels it', (r: { sessionId: string; files: Record<string, string> }) => sm.cancelFile(r.sessionId, 'b', r.files.b).kind],
+    ['a resend takes it over', () => (sm.takeOverWaiting('A', { ...resumableFiles('b').b, sha256: 'sha-b' }) ? 'cancelled' : 'none')]
+  ])('when %s, the last waiting file of a transfer that stopped, its whole file is kept for 24 hours from the stop', (_how, end) => {
+    const files = { ...resumableFiles('aaa'), b: { ...resumableFiles('b').b, sha256: 'sha-b' } }
+    const r = accept('1.1.1.1', 'A', files)
+    sm.markReceived(r.sessionId, 'aaa')
+    clock += IDLE
+    sm.sweep() // stops here
+    const stop = clock
+    clock += LIMIT / 2
+    expect(end(r)).toBe('cancelled')
+    clock = stop + LIMIT - 1
+    sm.sweep()
+    expect(sm.resumeQuery(r.sessionId, 'aaa', r.files.aaa, '2.2.2.2')).toMatchObject({ kind: 'received', size: 333 })
+    clock = stop + LIMIT
+    sm.sweep()
+    expect(sm.resumeQuery(r.sessionId, 'aaa', r.files.aaa, '2.2.2.2')).toEqual({ kind: 'reject', status: 404 })
+  })
+
+  test('a transfer whose sender does not resume keeps no receipt (transfer-chat::REQ-015)', () => {
+    const r = accept('1.1.1.1', 'A', filesOf('aaa'))
+    sm.markReceived(r.sessionId, 'aaa')
+    expect(sm.resumeQuery(r.sessionId, 'aaa', r.files.aaa, '1.1.1.1')).toEqual({ kind: 'reject', status: 404 })
+  })
+
+  test.each([
+    ['ended 1 ms short of its 24 hours', 1000 - LIMIT + 1, 'received', []],
+    ['ended its 24 hours ago', 1000 - LIMIT, 'gone', [['dropped', 's', 'f']]],
+    ['whose transfer had not ended, counted from this start', null, 'received', [['ended', 's', 1000]]]
+  ])('a receipt kept from before a start, %s', (_what, endedAt, answer, told) => {
+    const events: unknown[] = []
+    sm = new SessionManager({
+      now: () => clock,
+      waitMaxMs: LIMIT,
+      receipts: {
+        kept: () => events.push('kept'),
+        ended: (sessionId, at) => events.push(['ended', sessionId, at]),
+        dropped: (sessionId, fileId) => events.push(['dropped', sessionId, fileId])
+      }
+    })
+    sm.rememberReceipt({ sessionId: 's', fileId: 'f', token: 't', size: 42, endedAt })
+    expect(events).toEqual(told)
+    expect(sm.resumeQuery('s', 'f', 't', '9.9.9.9')).toEqual(
+      answer === 'received' ? { kind: 'received', size: 42 } : { kind: 'reject', status: 404 }
+    )
+  })
+
+  test('a receipt kept from before a start whose transfer had not ended has its 24 hours from this start', () => {
+    sm.rememberReceipt({ sessionId: 's', fileId: 'f', token: 't', size: 42, endedAt: null })
+    clock += LIMIT - 1
+    sm.sweep()
+    expect(sm.resumeQuery('s', 'f', 't', '9.9.9.9')).toMatchObject({ kind: 'received' })
+    clock += 1
+    sm.sweep()
+    expect(sm.resumeQuery('s', 'f', 't', '9.9.9.9')).toEqual({ kind: 'reject', status: 404 })
+  })
+
+  test('the listener is told what to keep, when it ends and when it goes', () => {
+    const events: unknown[] = []
+    sm = new SessionManager({
+      now: () => clock,
+      idleTimeoutMs: IDLE,
+      waitMaxMs: LIMIT,
+      receipts: {
+        kept: (k) => events.push(['kept', k]),
+        ended: (sessionId, endedAt) => events.push(['ended', sessionId, endedAt]),
+        dropped: (sessionId, fileId) => events.push(['dropped', sessionId, fileId])
+      }
+    })
+    const r = accept('1.1.1.1', 'A', resumableFiles('aaa', 'b'))
+    sm.markReceived(r.sessionId, 'aaa')
+    clock += 7
+    sm.markReceived(r.sessionId, 'b')
+    clock += LIMIT
+    sm.sweep()
+    expect(events).toEqual([
+      ['kept', { sessionId: r.sessionId, fileId: 'aaa', token: r.files.aaa, size: 333, endedAt: null }],
+      ['kept', { sessionId: r.sessionId, fileId: 'b', token: r.files.b, size: 111, endedAt: null }],
+      ['ended', r.sessionId, 1007],
+      ['dropped', r.sessionId, 'aaa'],
+      ['dropped', r.sessionId, 'b']
+    ])
   })
 })

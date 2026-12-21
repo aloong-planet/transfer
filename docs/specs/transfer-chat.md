@@ -131,6 +131,7 @@ Between two Transfer apps that both resume transfers (transfer-chat::REQ-015), o
 - transfer-chat::REQ-012/AC-05: A file waits for at most 24 hours from when it stopped. Then it fails on both sides with 传输中断 / Transfer interrupted.
 - transfer-chat::REQ-012/AC-06: Only a waiting file has the text button 取消 / Cancel, on both sides; pressing it ends that file as 已取消 / Cancelled, and the receiver deletes the bytes it holds. The other side shows the file as 已取消 / Cancelled once the two apps reach each other again; until then it goes on waiting. The one other file with that button is the iPhone's, in [ios-client::REQ-002/AC-12](ios-client.md).
 - transfer-chat::REQ-012/AC-07: When an app is closed, its waiting files and the files it was transferring show as failed with 传输中断 / Transfer interrupted at its next start. The other side goes on waiting: a sender until it reaches the receiver again and finds the transfer gone, when it shows 传输中断 / Transfer interrupted; a receiver until a resend takes the file over (transfer-chat::REQ-014/AC-05); either at most for the 24 hours of transfer-chat::REQ-012/AC-05.
+- transfer-chat::REQ-012/AC-08: The receiver keeps knowing every file of a transfer that arrived whole until 24 hours have passed since no file of the transfer was left to receive, or, when the transfer had stopped and no byte of it arrived after its last stop, since that stop; this holds after a restart of the receiver too. A sender asking about such a file within that time is answered that it arrived, and the sender then shows it as delivered (transfer-chat::REQ-018/AC-01). When no file of the transfer is left to receive, the answer comes also while the receiver is busy with another request; when one is, the question continues the waiting transfer, so transfer-chat::REQ-012/AC-04 applies.
 
 ### transfer-chat::REQ-013 The receiver keeps a partial file
 
@@ -172,7 +173,7 @@ On the desktop and on the iPhone alike:
 
 On the desktop and on the iPhone alike, with every receiver:
 
-- transfer-chat::REQ-018/AC-01: A sent file shows how it ended as soon as its own upload ends, while the other files of its send go on: 已送达 / Delivered once the receiver has taken it whole, failed with its reason (section D), or waiting (transfer-chat::REQ-012/AC-01). A file that shows 已送达 / Delivered stays so whatever happens to the other files of its send.
+- transfer-chat::REQ-018/AC-01: A sent file shows how it ended as soon as its own upload ends, while the other files of its send go on: delivered once the receiver has taken it whole, failed with its reason (section D), or waiting (transfer-chat::REQ-012/AC-01). A delivered file stays delivered whatever happens to the other files of its send. On the desktop every delivered file shows 已送达 / Delivered; on the iPhone the words stand only where [ios-client::REQ-002/AC-05](ios-client.md) puts them.
 - transfer-chat::REQ-018/AC-02: With a receiver that does not resume (transfer-chat::REQ-015), a file that fails neither stops nor fails the other files of its send: they go on, and each ends as transfer-chat::REQ-018/AC-01 says.
 - transfer-chat::REQ-018/AC-03: A file of the send that the receiver did not accept shows 被拒绝 / Declined as soon as the receiver answers.
 
@@ -187,11 +188,13 @@ On the desktop and on the iPhone alike, with every receiver:
 | 首个协商请求到达 | 创建挂起会话,在聊天流里问用户,占用单会话锁 | 〔测〕 |
 | 会话占用期间,**别的设备**再来发文件 | 返回 busy(409),不打断进行中的会话 | 〔测〕 |
 | 会话占用期间,**同一设备同一身份**重试文件请求 | 覆盖旧的挂起会话,不返回 409;同一设备发来的文本不算重试(transfer-chat::REQ-016/AC-03) | 〔测〕 |
+| The request such a retry replaced | Its files show 已过期 / Expired at once, without 接收 / Accept and 拒绝 / Decline, on the desktop and on the iPhone alike; the new request is asked about | 〔测〕 |
 | 用户全部接受 | 为每个文件各发一个 token,进入传输态 | 〔测〕 |
 | 用户**部分**接受 | 只为被接受的文件发 token;待收集合 = 拿到 token 的那批,**不是**请求列表全集 | 〔测〕 |
 | 用户拒绝 | 403,立即清理会话 | 〔测〕 |
 | 用户始终不点 | 确认窗口到期自动拒绝并清理 | 〔测〕 |
 | 用户点了接受,但发送方**此前已超时断开** | 推进会话之前先预检连接是否已断;已断则回滚会话、不占用单会话锁。**不能靠"往断开的连接写会失败"来发现**——那是个 no-op,不抛错 | 〔测〕 |
+| A transfer rolled back because its sender had disconnected before the user accepted | Each file the user accepted fails at once with 传输中断 / Transfer interrupted; a file the user declined stays declined | 〔测〕 |
 | 收到的是文本消息 | 不占用单会话锁:直接入流显示,回 204,不进入传输态;会话占用期间同样如此(transfer-chat::REQ-016/AC-03) | 〔测〕 |
 | 对同一条请求重复回应 | 静默忽略,不二次改状态 | 〔测〕 |
 | 回应一个不存在的请求 | no-op | 〔测〕 |
@@ -209,13 +212,14 @@ On the desktop and on the iPhone alike, with every receiver:
 | 发送方那侧长时间没有字节被传输层接受 | 按空闲处理,见「传输中途连接断开」 | 〔测〕 |
 | 对端收完了却迟不回应 | 按空闲处理,见「传输中途连接断开」 | 〔测〕 |
 | 两端同时判定超时 | 接收方先放手,两端阈值的序关系见 ADR-0020 | 〔门〕 |
-| 传输中途发送方主动取消 | 停止接收、删除临时文件、清理会话、通知本地界面 | 〔测〕 |
+| The sender cancels the whole transfer midway | The receiver stops receiving, deletes the temporary files, bytes it held for a resume included, and ends the session. On the desktop and on the iPhone alike, each file of it not yet received shows 已取消 / Cancelled | 〔测〕 |
 | 取消时某个文件**已经落盘完成** | 该文件留下;取消之后才落盘完成的文件不报告为已接收 | 〔测〕 |
 | 传输中途连接断开 | transfer-chat::REQ-012;对端不支持续传时 transfer-chat::REQ-015 | 〔测〕 |
 | A waiting file whose original the sender deleted or moved meanwhile | It fails on the sender's side as section D's local-file row says, and the receiver goes on waiting as transfer-chat::REQ-012/AC-07 says for a transfer it finds gone | 〔测〕 |
 | A received file with kept bytes whose name another file in that folder took meanwhile | The other file is untouched, also when the kept bytes are deleted; the resumed file is completed under the next free name in that folder | 〔测〕 |
 | A waiting file whose original the sender changed meanwhile | It continues, and the completed file fails its SHA-256 check (transfer-chat::REQ-013/AC-02); a resend then starts from zero | 〔测〕 |
-| Either side cancels the last waiting file of a transfer (transfer-chat::REQ-012/AC-06) in which a file arrived whole but its answer did not reach the sender | That file stays received on both sides: the sender's ask about it is answered as received, and its confirmation is taken without making the receiver busy | 〔测〕 |
+| Either side cancels the last waiting file of a transfer (transfer-chat::REQ-012/AC-06) in which a file arrived whole but its answer did not reach the sender | transfer-chat::REQ-012/AC-08 | 〔测〕 |
+| The last file of a transfer arrives, or fails, while the answer for an earlier file that arrived whole has not reached the sender | transfer-chat::REQ-012/AC-08 | 〔测〕 |
 | The app that cancelled a waiting file (transfer-chat::REQ-012/AC-06) is closed before the other side learns of it | After it starts again, a sender tells the receiver and a receiver answers the sender 410, until the file's 24 hours from its stop (transfer-chat::REQ-012/AC-05) are over | 〔测〕 |
 
 ### C. 落盘
@@ -351,7 +355,7 @@ While a request to upload a file is still in flight, the receiver answers 409 to
 
 Two lanes (transfer-chat::REQ-016). Every device info Transfer sends, the announcement and the body and answer of `POST /api/localsend/v2/register`, carries `textsAlongsideFiles: true` ([discovery::REQ-001/AC-02](discovery.md)). A device info without that field, or with any other value, does not state it.
 
-Persisted on the desktop: four nullable columns of the messages table (ADR-0021), and the table of kept cancels. A version that does not know `waiting`, `interrupted` or `cancelled` reads them as values outside the union, which section H covers.
+Persisted on the desktop: four nullable columns of the messages table (ADR-0021), and the tables of kept cancels and kept receipts. A version that does not know `waiting`, `interrupted` or `cancelled` reads them as values outside the union, which section H covers.
 
 | Column | Type | Meaning |
 |---|---|---|
@@ -368,6 +372,14 @@ The table `kept_cancels` holds, for each file the user cancelled while it waited
 | `direction` | TEXT | `sent`: this device sent the file and tells its receiver. `recv`: this device answers the file's sender 410. A row with any other value is ignored. |
 | `peer_fp` | TEXT | The other device's fingerprint. |
 | `stopped_at` | INTEGER | Milliseconds since the epoch when the file stopped, from which its 24 hours (transfer-chat::REQ-012/AC-05) count. |
+
+The table `kept_receipts` holds one row for each file that arrived whole from a sender that resumes (transfer-chat::REQ-012/AC-08), keyed by `session_id` and `file_id`, written when the file arrives. A row is dropped when its 24 hours are over, at the latest at the next start after them. A column added to it later is nullable (ADR-0021).
+
+| Column | Type | Meaning |
+|---|---|---|
+| `session_id`, `file_id`, `token` | TEXT | The upload that the sender's `HEAD` and its confirming `POST` refer to. |
+| `size` | INTEGER | The file's size in bytes, answered as `Upload-Offset`. |
+| `ended_at` | INTEGER | Milliseconds since the epoch from which the row's 24 hours count: when its transfer stopped, or when no file of it was left to receive. Null while its transfer goes on; a row still null at a start takes that start's time. |
 
 `status` gains `waiting`, and `error_reason` gains `interrupted` (传输中断 / Transfer interrupted) and `cancelled` (已取消 / Cancelled). At start a `waiting` message turns `failed` with `interrupted`. A sent file is stored as `accepted` from the receiver's acceptance while it is transferred, and as `waiting` while it waits; at start a file message stored as `accepted` also turns `failed` with `interrupted`.
 
