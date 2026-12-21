@@ -6,7 +6,9 @@ import UIKit
 // Gaps: PhotoKitLibrary itself (the access question, whether the library states an item is not on the phone, the
 // download from iCloud, edits and slow-motion videos) needs a photo library with iCloud items, and is checked on an
 // iPhone with iCloud Photos and Optimize Storage on. The Chats tab's line while an item downloads
-// (ios-client::REQ-009/AC-05) and the message's labels are views, checked on screenshots.
+// (ios-client::REQ-009/AC-05) and the message's labels are views, checked on screenshots. So are the panel's parts of
+// ios-client::REQ-002/AC-06: picked photos numbered in the order picked, sent after the text, and dropped when the
+// panel closes; no test drives the chat view.
 
 /// A photo library a test drives: what each item is called, whether it is in iCloud, whether its taking waits for the
 /// test, and whether it fails
@@ -200,8 +202,11 @@ extension WholeApp {
                 // Waiting in the attachment lane, it is preparing (transfer-chat::REQ-017/AC-01)
                 #expect(model.preparing.isSuperset(of: [cloud.id, here.id]))
                 stub.answer(0, true)
-                try await until("the second ask") { stub.asks.count == 2 }
-                stub.answer(1, true)
+                // Each item in a request of its own (ios-client::REQ-002/AC-11)
+                for ask in 1...2 {
+                    try await until("ask \(ask)") { stub.asks.count == ask + 1 }
+                    stub.answer(ask, true)
+                }
                 try await until("all done") { model.conversation(peer).allSatisfy { $0.status == .done } }
             }
         }
@@ -210,21 +215,26 @@ extension WholeApp {
         @Test func withoutAccessThePickerHandsTheItemsOver() async throws {
             let library = FakeLibrary(["a": .init(name: "IMG_0005.HEIC")])
             library.grantsAccess = false
-            let handOver = HandOver("handed.jpeg")
+            let handOver = HandOver("handed.jpeg"), other = HandOver("other.png")
+            other.release()
             try await withPickApp(library) { model, stub, peer in
-                let sending = Task { try await model.sendPicked([pick("a", handOver)], to: peer) }
+                let sending = Task { try await model.sendPicked([pick("a", handOver), pick(nil, other)], to: peer) }
                 try await until("the hand-over") { handOver.began }
                 #expect(model.handingOver[peer] == 1)
                 #expect(model.conversation(peer).isEmpty)
                 handOver.release()
                 try await sending.value
                 #expect(model.handingOver[peer] == nil)
-                #expect(names(model, peer) == ["handed.jpeg"])
-                #expect(model.conversation(peer).last?.libraryItem == nil)
-                try await until("the ask") { stub.asks.count == 1 }
+                #expect(names(model, peer) == ["handed.jpeg", "other.png"])
+                #expect(model.conversation(peer).allSatisfy { $0.libraryItem == nil })
+                // Each handed-over item in a request of its own (ios-client::REQ-002/AC-11)
+                try await until("the first ask") { stub.asks.count == 1 }
                 #expect(stub.asks[0] == ["handed.jpeg"])
                 stub.answer(0, true)
-                try await until("the file done") { model.conversation(peer).last?.status == .done }
+                try await until("the second ask") { stub.asks.count == 2 }
+                #expect(stub.asks[1] == ["other.png"])
+                stub.answer(1, true)
+                try await until("all done") { model.conversation(peer).allSatisfy { $0.status == .done } }
             }
         }
 
@@ -242,29 +252,44 @@ extension WholeApp {
                 let inReach = try message(model, peer, "IMG_0006.MOV")
                 try await until("the download") { model.taking[inReach.id] == .downloading(0.4) }
 
-                library.release("in")
-                try await until("the ask") { stub.asks.count == 1 }
-                // A request names its files in no order
-                #expect(Set(stub.asks[0]) == Set(["IMG_0006.MOV", "IMG_0007.jpeg"]))
+                // The handed-over item goes at once, on its own
+                try await until("the first ask") { stub.asks.count == 1 }
+                #expect(stub.asks[0] == ["IMG_0007.jpeg"])
                 stub.answer(0, true)
+                try await until("the handed-over item done") { status(model, peer, "IMG_0007.jpeg") == .done }
+                #expect(model.taking[inReach.id] == .downloading(0.4))
+
+                library.release("in")
+                try await until("the second ask") { stub.asks.count == 2 }
+                #expect(stub.asks[1] == ["IMG_0006.MOV"])
+                stub.answer(1, true)
                 try await until("all done") { model.conversation(peer).allSatisfy { $0.status == .done } }
             }
         }
 
-        // ios-client::REQ-002/AC-11
-        @Test func aPickGoesInOneRequestOnceEveryItemIsTaken() async throws {
+        // ios-client::REQ-002/AC-11; ios-client::REQ-004/AC-05: the app keeps going while an item is still taken after
+        // another of its pick was sent
+        @Test func eachPickedItemGoesInItsOwnRequestAsSoonAsItIsTaken() async throws {
             let library = FakeLibrary(["a": .init(name: "IMG_0008.HEIC"), "b": .init(name: "IMG_0009.MOV", held: true)])
-            try await withPickApp(library) { model, stub, peer in
+            let activity = FakeActivity()
+            try await withStorage { storage in try await withApp(storage: storage, library: library, activity: activity) { model, stub, peer in
                 try await model.sendPicked([pick("a"), pick("b")], to: peer)
-                let first = try message(model, peer, "IMG_0008.HEIC")
-                try await until("the first taken") { model.taking[first.id] == nil }
-                library.release("b")
-                try await until("the ask") { stub.asks.count == 1 }
-                // A request names its files in no order
-                #expect(Set(stub.asks[0]) == Set(["IMG_0008.HEIC", "IMG_0009.MOV"]))
+                let second = try message(model, peer, "IMG_0009.MOV")
+                try await until("the first ask") { stub.asks.count == 1 }
+                #expect(stub.asks[0] == ["IMG_0008.HEIC"])
                 stub.answer(0, true)
+                try await until("the first done") { status(model, peer, "IMG_0008.HEIC") == .done }
+                #expect(library.isWaiting("b"))
+                #expect(model.taking[second.id] != nil)
+                #expect(activity.isRunning)
+
+                library.release("b")
+                try await until("the second ask") { stub.asks.count == 2 }
+                #expect(stub.asks[1] == ["IMG_0009.MOV"])
+                stub.answer(1, true)
                 try await until("all done") { model.conversation(peer).allSatisfy { $0.status == .done } }
-            }
+                try await until("the activity ended") { !activity.isRunning }
+            } }
         }
 
         // ios-client::REQ-002/AC-12
