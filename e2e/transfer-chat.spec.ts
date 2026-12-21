@@ -151,6 +151,48 @@ test('a text sent as a file that did not arrive can be shown in its folder while
   }
 })
 
+// transfer-chat::REQ-018/AC-01: on the desktop every delivered file shows 已送达 / Delivered, not only the last one
+// (on the iPhone the words stand under the last one alone, which a desktop showing them so would match).
+test('every file the desktop delivered shows 已送达 under it', async () => {
+  const PEER = 'e2e-delivered-peer-fingerprint'
+  const ALIAS = 'E2E Delivered Peer'
+  const userData = mkdtempSync(join(tmpdir(), 'transfer-delivered-e2e-'))
+  writeFileSync(join(userData, 'settings.json'), JSON.stringify({ language: 'zh' }))
+  const store = new MessageStore(join(userData, 'messages.db'))
+  const names = ['first.bin', 'second.bin']
+  names.forEach((name, i) => {
+    const path = join(userData, name)
+    writeFileSync(path, 'bytes')
+    store.insert({
+      id: `e2e-delivered-${name}`,
+      type: 'file',
+      direction: 'sent',
+      peerFp: PEER,
+      peerAlias: ALIAS,
+      content: null,
+      fileName: name,
+      fileSize: 5,
+      filePath: path,
+      status: 'done',
+      errorReason: null,
+      transferId: null,
+      createdAt: 1_760_000_000_000 + i * 1000
+    })
+  })
+  store.close()
+
+  const { app, page } = await launchQuiet(userData)
+  try {
+    await openChatWith(app, page, { fingerprint: PEER, alias: ALIAS })
+    for (const name of names) {
+      await expect(page.getByTestId('message').filter({ hasText: name }), name).toContainText('已送达')
+    }
+  } finally {
+    await app.close()
+    rmSync(userData, { recursive: true, force: true })
+  }
+})
+
 // transfer-chat::REQ-007: what pasting into the message input does. The clipboard is the system's own, holding what
 // Finder puts there for copied files: for each file its address and, as text, its name. The peer is nobody, so the
 // sends fail as offline; which messages they make is what is looked at.
