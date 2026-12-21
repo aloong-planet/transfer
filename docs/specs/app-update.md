@@ -2,8 +2,6 @@
 
 > Related: [ADR-0030](../adr/0030-app-updates-from-github-releases.md) (app updates) · [ADR-0024](../adr/0024-packaged-build-refuses-launch-inputs.md) (launch inputs) · [mac-distribution](mac-distribution.md) (what a release carries) · CONTEXT: **应用更新(app update)**, **更新包**
 
-> Pending: the Windows portable edition updates itself (app-update::REQ-008/AC-03). Until then it makes no update check, and its Updates section holds the current version alone.
-
 ## Problem Statement
 
 An installed copy of Transfer cannot learn by itself that a newer version exists, so users stay on whatever they first downloaded. Transfer promises to work without a server, so looking for a new version has to be something the user can turn off, and it must not get in the way of what they are sending or receiving.
@@ -153,6 +151,9 @@ Applies to: every install. The app restarts into an update only after the user c
 - A Windows installation made for all users: Windows asks for administrator approval at the install. Declined, nothing is installed, and the app, already closed, is not started again.
 - The portable file cannot be replaced because its folder does not allow writing or has no room: after a click, a failed install (app-update::REQ-005/AC-03); on quitting, the file stays as it is.
 - Another process holds the portable file after the app has closed: replacing it is tried for 60 seconds. After that the old file stays as it is and nothing is left beside it; when the user had clicked to install, the old version starts again.
+- The user moves or deletes the portable file after the app has closed and before it is replaced: no new one is put in its place.
+- The user opens the portable file again while it is being replaced after a click: it is not started a second time.
+- A copy made by the installer that was opened from another portable app is updated as the installed edition, and that app's file is not touched.
 - The portable file's name holds a version, as downloaded, and the update has a later one: the name stays.
 - The installation was started with `--user-data-dir`: the restart after a click carries no argument, so the app opens with its default data directory.
 - A newer version installed by hand counts as the version going up (app-update::REQ-004/AC-04). A first run, an older version installed over a newer one, and a missing or unreadable record do not.
@@ -184,9 +185,9 @@ Applies to: every install. The app restarts into an update only after the user c
   | `settings.json` | `autoUpdateCheck` | boolean | The switch. Missing, or not a boolean, counts as true; a file that cannot be read is under Checking above |
   | `last-run-version.json` | `version` | string | The version that last ran, written at every launch of a copy that updates itself. Missing, or not a semantic version, counts as no record |
 
-- **The update information** is the release's `latest-mac.yml` and `latest.yml`, whose content mac-distribution::REQ-007 ([mac-distribution](mac-distribution.md)) defines. The installed edition takes the first `.exe` in `latest.yml`; the portable edition takes the one whose name ends in `-win-portable-update.exe`. A portable copy is told by the variable `PORTABLE_EXECUTABLE_FILE`, which its launcher sets to the path of the file the user started.
+- **The update information** is the release's `latest-mac.yml` and `latest.yml`, whose content mac-distribution::REQ-007 ([mac-distribution](mac-distribution.md)) defines. The installed edition takes the first `.exe` in `latest.yml`; the portable edition takes the one whose name ends in `-win-portable-update.exe`. A portable copy is told by the variable `PORTABLE_EXECUTABLE_FILE`, which its launcher sets to the path of the file the user started. A program started from a portable app inherits that variable, so a copy with the installer's `Uninstall Transfer.exe` beside its executable is the installed edition whatever the variable says.
 - **The restart after an update on Windows** is made by the installer, which passes `--updated`; a packaged build accepts it (mac-distribution::CON-006/AC-01, [mac-distribution](mac-distribution.md)).
-- **The portable file is replaced from outside the app.** The launcher keeps its own file open until the app has closed, so the file can be neither overwritten nor renamed before then (measured on Windows Server 2025, 2026-12-21). The app puts the new file beside it and quits, and a separate process then swaps the two in one step and, after a click, starts the new one.
+- **The portable file is replaced from outside the app.** The launcher keeps its own file open until the app has closed, so the file can be neither overwritten nor renamed before then (measured on Windows Server 2025, 2026-12-21). A separate process, which waits for the app to end, moves the new file over the old one in one step, so that the path holds a whole program at every moment. After a click the app itself first puts the new file beside the old one, under the old one's name followed by `.transfer-update`, and quits only once that has worked; when the user quits without a click, the separate process does that too.
 
 ## Out of Scope
 
