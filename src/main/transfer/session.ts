@@ -73,7 +73,8 @@ export type ResumeAnswer =
 
 // ── prepare-upload 决策结果 ────────────────────────────────
 export type PrepareDecision =
-  | { kind: 'ask'; transferId: string } // 新 PENDING,需向用户弹框
+  // 新 PENDING,需向用户弹框; `replaced`: the ask of the same device's earlier request that this one replaced
+  | { kind: 'ask'; transferId: string; replaced?: string }
   | { kind: 'busy' } // 409:已有别的设备的会话
 
 // ── 用户响应结果 ──────────────────────────────────────────
@@ -168,12 +169,14 @@ export class SessionManager {
    * 同 IP+fingerprint 的重试会覆盖旧 PENDING(DESIGN §5 H3)。
    */
   onPrepareUpload(req: PendingRequest): PrepareDecision {
+    let replaced: string | undefined
     if (this.session) {
       const same =
         this.session.remoteIp === req.remoteIp && this.session.fingerprint === req.fingerprint
       // 只有旧会话仍在 pending(用户未响应)时才允许重试覆盖;active 传输中不打断
       if (same && this.session.phase === 'pending') {
         // 覆盖:丢弃旧 pending,用新的(调用方负责关旧弹框)
+        replaced = this.transferId ?? undefined
         this.clear()
       } else {
         return { kind: 'busy' }
@@ -197,7 +200,7 @@ export class SessionManager {
       uploads: new Map(),
       stoppedAt: null
     }
-    return { kind: 'ask', transferId }
+    return replaced === undefined ? { kind: 'ask', transferId } : { kind: 'ask', transferId, replaced }
   }
 
   /**

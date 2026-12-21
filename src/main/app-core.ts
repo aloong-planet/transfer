@@ -246,6 +246,7 @@ export class AppCore {
         selfInfo: () => this.selfInfo(),
         receiveDir: this.opts.receiveDir,
         onPrepareAsk: (transferId, req, fromIp) => this.chat.askUser(transferId, req, fromIp),
+        onAskReplaced: (transferId) => this.chat.expireAsk(transferId),
         onTextMessage: (text, from) => this.chat.handleIncomingText(text, from),
         shouldAutoAcceptFiles: (files) => this.chat.shouldAutoAcceptFiles(files),
         onAutoAccept: (files, from) => this.chat.handleAutoAccept(files, from),

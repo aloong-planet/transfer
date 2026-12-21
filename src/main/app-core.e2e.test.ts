@@ -810,6 +810,57 @@ describe('AppCore 端到端(聊天)', () => {
     expect(existsSync(crashedRecently)).toBe(true)
   }, 30_000)
 
+  // transfer-chat section A: a request from the same device that replaces the one still asked about closes the
+  // earlier ask at once, as one nobody answered (已过期 / Expired), so its Accept can no longer be pressed
+  test('B closes an ask as expired once the same sender sends again, and the new request can be accepted', async () => {
+    const b = await mkCore('B21', 56342, false)
+    await b.core.start()
+    const https = await import('node:https')
+    const open: Array<{ destroy: () => void }> = []
+    // the HTTP status each request was answered with
+    const answered = new Map<string, number>()
+    const ask = (fileId: string, fileName: string): void => {
+      const payload = Buffer.from(
+        JSON.stringify({
+          info: selfInfo('Sender', 'FP-RETRY-SENDER'),
+          files: { [fileId]: { id: fileId, fileName, size: 1, fileType: 'application/octet-stream' } }
+        })
+      )
+      const req = https.request({
+        host: '127.0.0.1',
+        port: 56342,
+        path: EP.prepareUpload,
+        method: 'POST',
+        rejectUnauthorized: false,
+        headers: { 'content-type': 'application/json', 'content-length': String(payload.length) }
+      })
+      req.on('error', () => {})
+      req.on('response', (res) => {
+        answered.set(fileId, res.statusCode ?? 0)
+        res.resume()
+      })
+      req.end(payload)
+      open.push(req)
+    }
+    const message = (name: string) => b.messages().find((m) => m.fileName === name)
+    const byName = (name: string): string | undefined => message(name)?.id
+    try {
+      ask('first', 'first.bin')
+      const first = await waitFor(() => byName('first.bin'))
+      ask('second', 'second.bin')
+      const second = await waitFor(() => byName('second.bin'))
+      await waitUntil(() => b.statusSeq(first).at(-1) === 'expired', 3000).catch(() => {})
+      expect(b.statusSeq(first)).toEqual(['pending', 'expired'])
+      expect(b.statusSeq(second)).toEqual(['pending'])
+      // the new request is the one being asked: accepting it answers its sender with the tokens
+      b.core.chat.respond(message('second.bin')?.transferId ?? '', true)
+      await waitUntil(() => answered.has('second'), 3000).catch(() => {})
+      expect(answered.get('second')).toBe(200)
+    } finally {
+      for (const req of open) req.destroy()
+    }
+  }, 30_000)
+
   test('离线对端:发送失败标 failed(offline)', async () => {
     const a = await mkCore('A3', 56321, false)
     await a.core.start()
