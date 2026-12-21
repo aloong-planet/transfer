@@ -169,6 +169,7 @@ final class StubReceiver: PeerServerDelegate {
     func filesResumed(session: String, fileIds: [String]) {}
     func fileTakenOver(session: String, fileId: String) {}
     func claimKept(fingerprint: String, meta: FileMeta) -> URL? { nil }
+    func receiptsChanged(_ receipts: [KeptReceipt]) {}
 }
 
 /// A folder of its own for the app's saved data, so that a test can start the app again on what it saved
@@ -249,6 +250,13 @@ struct RawSender {
         var request = URLRequest(url: URL(string: "https://127.0.0.1:\(port)\(LocalSend.upload)?\(query)")!)
         request.httpMethod = method
         if let offset { request.setValue(String(offset), forHTTPHeaderField: "Upload-Offset") }
+        return request
+    }
+
+    /// The sender's cancel of its whole transfer (POST cancel)
+    func cancelRequest(_ answer: PrepareUploadResponse) -> URLRequest {
+        var request = URLRequest(url: URL(string: "https://127.0.0.1:\(port)\(LocalSend.cancel)?sessionId=\(answer.sessionId)")!)
+        request.httpMethod = "POST"
         return request
     }
 

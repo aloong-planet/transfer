@@ -69,6 +69,7 @@ final class LoopbackTests: PeerServerDelegate {
     func filesWaiting(session: String, fileIds: [String], since: Date) { waiting += fileIds }
     func filesResumed(session: String, fileIds: [String]) { resumed += fileIds }
     func fileTakenOver(session: String, fileId: String) {}
+    func receiptsChanged(_ receipts: [KeptReceipt]) {}
     /// Kept bytes the next resend claims, and the time the server reads them until, as a long read of them takes
     var claim: (url: URL, readUntil: Date)?
 

@@ -157,6 +157,16 @@ final class AppModel: PeerServerDelegate {
             }
         }
         if keptCancels.count != cancels.count { saveCancels() }
+        // A file that arrived whole stays confirmable to its sender across the restart for its 24 hours; one whose
+        // transfer had not ended counts from this start (transfer-chat::REQ-012/AC-08)
+        let receipts = storage.loadReceipts()
+        let restored = receipts.compactMap { stored -> KeptReceipt? in
+            var receipt = stored
+            receipt.endedAt = stored.endedAt ?? now
+            return LocalSend.waitIsOver(since: receipt.endedAt ?? now, at: now) ? nil : receipt
+        }
+        restored.forEach(peerServer.rememberReceipt)
+        if restored != receipts { storage.save(receipts: restored) }
         peerServer.delegate = self
         activity.onExpired = { [weak self] in self?.backgroundTimeEnded() }
         notifier.onOpen = { [weak self] in self?.requestedPeer = $0 }
@@ -190,7 +200,7 @@ final class AppModel: PeerServerDelegate {
     private func dropExpiredPartials(now: Date) {
         for index in messages.indices {
             guard let path = messages[index].partialPath, case .receiveFailed = messages[index].status else { continue }
-            if let stopped = messages[index].stoppedAt, now.timeIntervalSince(stopped) < LocalSend.waitLimit { continue }
+            if let stopped = messages[index].stoppedAt, !LocalSend.waitIsOver(since: stopped, at: now) { continue }
             try? FileManager.default.removeItem(at: AppFolders.incoming.appendingPathComponent(path))
             messages[index].partialPath = nil
             scheduleSave()
@@ -1054,6 +1064,10 @@ final class AppModel: PeerServerDelegate {
         transfersChanged()
     }
 
+    func receiptsChanged(_ receipts: [KeptReceipt]) {
+        storage.save(receipts: receipts)
+    }
+
     func claimKept(fingerprint: String, meta: FileMeta) -> URL? {
         dropExpiredPartials(now: Date())
         guard let index = messages.lastIndex(where: { message in
@@ -1135,7 +1149,7 @@ struct WaitingSend: Equatable {
     var stoppedAt: Date
 
     /// Past the 24 hours a waiting file has from when it stopped (transfer-chat::REQ-012/AC-05)
-    func isOver(at now: Date) -> Bool { now.timeIntervalSince(stoppedAt) >= LocalSend.waitLimit }
+    func isOver(at now: Date) -> Bool { LocalSend.waitIsOver(since: stoppedAt, at: now) }
 }
 
 /// Copies of the files being sent. A picked photo or document is only readable for a moment, and a send can wait its turn.
