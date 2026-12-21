@@ -7,7 +7,7 @@
 import { spawn, type ChildProcess } from 'node:child_process'
 import { existsSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { stagedFile, startPortableSwap } from './portable-swap'
 
@@ -50,11 +50,15 @@ describe.skipIf(process.platform !== 'win32')('replacing the portable file on Wi
     // As in an app started from PowerShell 7, whose modules Windows PowerShell cannot load
     process.env['PSModulePath'] = 'C:\\Program Files\\PowerShell\\7\\Modules'
   })
-  afterEach(() => {
+  afterEach(async () => {
     if (modulePath === undefined) delete process.env['PSModulePath']
     else process.env['PSModulePath'] = modulePath
-    for (const child of processes.splice(0)) child.kill()
-    rmSync(folder, { recursive: true, force: true })
+    // What a process holds is let go of only once it has ended
+    for (const child of processes.splice(0)) {
+      const ended = new Promise((resolve) => child.once('exit', resolve))
+      if (child.exitCode === null && child.signalCode === null && child.kill()) await ended
+    }
+    for (const dir of [folder, dirname(packageFile)]) rmSync(dir, { recursive: true, force: true })
   })
 
   it.each([
