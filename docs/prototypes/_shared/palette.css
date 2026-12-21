@@ -9,20 +9,20 @@
    asserts they equal it. They hold the app's colours as they were last read. A colour that only one page
    uses, and the colours of a page's own chrome around the app window, stay in that page. */
 html[data-demo-mode="light"], [data-palette-mode="light"] {
-  --bg: #f7f8f9; --card: #ffffff;
+  --bg: #f7f8f9; --card: #ffffff; --side: #f2f3f5; --hover: rgba(20, 22, 26, 0.04);
   --ink: #1a1c1f; --ink-2: #52565c; --muted: #868b93;
   --line: #e8eaed; --line-strong: #d9dce0;
   --accent: #8a67ab; --accent-hover: #7c5a9c; --accent-soft: #f0ebf6;
   --own-wash: rgba(138, 103, 171, 0.16);
-  --danger: #dc2626;
+  --danger: #dc2626; --online: #22c55e; --offline: #b7bbc2;
   --shadow-md: 0 4px 16px -6px rgba(20, 22, 26, 0.12);
 }
 html[data-demo-mode="dark"], [data-palette-mode="dark"] {
-  --bg: #18191b; --card: #1f2124;
+  --bg: #18191b; --card: #1f2124; --side: #141517; --hover: rgba(255, 255, 255, 0.05);
   --ink: #e9eaed; --ink-2: #b4b8bd; --muted: #7f858c;
   --line: #2a2c30; --line-strong: #34373c;
   --accent: #a084c7; --accent-hover: #b199d3; --accent-soft: #2a2430;
   --own-wash: rgba(160, 132, 199, 0.2);
-  --danger: #f87171;
+  --danger: #f87171; --online: #34d17d; --offline: #5a5f66;
   --shadow-md: 0 6px 20px -8px rgba(0, 0, 0, 0.5);
 }

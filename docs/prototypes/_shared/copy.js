@@ -18,7 +18,20 @@ window.PROTOTYPE_COPY = {
     settings: '设置',
     received: '已接收',
     delivered: '已送达',
-    composerPlaceholder: '输入消息,Enter 发送,Shift+Enter 换行'
+    composerPlaceholder: '输入消息,Enter 发送,Shift+Enter 换行',
+    selfName: '本机 · 书房 Mac',
+    receivedFiles: '已接收文件',
+    onlineGroup: '在线 · 2',
+    offlineGroup: '离线 · 1',
+    offline: '离线',
+    themeTip: '主题:跟随系统(点击切换)',
+    cancel: '取消',
+    updateDownloading: '正在下载更新 {percent}%',
+    updateReady: '版本 {version} 已下载(点击安装并重启)',
+    updateInstalling: '正在安装更新…',
+    confirmTitle: '安装更新会中断传输',
+    confirmBody: '有文件正在传输。安装更新会重启 Transfer,这些文件会中断,需要重新发送。',
+    confirmInstall: '安装并重启'
   },
   en: {
     deviceLiving: 'Living Room Mac',
@@ -31,6 +44,19 @@ window.PROTOTYPE_COPY = {
     settings: 'Settings',
     received: 'Received',
     delivered: 'Delivered',
-    composerPlaceholder: 'Type a message. Enter to send, Shift+Enter for newline'
+    composerPlaceholder: 'Type a message. Enter to send, Shift+Enter for newline',
+    selfName: 'This device · Study Mac',
+    receivedFiles: 'Received Files',
+    onlineGroup: 'Online · 2',
+    offlineGroup: 'Offline · 1',
+    offline: 'Offline',
+    themeTip: 'Theme: Follow System (click to switch)',
+    cancel: 'Cancel',
+    updateDownloading: 'Downloading update {percent}%',
+    updateReady: 'Version {version} is downloaded (click to install and restart)',
+    updateInstalling: 'Installing update…',
+    confirmTitle: 'Installing will interrupt transfers',
+    confirmBody: 'Files are being transferred. Installing the update restarts Transfer and interrupts them; they will have to be sent again.',
+    confirmInstall: 'Install and Restart'
   }
 }

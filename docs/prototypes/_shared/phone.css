@@ -1,10 +1,10 @@
 /* The iPhone app's shell, shared by every prototype page that draws it: the frame, the status bar, the navigation bar,
    the tab bar, the grouped list and its rows. The base colours come from palette.css. A page adds rules for its own
    parts only. A container that must stay in one mode carries data-palette-mode, as with palette.css. */
-html[data-demo-mode="light"], [data-palette-mode="light"] { --online: #22c55e; --offline: #b7bbc2; --fill: #e9ebee; --seg: #ffffff;
+html[data-demo-mode="light"], [data-palette-mode="light"] { --fill: #e9ebee; --seg: #ffffff;
   --glass: rgba(255, 255, 255, 0.86); --own: #8a67ab; --own-ink: #ffffff; --stream: #eff1f4; --other: #ffffff;
   --desk-bg: #dfe2e6; --desk-text: #3a3f46; --desk-title: #1a1c1f }
-html[data-demo-mode="dark"], [data-palette-mode="dark"] { --online: #34d17d; --offline: #5a5f66; --fill: #26282c; --seg: #4a4e55;
+html[data-demo-mode="dark"], [data-palette-mode="dark"] { --fill: #26282c; --seg: #4a4e55;
   --glass: rgba(44, 46, 51, 0.88); --own: #7a5a9e; --own-ink: #ffffff; --stream: #18191b; --other: #292b30;
   --desk-bg: #0c0d0e; --desk-text: #b4b8bd; --desk-title: #e9eaed }
 * { box-sizing: border-box }

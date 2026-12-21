@@ -1,0 +1,74 @@
+/* The desktop app's window, shared by every prototype page that draws it: the window's own box, the sidebar with
+   the app update button, the mask with a dialog on it, and the dialog's buttons. The base colours come from
+   palette.css, which a page links first. app-window.js writes the sidebar's and the update confirmation's markup.
+   A page adds rules for its own parts only and writes none for the classes below. */
+.win { position: relative; overflow: hidden; display: flex; background: var(--card); color: var(--ink);
+  font: 13px/normal -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased }
+.win button, .win input, .win select, .win textarea { font-family: inherit }
+
+.win ::-webkit-scrollbar { width: 9px; height: 9px }
+.win ::-webkit-scrollbar-thumb { background: var(--line-strong); border-radius: 5px; border: 2px solid transparent; background-clip: padding-box }
+.win ::-webkit-scrollbar-thumb:hover { background: var(--muted); background-clip: padding-box }
+
+/* ── The sidebar ── */
+.sb { width: 220px; flex-shrink: 0; box-sizing: border-box; padding: 14px 12px; overflow-y: auto;
+  display: flex; flex-direction: column; background: var(--side); border-right: 1px solid var(--line) }
+.sb-brand { display: flex; justify-content: space-between; align-items: center; margin-bottom: 2px }
+.sb-brand strong { font-size: 15px; font-weight: 640; letter-spacing: -0.01em }
+.sb-tools { display: flex; gap: 2px }
+.sb-btn { width: 26px; height: 26px; padding: 0; border: none; border-radius: 7px; display: grid; place-items: center;
+  background: none; color: var(--muted); cursor: pointer; transition: background 0.12s ease }
+.sb-btn:hover { background: var(--hover) }
+.sb-self { font-size: 11px; color: var(--muted); margin: 3px 0 14px }
+.sb-entry { padding: 7px 9px; border-radius: 8px; cursor: pointer; margin-bottom: 8px; font-size: 12.5px;
+  font-weight: 550; display: flex; align-items: center; gap: 7px }
+.sb-group { font-size: 10px; text-transform: uppercase; letter-spacing: 0.07em; color: var(--muted); margin: 12px 4px 5px }
+.sb-dev { display: flex; align-items: center; gap: 8px; padding: 7px 9px; border-radius: 8px; cursor: pointer; margin-bottom: 1px }
+.sb-entry:hover, .sb-dev:hover { background: var(--hover) }
+/* The selected row keeps its fill under the pointer: this rule ties with the hover rule and comes after it */
+.sb-dev.on, .sb-dev.on:hover { background: var(--accent-soft); color: var(--accent) }
+.sb-dev.off { opacity: 0.5 }
+.sb-dev > div { min-width: 0; flex: 1 }
+.sb-name { font-weight: 550; display: flex; align-items: center; gap: 7px }
+.sb-dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; background: var(--online) }
+.sb-dev.off .sb-dot { background: var(--offline) }
+.sb-sub { font-size: 10.5px; color: var(--muted); margin-top: 1px; padding-left: 14px; overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap }
+.sb-badge { flex-shrink: 0; min-width: 18px; height: 18px; padding: 0 5px; box-sizing: border-box; border-radius: 9px;
+  background: var(--danger); color: #fff; font-size: 11px; font-weight: 600; display: flex; align-items: center;
+  justify-content: center; font-variant-numeric: tabular-nums }
+
+/* ── The app update button: the box of the two icon buttons beside it, holding a filled circle. Present only while
+   an update downloads, is ready or installs; only the ready one can be clicked. ── */
+.upd { width: 26px; height: 26px; padding: 0; border: none; background: none; display: grid; place-items: center; cursor: default }
+button.upd { cursor: pointer }
+.upd-dot { width: 20px; height: 20px; border-radius: 50%; display: grid; place-items: center;
+  background: var(--accent); color: var(--card); transition: background 0.12s ease }
+button.upd:hover .upd-dot { background: var(--accent-hover) }
+.upd-ring circle { fill: none; stroke: currentColor; stroke-width: 2.4 }
+.upd-ring .track { opacity: 0.35 }
+.upd-ring .arc { stroke-linecap: round; transition: stroke-dashoffset 0.3s linear }
+.upd-spin { display: grid; animation: upd-spin 1s linear infinite }
+@keyframes upd-spin { to { transform: rotate(360deg) } }
+@media (prefers-reduced-motion: reduce) { .upd-spin { animation: none } }
+
+/* ── The mask with a dialog on it. A dialog taller than the window keeps its title and buttons in place and scrolls
+   what is between them (.dlg-body); its side padding is the body's, so the scrollbar runs along the dialog's edge. ── */
+.mask { position: absolute; inset: 0; background: rgba(0, 0, 0, 0.4); backdrop-filter: blur(2px);
+  display: flex; align-items: center; justify-content: center }
+.mask[hidden] { display: none }
+.dlg { width: 430px; max-height: calc(100% - 32px); box-sizing: border-box; padding: 24px 0; display: flex;
+  flex-direction: column; background: var(--card); color: var(--ink); border: 1px solid var(--line); border-radius: 14px;
+  box-shadow: var(--shadow-md) }
+.dlg > * { padding: 0 24px }
+.dlg > h3 { margin: 0 0 16px; font-size: 15.21px }
+/* The scrollbar's 9px come out of the right padding, so the rows end where the buttons below them do */
+.dlg > .dlg-body { flex: 0 1 auto; min-height: 0; overflow-y: auto; scrollbar-gutter: stable; padding-right: 15px }
+.dlg-foot { display: flex; gap: 8px; justify-content: flex-end; margin-top: 16px }
+.dlg.small { width: 340px }
+.dlg.small > h3 { margin-bottom: 8px; font-size: 14px }
+.dlg.small p { margin: 0; line-height: 1.55; color: var(--ink-2) }
+.dlg-btn { padding: 6px 16px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--card);
+  color: var(--ink); cursor: pointer; font-size: 13px }
+.dlg-btn.p { border-color: var(--accent-soft); background: var(--accent-soft); color: var(--accent) }
