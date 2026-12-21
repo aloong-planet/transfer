@@ -271,8 +271,8 @@ final class AppModel: PeerServerDelegate {
         for id in takes.keys { stopTaking(id, .failed(.interrupted)) }
     }
 
-    /// A pick counts as a transfer from when its messages show, its taking from the library included
-    /// (ios-client::REQ-004/AC-05), until its request is sent
+    /// A picked item counts as a transfer from when its message shows, its taking from the library included
+    /// (ios-client::REQ-004/AC-05), until its own request is sent
     private var isTransferring: Bool { sendsInProgress > 0 || picksUnderWay > 0 || !receiving.isEmpty || incoming != nil }
 
     /// Called with the files of every transfer that begins
@@ -670,9 +670,9 @@ final class AppModel: PeerServerDelegate {
         }
     }
 
-    /// Sends a picked item in a request of its own, unless its message is gone, with its device, or has ended meanwhile
+    /// Sends a picked item in a request of its own, under its message's resume key
     private func sendTaken(_ id: UUID, _ url: URL, to peer: String) {
-        guard let message = messages.first(where: { $0.id == id && $0.status == .transferring }) else { return }
+        guard let message = messages.first(where: { $0.id == id }) else { return }
         let outgoing = OutgoingFile(id: id.uuidString.lowercased(), url: url, resumeKey: message.resumeKey!)
         trackFiles([(id, url)], to: peer, lanes.files([outgoing], to: peer))
     }
