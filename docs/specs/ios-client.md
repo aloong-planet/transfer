@@ -147,6 +147,14 @@ The cancels of waiting files (transfer-chat::REQ-012/AC-06) are kept in `cancels
 | `sessionId`, `fileId`, `token` | string | The cancelled upload: what the sender's `DELETE` and the receiver's 410 refer to |
 | `stoppedAt` | number | When the file stopped, in seconds since 2001-01-01 00:00 UTC; its 24 hours (transfer-chat::REQ-012/AC-05) count from here |
 
+The files that arrived whole (transfer-chat::REQ-012/AC-08) are kept in `receipts.json` in the app's Application Support folder, beside `messages.json`. It is a JSON array with one object per file. Entries are kept and dropped as the desktop's table `kept_receipts` says ([transfer-chat](transfer-chat.md), Implementation Decisions). An entry this version cannot read is left out, and the others are read.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `sessionId`, `fileId`, `token` | string | The upload that the sender's `HEAD` and its confirming `POST` refer to |
+| `size` | number | The file's size in bytes, answered as `Upload-Offset` |
+| `endedAt` | number, optional | When the entry's 24 hours start, in seconds since 2001-01-01 00:00 UTC: when its transfer stopped, or when no file of it was left to receive. Absent while its transfer goes on; at a start an entry without it takes that start's time |
+
 ## Out of Scope
 
 - Deleting files in the Files tab: the Files app does that.
