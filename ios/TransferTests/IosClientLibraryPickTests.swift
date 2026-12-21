@@ -200,8 +200,11 @@ extension WholeApp {
                 // Waiting in the attachment lane, it is preparing (transfer-chat::REQ-017/AC-01)
                 #expect(model.preparing.isSuperset(of: [cloud.id, here.id]))
                 stub.answer(0, true)
-                try await until("the second ask") { stub.asks.count == 2 }
-                stub.answer(1, true)
+                // Each item in a request of its own (ios-client::REQ-002/AC-11)
+                for ask in 1...2 {
+                    try await until("ask \(ask)") { stub.asks.count == ask + 1 }
+                    stub.answer(ask, true)
+                }
                 try await until("all done") { model.conversation(peer).allSatisfy { $0.status == .done } }
             }
         }
@@ -242,29 +245,44 @@ extension WholeApp {
                 let inReach = try message(model, peer, "IMG_0006.MOV")
                 try await until("the download") { model.taking[inReach.id] == .downloading(0.4) }
 
-                library.release("in")
-                try await until("the ask") { stub.asks.count == 1 }
-                // A request names its files in no order
-                #expect(Set(stub.asks[0]) == Set(["IMG_0006.MOV", "IMG_0007.jpeg"]))
+                // The handed-over item goes at once, on its own
+                try await until("the first ask") { stub.asks.count == 1 }
+                #expect(stub.asks[0] == ["IMG_0007.jpeg"])
                 stub.answer(0, true)
+                try await until("the handed-over item done") { status(model, peer, "IMG_0007.jpeg") == .done }
+                #expect(model.taking[inReach.id] == .downloading(0.4))
+
+                library.release("in")
+                try await until("the second ask") { stub.asks.count == 2 }
+                #expect(stub.asks[1] == ["IMG_0006.MOV"])
+                stub.answer(1, true)
                 try await until("all done") { model.conversation(peer).allSatisfy { $0.status == .done } }
             }
         }
 
-        // ios-client::REQ-002/AC-11
-        @Test func aPickGoesInOneRequestOnceEveryItemIsTaken() async throws {
+        // ios-client::REQ-002/AC-11; ios-client::REQ-004/AC-05: the app keeps going while an item is still taken after
+        // another of its pick was sent
+        @Test func eachPickedItemGoesInItsOwnRequestAsSoonAsItIsTaken() async throws {
             let library = FakeLibrary(["a": .init(name: "IMG_0008.HEIC"), "b": .init(name: "IMG_0009.MOV", held: true)])
-            try await withPickApp(library) { model, stub, peer in
+            let activity = FakeActivity()
+            try await withStorage { storage in try await withApp(storage: storage, library: library, activity: activity) { model, stub, peer in
                 try await model.sendPicked([pick("a"), pick("b")], to: peer)
-                let first = try message(model, peer, "IMG_0008.HEIC")
-                try await until("the first taken") { model.taking[first.id] == nil }
-                library.release("b")
-                try await until("the ask") { stub.asks.count == 1 }
-                // A request names its files in no order
-                #expect(Set(stub.asks[0]) == Set(["IMG_0008.HEIC", "IMG_0009.MOV"]))
+                let second = try message(model, peer, "IMG_0009.MOV")
+                try await until("the first ask") { stub.asks.count == 1 }
+                #expect(stub.asks[0] == ["IMG_0008.HEIC"])
                 stub.answer(0, true)
+                try await until("the first done") { status(model, peer, "IMG_0008.HEIC") == .done }
+                #expect(library.isWaiting("b"))
+                #expect(model.taking[second.id] != nil)
+                #expect(activity.isRunning)
+
+                library.release("b")
+                try await until("the second ask") { stub.asks.count == 2 }
+                #expect(stub.asks[1] == ["IMG_0009.MOV"])
+                stub.answer(1, true)
                 try await until("all done") { model.conversation(peer).allSatisfy { $0.status == .done } }
-            }
+                try await until("the activity ended") { !activity.isRunning }
+            } }
         }
 
         // ios-client::REQ-002/AC-12

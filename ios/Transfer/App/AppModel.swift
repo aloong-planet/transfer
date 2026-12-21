@@ -105,7 +105,7 @@ final class AppModel: PeerServerDelegate {
         }
     )
     @ObservationIgnored private var sendsInProgress = 0
-    /// Picks whose messages show and whose request has not gone out yet
+    /// Picked items whose messages show and that have not been taken, cancelled or failed yet
     @ObservationIgnored private var picksUnderWay = 0
     @ObservationIgnored private var background: UIBackgroundTaskIdentifier = .invalid
     @ObservationIgnored private var inForeground = false
@@ -599,18 +599,20 @@ final class AppModel: PeerServerDelegate {
         }, to: peer)
     }
 
-    /// Shows the messages of a pick at once, takes its library items, and sends what could be taken in one request
-    /// once each item has been taken, cancelled or has failed (ios-client::REQ-002/AC-11)
+    /// Shows the messages of a pick at once, in the order picked, and sends each item in a request of its own as soon as
+    /// it has been handed over or taken from the library (ios-client::REQ-002/AC-11).
     /// `names` holds the name each library item goes under. An item gone from the library, or out of reach since it was
     /// picked, fails when it is taken (ios-client::REQ-002/AC-13).
     private func sendFromLibrary(_ entries: [(item: String?, url: URL?)], names: [String: String], to peer: String) {
-        var ordered: [(id: UUID, file: Task<URL?, Never>)] = []
+        var began: [UUID] = []
+        var handedOver: [(id: UUID, url: URL)] = []
         for entry in entries {
             if let url = entry.url {
                 let message = sentFile(url, to: peer)
                 append(message)
                 preparing.insert(message.id)
-                ordered.append((message.id, Task { url }))
+                began.append(message.id)
+                handedOver.append((message.id, url))
             } else if let item = entry.item {
                 var message = Message(direction: .sent, peer: peer, content: .file(name: names[item] ?? "", size: 0, path: nil), status: .transferring)
                 message.resumeKey = UUID().uuidString.lowercased()
@@ -627,13 +629,21 @@ final class AppModel: PeerServerDelegate {
                     }
                 }
                 takes[id] = take
-                ordered.append((id, Task { await self.taken(id, take, to: peer) }))
+                began.append(id)
+                picksUnderWay += 1
+                Task {
+                    // Its request, once sent, is a transfer of its own
+                    defer {
+                        picksUnderWay -= 1
+                        transfersChanged()
+                    }
+                    if let url = await taken(id, take, to: peer) { sendTaken(id, url, to: peer) }
+                }
             }
         }
-        picksUnderWay += 1
-        filesBegan(ordered.map(\.id))
+        filesBegan(began)
+        for (id, url) in handedOver { sendTaken(id, url, to: peer) }
         transfersChanged()
-        Task { await sendWhenTaken(ordered, to: peer) }
     }
 
     /// Shows how the taking of a library item ended, as soon as it has: the file taken, or nil
@@ -660,24 +670,11 @@ final class AppModel: PeerServerDelegate {
         }
     }
 
-    /// Waits until each item of a pick has been taken, cancelled or has failed, then sends what was taken in one request
-    private func sendWhenTaken(_ ordered: [(id: UUID, file: Task<URL?, Never>)], to peer: String) async {
-        // Its request, once sent, is a transfer of its own
-        defer {
-            picksUnderWay -= 1
-            transfersChanged()
-        }
-        var files: [(id: UUID, url: URL)] = []
-        for (id, file) in ordered {
-            if let url = await file.value { files.append((id, url)) }
-        }
-        // Sent ones whose message is gone, with its device, are not sent
-        files.removeAll { file in !messages.contains { $0.id == file.id && $0.status == .transferring } }
-        guard !files.isEmpty else { return }
-        let outgoing = files.compactMap { file in
-            messages.first { $0.id == file.id }.map { OutgoingFile(id: file.id.uuidString.lowercased(), url: file.url, resumeKey: $0.resumeKey!) }
-        }
-        trackFiles(files, to: peer, lanes.files(outgoing, to: peer))
+    /// Sends a picked item in a request of its own, unless its message is gone, with its device, or has ended meanwhile
+    private func sendTaken(_ id: UUID, _ url: URL, to peer: String) {
+        guard let message = messages.first(where: { $0.id == id && $0.status == .transferring }) else { return }
+        let outgoing = OutgoingFile(id: id.uuidString.lowercased(), url: url, resumeKey: message.resumeKey!)
+        trackFiles([(id, url)], to: peer, lanes.files([outgoing], to: peer))
     }
 
     /// Ends the taking of a picked item with `status`
