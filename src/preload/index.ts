@@ -21,7 +21,9 @@ import {
   type ReceiveDirInfo,
   type PickReceiveDirResult,
   type SetShortcutResult,
-  type ShortcutState
+  type ShortcutState,
+  type InstallAnswer,
+  type UpdatesView
 } from '@shared/ipc'
 import type { RemoteDevice } from '@shared/types'
 
@@ -98,6 +100,15 @@ const api = {
   /** 同步总未读数给 main(驱动 mac Dock 数字角标) */
   setUnread: (total: number): Promise<void> => ipcRenderer.invoke(CMD.setUnread, total),
 
+  // App update (docs/specs/app-update.md)
+  getUpdates: (): Promise<UpdatesView> => ipcRenderer.invoke(CMD.getUpdates),
+  checkForUpdates: (): Promise<void> => ipcRenderer.invoke(CMD.checkForUpdates),
+  /** Installs the downloaded update, or answers that the user has to confirm first (pass `true` once they did) */
+  installUpdate: (confirmed: boolean): Promise<InstallAnswer> => ipcRenderer.invoke(CMD.installUpdate, confirmed),
+  setAutoUpdateCheck: (on: boolean): Promise<void> => ipcRenderer.invoke(CMD.setAutoUpdateCheck, on),
+  /** Whether Settings is to open at the Updates section; asking takes the request */
+  takeUpdatesRequest: (): Promise<boolean> => ipcRenderer.invoke(CMD.takeUpdatesRequest),
+
   // 事件订阅(返回取消函数)
   onDevicesUpdated: (cb: (devices: RemoteDevice[]) => void) => subscribe(EVT.devicesUpdated, cb),
   onMessageUpserted: (cb: (msg: UiMessage) => void) => subscribe(EVT.messageUpserted, cb),
@@ -110,6 +121,8 @@ const api = {
   onWindowFocus: (cb: (focused: boolean) => void) => subscribe(EVT.windowFocus, cb),
   /** 界面语言变化(main 广播 effective):所有 window 热切换,含常驻 overlay */
   onLanguageChanged: (cb: (lang: Lang) => void) => subscribe(EVT.languageChanged, cb),
+  onUpdatesChanged: (cb: (view: UpdatesView) => void) => subscribe(EVT.updatesChanged, cb),
+  onOpenUpdates: (cb: () => void) => subscribe(EVT.openUpdates, cb),
 
   // ── 截图(主窗同步 peer;overlay 用 shot 子分组,见 docs/screenshot-feature §4.1)──
   /** 主窗当前聊天对象变化时同步给 main(决定截图"发聊天"可用性) */

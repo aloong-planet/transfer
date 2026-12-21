@@ -10,7 +10,7 @@ export default defineConfig({
     build: {
       rollupOptions: {
         // fastify 等原生依赖不打进 bundle,运行时从 node_modules 加载
-        external: ['fastify']
+        external: ['fastify', 'electron-updater']
       }
     }
   },

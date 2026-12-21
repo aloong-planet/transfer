@@ -9,6 +9,7 @@ import {
   BrowserWindow,
   dialog,
   globalShortcut,
+  Menu,
   shell,
   clipboard,
   nativeImage,
@@ -34,7 +35,9 @@ import {
   type ReceiveDirInfo,
   type PickReceiveDirResult,
   type SetShortcutResult,
-  type ShortcutState
+  type ShortcutState,
+  type InstallAnswer,
+  type UpdatesView
 } from '@shared/ipc'
 import { isValidAccelerator } from '@shared/accelerator'
 import { withLang } from '@shared/i18n/lang-query'
@@ -47,6 +50,8 @@ import { TaskbarFlasher } from './taskbar-flasher'
 import { MessageStore } from './db/messages'
 import { SettingsStore } from './settings'
 import { ScreenshotService, persistAndSend } from './screenshot-service'
+import { appMenuTemplate } from './app-menu'
+import { createUpdates, type Updates } from './updates'
 import { APP_HOST, registerAppProtocol } from './app-protocol'
 import { t, setMainLang, getMainLang, resolveSystemEffective } from './i18n'
 import { systemLocale } from './system-locale'
@@ -167,6 +172,7 @@ let store: MessageStore | null = null
 let settings: SettingsStore | null = null
 let mainWindow: BrowserWindow | null = null
 let screenshot: ScreenshotService | null = null
+let updates: Updates | null = null
 
 // Fed by the renderer's unread total (CMD.setUnread); the focus handler in createWindow stops the flash.
 const taskbarFlasher = new TaskbarFlasher({
@@ -354,6 +360,28 @@ function createWindow(): void {
   })
   mainWindow.on('blur', () => send(EVT.windowFocus, false))
   loadRenderer(mainWindow, getMainLang())
+}
+
+/** Brings the main window to the front, creating it when it is closed. A quiet instance's window stays hidden. */
+function showMainWindow(): void {
+  if (!mainWindow) {
+    createWindow()
+    return
+  }
+  if (QUIET) return
+  if (mainWindow.isMinimized()) mainWindow.restore()
+  mainWindow.show()
+  mainWindow.focus()
+}
+
+/** The application menu in the language in force (language::REQ-003/AC-05); built again at every change of language */
+function installAppMenu(): void {
+  const template = appMenuTemplate({
+    t,
+    mac: process.platform === 'darwin',
+    checkForUpdates: updates?.checkFromMenu ?? null
+  })
+  Menu.setApplicationMenu(Menu.buildFromTemplate(template))
 }
 
 function registerIpc(): void {
@@ -550,6 +578,7 @@ function registerIpc(): void {
     settings!.setLanguage(pref)
     const effective = resolveSystemEffective(pref)
     setMainLang(effective) // 更新主进程内存态,后续 dialog/文件名用新语言
+    installAppMenu()
     // 广播给所有 window(主窗自身 + 常驻 overlay):后者只在首次 F1 mount 时拉过语言,
     // 无此广播则改语言后再截图仍显旧语言。
     for (const w of BrowserWindow.getAllWindows()) w.webContents.send(EVT.languageChanged, effective)
@@ -577,6 +606,13 @@ function registerIpc(): void {
     taskbarFlasher.onUnreadTotal(count)
   })
 
+  // ── App update ──
+  handle(CMD.getUpdates, (): UpdatesView => updates!.view())
+  handle(CMD.checkForUpdates, () => updates!.checkByHand())
+  handle(CMD.installUpdate, (_e, confirmed: boolean): InstallAnswer => updates!.install(confirmed === true))
+  handle(CMD.setAutoUpdateCheck, (_e, on: boolean) => updates!.setAutoCheck(on === true))
+  handle(CMD.takeUpdatesRequest, (): boolean => updates!.takeRequest())
+
   // 截图:主窗同步当前聊天对象(决定"发聊天"可用性,§4.3 blocker#1)
   handle(SHOT_CMD.setActivePeer, (_e, peerFp: string | null) => {
     screenshot?.setActivePeer(peerFp)
@@ -586,11 +622,7 @@ function registerIpc(): void {
 // 第二个实例启动时,聚焦/还原已有主窗(在第一实例里触发,保证 ready 之后)。
 if (gotTheLock) {
   app.on('second-instance', () => {
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      if (mainWindow.isMinimized()) mainWindow.restore()
-      mainWindow.show()
-      mainWindow.focus()
-    }
+    if (mainWindow) showMainWindow()
   })
 }
 
@@ -612,6 +644,16 @@ app.whenReady().then(async () => {
   // 证书失败的 showErrorBox 也需正确语言(它在 identity try 之前触发)。
   settings = new SettingsStore(userData)
   setMainLang(resolveSystemEffective(settings.getLanguage()))
+  updates = createUpdates({
+    settings,
+    hasUnfinishedFile: () => store?.hasUnfinishedFile() ?? false,
+    sendView: (view) => send(EVT.updatesChanged, view),
+    openUpdates: () => {
+      showMainWindow()
+      send(EVT.openUpdates, null)
+    }
+  })
+  installAppMenu()
 
   // 建窗:让 renderer 尽早开始加载/绘制外壳,与下面的后端初始化并行,避免白屏。
   // IPC handler 全走 core?./store?. 短路,渲染层早期调用(getIdentity/listDevices)在 store/core
@@ -682,11 +724,14 @@ app.whenReady().then(async () => {
     core?.start().catch((err) => dialog.showErrorBox(t('main.dialog.startFailTitle'), String(err)))
     // 屏幕录制授权询问同样要等主窗显示:app 未成为前台应用时,系统不会弹出授权框。
     screenshot?.primeScreenPermission()
+    updates?.start()
   }
   // QUIET 下显式不起:窗口永不显示,若只靠 once('show') 不触发是**偶然**不起——
   // 将来谁在测试里手动 show 一下,网络服务就会连带起来去抢端口、上局域网。写成显式判断。
   if (QUIET) {
     // 测试实例不起 HTTP server 与 UDP 发现(见 QUIET 定义处③)
+    // Nobody notices the update check: a run from source has no source, unless a test gives it a scripted one
+    updates?.start()
   } else if (mainWindow && !mainWindow.isVisible()) {
     mainWindow.once('show', startCore)
   } else {

@@ -2,6 +2,7 @@
 
 import type { RemoteDevice } from './types'
 import type { Message } from './message'
+import type { InstallAnswer, UpdatesView } from './update'
 
 // ── 消息(聊天流)UI 数据模型 ──
 // 就是 shared/message 的 Message,别名只为在渲染侧保留习惯叫法。**刻意完全相同**:
@@ -28,7 +29,11 @@ export const EVT = {
   /** 主窗聚焦态变化(focus→true / blur→false):renderer 据此决定新消息是否计未读 */
   windowFocus: 'window:focus',
   /** 界面语言变化(setLanguage 后 main 广播 effective):所有 window 据此热切换,含常驻 overlay */
-  languageChanged: 'language:changed'
+  languageChanged: 'language:changed',
+  /** Something the user sees of the app update changed (carries the whole UpdatesView) */
+  updatesChanged: 'updates:changed',
+  /** Settings is to open at its Updates section; the window answers by taking the request (CMD.takeUpdatesRequest) */
+  openUpdates: 'updates:open'
 } as const
 
 export interface PreparingPayload {
@@ -106,7 +111,16 @@ export const CMD = {
   getOfflineKeep: 'settings:getOfflineKeep',
   setOfflineKeep: 'settings:setOfflineKeep',
   /** 同步总未读数给 main(驱动 mac Dock 数字角标;0=隐藏) */
-  setUnread: 'notify:setUnread'
+  setUnread: 'notify:setUnread',
+  /** App update (docs/specs/app-update.md): the whole UpdatesView; later changes come as EVT.updatesChanged */
+  getUpdates: 'updates:get',
+  checkForUpdates: 'updates:check',
+  /** (confirmed) → InstallAnswer: with a file unfinished, an unconfirmed click only gets `needsConfirmation` back */
+  installUpdate: 'updates:install',
+  /** The switch for automatic checks; takes effect at once */
+  setAutoUpdateCheck: 'updates:setAutoCheck',
+  /** Whether a request to open Settings at Updates is waiting; taking it ends it */
+  takeUpdatesRequest: 'updates:takeRequest'
 } as const
 
 /** setShortcut 结果:ok 时 accel 为已生效的键;失败给原因(conflict=被占用,invalid=格式非法) */
@@ -235,4 +249,5 @@ export interface PickReceiveDirResult {
   changed: boolean
 }
 
+export type { InstallAnswer, UpdatesView }
 export type { RemoteDevice }
