@@ -8,7 +8,7 @@ import { renameSync, existsSync } from 'node:fs'
 
 // 消息形状与状态词汇是 main 与 renderer 共享的同一份(见 shared/message 头部说明),
 // 不在此重复声明——否则两侧各改各的、编译器不会察觉。
-import type { Direction, ErrorReason, Message, MessageStatus, MessageType } from '@shared/message'
+import { isTransferring, type Direction, type ErrorReason, type Message, type MessageStatus, type MessageType } from '@shared/message'
 
 // node:sqlite 用动态 require 加载,避开打包器(vite/rollup)对 `node:sqlite` 的静态解析
 // (它会误把前缀剥成 'sqlite' 当本地模块找)。运行时是 Electron 35 / Node 22 内置。
@@ -409,6 +409,12 @@ export class MessageStore {
       .all() as unknown as { id: string }[]
     for (const { id } of rows) this.updateStatus(id, 'failed', { errorReason: 'interrupted' })
     return rows.length
+  }
+
+  /** Whether any file, sent or received, has not finished (app-update::REQ-002/AC-01) */
+  hasUnfinishedFile(): boolean {
+    const rows = this.db.prepare(`SELECT DISTINCT status FROM messages WHERE type='file'`).all() as unknown as { status: string }[]
+    return rows.some((r) => isTransferring(r.status as MessageStatus))
   }
 
   /** The `resumeKey` a message carries, or null */

@@ -244,6 +244,12 @@ body {
   color: var(--accent-hover);
   text-decoration: underline;
 }
+/* A link button that cannot be used now (the Updates section's action): after the hover rule, which it has to beat */
+.tf-link-btn:disabled {
+  color: var(--muted);
+  text-decoration: none;
+  cursor: default;
+}
 /* 告知块内的「知道了」:颜色跟着告知走而不是主题强调色 —— 它是那个块的出口,
  * 不是页面级操作。与上面同特异性,靠书写顺序在后取胜(两条都要写,hover 也不例外)。 */
 .tf-link-btn-warn {
@@ -252,6 +258,27 @@ body {
 }
 .tf-link-btn-warn:hover {
   color: var(--warn);
+}
+/* The update button at the top of the sidebar (app-update::REQ-001): a filled circle in the accent colour, its glyph in the
+ * card colour. The circle's colours are here because the hover of the button around it changes one of them; its geometry
+ * stays with the component (App.tsx, updateDot). */
+.tf-update-dot {
+  background: var(--accent);
+  color: var(--card);
+  transition: background 0.12s ease;
+}
+.tf-update-btn:hover .tf-update-dot {
+  background: var(--accent-hover);
+}
+/* The turning circle while the update installs; the reduced-motion rule at the end of this file stops it */
+.tf-update-spin {
+  display: grid;
+  animation: tf-update-turn 1s linear infinite;
+}
+@keyframes tf-update-turn {
+  to {
+    transform: rotate(360deg);
+  }
 }
 /* 「跳到最新」染色玻璃浮控:半透明紫底 + 背景模糊,无描边。
  * 背景与阴影整组落在 class 里(不写内联):内联优先级高于 class,base 若写内联会把

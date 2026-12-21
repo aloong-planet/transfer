@@ -2,12 +2,14 @@
 // function so that its bypass vectors can be unit tested.
 
 /**
- * The only arguments a launch may carry, by how they start: `--user-data-dir=` moves where Transfer keeps its data and
- * runs nothing, and older macOS versions passed `-psn_<n>_<n>` to every launch. Anything else is refused whole, switch or
- * not. The guard does not model how Chromium reads an argument, so no spelling Chromium accepts can get past it, and
- * Transfer takes nothing of its own from the command line.
+ * The only arguments a launch may carry. By how they start: `--user-data-dir=` moves where Transfer keeps its data and
+ * runs nothing, and older macOS versions passed `-psn_<n>_<n>` to every launch. By their whole text: `--updated`, which the
+ * Windows installer passes when it starts the app again after an update. Anything else is refused whole, switch or not. The
+ * guard does not model how Chromium reads an argument, so no spelling Chromium accepts can get past it, and Transfer takes
+ * nothing of its own from the command line.
  */
 const ACCEPTED_ARGUMENT_STARTS: readonly string[] = ['--user-data-dir=', '-psn_']
+const ACCEPTED_ARGUMENTS: readonly string[] = ['--updated']
 /** The development server's URL: a packaged build that followed it would give any page the preload's methods */
 const DEV_SERVER_URL = 'ELECTRON_RENDERER_URL'
 /** Every test seam is named with this prefix, so a seam written later is refused without another line here */
@@ -16,7 +18,7 @@ const SEAM_PREFIX = 'TRANSFER_'
 const ARGUMENT_PLACEHOLDER = '<argument>'
 
 function isAcceptedArgument(arg: string): boolean {
-  return ACCEPTED_ARGUMENT_STARTS.some((start) => arg.startsWith(start))
+  return ACCEPTED_ARGUMENTS.includes(arg) || ACCEPTED_ARGUMENT_STARTS.some((start) => arg.startsWith(start))
 }
 
 /** A refused argument by name: a dash switch by the part before its value, anything else by the placeholder */

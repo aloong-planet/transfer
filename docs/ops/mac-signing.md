@@ -154,7 +154,7 @@ Built-in notarization is off in `electron-builder.yml` (`mac.notarize: false`) a
 
 ## Launch inputs
 
-What a packaged build refuses, and why, is in [specs/mac-distribution.md](../specs/mac-distribution.md) (mac-distribution::CON-006, mac-distribution::CON-007) and ADR-0024: every argument except `--user-data-dir=<directory>`, plus `ELECTRON_RENDERER_URL` and any `TRANSFER_*` variable in any letter case; it exits with code 64 and one line on standard error. A run from source (`pnpm dev`, e2e, smoke) is not affected.
+What a packaged build refuses, and why, is in [specs/mac-distribution.md](../specs/mac-distribution.md) (mac-distribution::CON-006, mac-distribution::CON-007) and ADR-0024: every argument except `--user-data-dir=<directory>` and exactly `--updated`, plus `ELECTRON_RENDERER_URL` and any `TRANSFER_*` variable in any letter case; it exits with code 64 and one line on standard error. A run from source (`pnpm dev`, e2e, smoke) is not affected.
 
 **The packaging check.** Both packaging commands launch each built app this machine can run (on Apple silicon: universal and arm64; x64 is reported and skipped), each launch with its own temporary `--user-data-dir` and with only `HOME`, `PATH`, `TMPDIR`, `USER`, `LOGNAME` and `LANG` of the environment — never the certificate or the Apple credentials:
 
@@ -163,7 +163,7 @@ What a packaged build refuses, and why, is in [specs/mac-distribution.md](../spe
 
 A failure stops the packaging before the DMG gate, so nothing is uploaded; the message names the input or the plain launch.
 
-**What a local packaging does to the machine.** The plain launch is a real launch: a Transfer window appears for about 8 s per app, and the app announces itself on the LAN as a device nobody has seen — it has a fresh identity in its temporary directory — which other devices then list, offline, for their offline-keep time (60 minutes by default). Whether F1 stays with an installed copy that is running meanwhile has not been measured. Quit the installed copy first if that matters, and package on a network where a passing device does not. CI runners reach no other device.
+**What a local packaging does to the machine.** The plain launch is a real launch: a Transfer window appears for about 8 s per app, and the app announces itself on the LAN as a device nobody has seen — it has a fresh identity in its temporary directory — which other devices then list, offline, for their offline-keep time (60 minutes by default). Whether F1 stays with an installed copy that is running meanwhile has not been measured. Quit the installed copy first if that matters, and package on a network where a passing device does not. CI runners reach no other device. The launch also asks GitHub once whether a newer version exists, as every launch of an installed copy does (app-update::US-001/AC-01, [app-update](../specs/app-update.md)).
 
 **What the check cannot see, checked by hand on a real package.** Do these on a package of each new Electron major version and before releasing on a new macOS version:
 

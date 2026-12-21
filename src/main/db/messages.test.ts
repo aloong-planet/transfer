@@ -103,6 +103,31 @@ describe('MessageStore', () => {
     expect(store.get('d')?.status).toBe('done')
   })
 
+  // app-update::REQ-002/AC-01: what makes an install ask first
+  test.each([
+    ['a sent file being prepared, or awaiting acceptance', { type: 'file', direction: 'sent', status: 'pending' }, true],
+    ['a received file awaiting acceptance', { type: 'file', direction: 'recv', status: 'pending' }, true],
+    ['a sent file being transferred', { type: 'file', direction: 'sent', status: 'accepted' }, true],
+    ['a received file being transferred', { type: 'file', direction: 'recv', status: 'accepted' }, true],
+    ['a file waiting for its connection', { type: 'file', direction: 'recv', status: 'waiting' }, true],
+    ['a file that arrived', { type: 'file', direction: 'recv', status: 'done' }, false],
+    ['a file that failed', { type: 'file', direction: 'sent', status: 'failed' }, false],
+    ['a file that was declined', { type: 'file', direction: 'sent', status: 'rejected' }, false],
+    ['a file whose request expired', { type: 'file', direction: 'recv', status: 'expired' }, false],
+    ['a text on its way', { type: 'text', direction: 'sent', status: 'pending' }, false],
+    ['a file with a status another version wrote', { type: 'file', direction: 'sent', status: 'later' as Message['status'] }, false]
+  ] as const)('hasUnfinishedFile: %s', (_what, over, expected) => {
+    // Beside finished ones, so that one unfinished file among many is what counts
+    store.insert(baseMsg({ id: 'd', type: 'file', direction: 'sent', status: 'done' }))
+    store.insert(baseMsg({ id: 'x', ...over }))
+    store.insert(baseMsg({ id: 'f', type: 'file', direction: 'recv', status: 'failed' }))
+    expect(store.hasUnfinishedFile()).toBe(expected)
+  })
+
+  test('hasUnfinishedFile: none in an empty store', () => {
+    expect(store.hasUnfinishedFile()).toBe(false)
+  })
+
   describe('list 分页', () => {
     beforeEach(() => {
       // 插入 5 条,created_at 100..500

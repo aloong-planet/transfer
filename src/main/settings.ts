@@ -50,6 +50,8 @@ export interface AppSettings {
    * 恒与 `receiveDir` 同生共死(见 normalize):后者为 null 时它必为 null。
    */
   receiveDirBookmark: string | null
+  /** The switch 自动检查更新 / Check for updates automatically (app-update::REQ-003/AC-02) */
+  autoUpdateCheck: boolean
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -64,7 +66,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   offlineKeepMinutes: OFFLINE_KEEP_DEFAULT_MINUTES,
   receiveDir: null,
   receiveDirNotice: false,
-  receiveDirBookmark: null
+  receiveDirBookmark: null,
+  autoUpdateCheck: true
 }
 
 /** 归一化(容错旧/损坏字段),保证返回合法结构 */
@@ -132,7 +135,8 @@ function normalize(raw: unknown): AppSettings {
     receiveDirBookmark:
       receiveDir && typeof r.receiveDirBookmark === 'string' && r.receiveDirBookmark
         ? r.receiveDirBookmark
-        : null
+        : null,
+    autoUpdateCheck: typeof r.autoUpdateCheck === 'boolean' ? r.autoUpdateCheck : DEFAULT_SETTINGS.autoUpdateCheck
   }
 }
 
@@ -150,7 +154,9 @@ export class SettingsStore {
       try {
         return normalize(JSON.parse(readFileSync(this.file, 'utf8')))
       } catch {
-        // 损坏 → 用默认
+        // 损坏 → 用默认. The switch for update checks is the exception: the user may have turned it off, and a file that
+        // cannot be read does not say, so it reads off until the user turns it on (app-update, Failure modes, Checking)
+        return normalize({ autoUpdateCheck: false })
       }
     }
     return normalize(undefined)
@@ -218,6 +224,16 @@ export class SettingsStore {
     this.cache = normalize({ ...this.cache, language })
     this.persist()
     return this.cache.language
+  }
+
+  getAutoUpdateCheck(): boolean {
+    return this.cache.autoUpdateCheck
+  }
+
+  setAutoUpdateCheck(on: boolean): boolean {
+    this.cache = normalize({ ...this.cache, autoUpdateCheck: on })
+    this.persist()
+    return this.cache.autoUpdateCheck
   }
 
   getOfflineKeepMinutes(): number {

@@ -2,7 +2,7 @@
 
 > Related: [ADR-0030](../adr/0030-app-updates-from-github-releases.md) (app updates) · [ADR-0024](../adr/0024-packaged-build-refuses-launch-inputs.md) (launch inputs) · [mac-distribution](mac-distribution.md) (what a release carries) · CONTEXT: **应用更新(app update)**, **更新包**
 
-> Pending: Transfer contains an updater. Until then no copy checks for, downloads or installs an update, and none has the update button or the Updates section.
+> Pending: the Windows portable edition updates itself (app-update::REQ-008/AC-03). Until then it makes no update check, and its Updates section holds the current version alone.
 
 ## Problem Statement
 
@@ -145,7 +145,8 @@ Applies to: every install. The app restarts into an update only after the user c
 
 ### Installing
 
-- The app is killed, crashes, or the computer loses power while an update is downloaded: nothing is installed, and the next check makes it ready again.
+- The app is killed or crashes while an update is downloaded: on Windows nothing is installed, and the next check makes it ready again. On macOS the system, which holds the checked update by then, installs it once the app is gone and does not start the app; the next launch runs the new version.
+- The computer loses power while an update is downloaded: nothing is installed, and the next check makes it ready again.
 - The user quits while a file has not finished and an update is downloaded: the files end as on any quit (transfer-chat::REQ-012/AC-07) and the update installs.
 - The files finish while the confirmation is open: it stays open until it is answered.
 - A newer release is published while an update is downloaded: the downloaded one is installed first (app-update::REQ-007/AC-01), and a later check offers the newer one.
@@ -162,7 +163,7 @@ Applies to: every install. The app restarts into an update only after the user c
 
 ## Implementation Decisions
 
-- **The updater** is electron-updater reading the GitHub releases, set to download what it finds, to install on quit, and never to go back to an older version (ADR-0030).
+- **The updater** is electron-updater reading the GitHub releases, set to install on quit and never to go back to an older version (ADR-0030).
 - **The lifecycle**:
 
   | State | Trigger | Next state | The user sees |
