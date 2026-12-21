@@ -60,6 +60,23 @@ describe('the launch inputs a packaged build refuses (mac-distribution::CON-006)
     expect(refusedLaunchInputs(['-psn_0_12345'], {})).toEqual([])
   })
 
+  it('accepts what the Windows installer passes when it starts the app after an update', () => {
+    expect(refusedLaunchInputs(['--updated'], {})).toEqual([])
+  })
+
+  it.each([
+    ['--updated=1', '--updated'],
+    ['--updated=', '--updated'],
+    ['--updated-x', '--updated-x'],
+    ['--Updated', '--Updated'],
+    ['-updated', '-updated'],
+    ['updated', '<argument>'],
+    [' --updated', '<argument>'],
+    ['--updated ', '--updated ']
+  ])('refuses what only resembles it: %j', (arg, name) => {
+    expect(refusedLaunchInputs([arg], {})).toEqual([name])
+  })
+
   it.each([
     ['--remote-debugging-port=0', '--remote-debugging-port'],
     ['-remote-debugging-port=0', '-remote-debugging-port'],
@@ -110,8 +127,8 @@ describe('the launch inputs a packaged build refuses (mac-distribution::CON-006)
     }
   )
 
-  it('names every refused argument in order, beside an accepted one that shields none of them', () => {
-    expect(refusedLaunchInputs(['--a=1', '--user-data-dir=/tmp/x', '/tmp/f', '--b'], {})).toEqual(['--a', '<argument>', '--b'])
+  it('names every refused argument in order, beside accepted ones that shield none of them', () => {
+    expect(refusedLaunchInputs(['--a=1', '--user-data-dir=/tmp/x', '/tmp/f', '--updated', '--b'], {})).toEqual(['--a', '<argument>', '--b'])
   })
 
   it.each(['http://127.0.0.1:5173/', ''])('refuses the development server URL whatever its value: "%s"', (value) => {
@@ -125,6 +142,7 @@ describe('the launch inputs a packaged build refuses (mac-distribution::CON-006)
     'TRANSFER_RECHECK_MS',
     'TRANSFER_SYSTEM_LANGUAGES',
     'TRANSFER_SYSTEM_LOCALE',
+    'TRANSFER_UPDATE_SCRIPT',
     'TRANSFER_A_SEAM_NOT_WRITTEN_YET'
   ])(
     'refuses a test seam by its prefix: %s',

@@ -512,3 +512,54 @@ test('接收文件夹路径含换行等控制字符时照常接受(它们在 mac
   expect(new SettingsStore(d).getReceiveDir().chosen).toBe(weird)
   rmSync(d, { recursive: true, force: true })
 })
+
+// The switch for automatic update checks (app-update::REQ-003/AC-02; app-update, Failure modes and boundaries, Checking)
+describe('autoUpdateCheck', () => {
+  const dirs: string[] = []
+  function dirWith(content?: string): string {
+    const d = mkdtempSync(join(tmpdir(), 'transfer-update-switch-'))
+    dirs.push(d)
+    if (content !== undefined) writeFileSync(join(d, 'settings.json'), content)
+    return d
+  }
+  afterEach(() => {
+    for (const d of dirs) rmSync(d, { recursive: true, force: true })
+    dirs.length = 0
+  })
+
+  test.each([
+    ['a fresh installation', undefined],
+    ['a file written before the switch existed', '{"theme":"dark"}'],
+    ['a value that is not a boolean', '{"autoUpdateCheck":"no"}']
+  ])('reads on: %s', (_what, content) => {
+    expect(new SettingsStore(dirWith(content)).getAutoUpdateCheck()).toBe(true)
+  })
+
+  test('is kept across restarts, off and on again', () => {
+    const d = dirWith()
+    new SettingsStore(d).setAutoUpdateCheck(false)
+    expect(new SettingsStore(d).getAutoUpdateCheck()).toBe(false)
+    new SettingsStore(d).setAutoUpdateCheck(true)
+    expect(new SettingsStore(d).getAutoUpdateCheck()).toBe(true)
+  })
+
+  test('reads off when the file is damaged, and stays off once another setting has been saved over it', () => {
+    const d = dirWith('{"autoUpdateCheck":true,')
+    const s = new SettingsStore(d)
+    expect(s.getAutoUpdateCheck()).toBe(false)
+    s.setTheme('dark')
+    expect(new SettingsStore(d).getAutoUpdateCheck()).toBe(false)
+  })
+
+  test('reads off when the file cannot be read', () => {
+    const d = dirWith()
+    mkdirSync(join(d, 'settings.json')) // a directory in its place: it exists, and reading it fails
+    expect(new SettingsStore(d).getAutoUpdateCheck()).toBe(false)
+  })
+
+  test('turned on after a damaged file, it is on', () => {
+    const d = dirWith('not json')
+    new SettingsStore(d).setAutoUpdateCheck(true)
+    expect(new SettingsStore(d).getAutoUpdateCheck()).toBe(true)
+  })
+})
