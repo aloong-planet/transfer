@@ -47,6 +47,7 @@ import { loadOrCreateIdentity, saveAlias } from './device-identity'
 import { AppCore } from './app-core'
 import { canShowUnfinishedTextFile, writeTextFile } from './transfer/text-file'
 import { TaskbarFlasher } from './taskbar-flasher'
+import { quitAfterCleanUp, quitsWithMainWindow } from './window-lifecycle'
 import { MessageStore } from './db/messages'
 import { SettingsStore } from './settings'
 import { ScreenshotService, persistAndSend } from './screenshot-service'
@@ -352,7 +353,12 @@ function createWindow(): void {
     })
     mainWindow.setTitle('Transfer (dev)')
   }
-  mainWindow.on('closed', () => (mainWindow = null))
+  // Quitting hangs on this window and not on `window-all-closed`: the capture's window stays, hidden, after a capture
+  // (ADR-0009), so the app is not without windows when this one is closed.
+  mainWindow.on('closed', () => {
+    mainWindow = null
+    if (quitsWithMainWindow(process.platform)) app.quit()
+  })
   // 聚焦/失焦:聚焦时停止任务栏闪烁(仅 Windows,mac 未 flash)并告知 renderer(用于"正在看→不计未读")。
   mainWindow.on('focus', () => {
     if (process.platform === 'win32') mainWindow?.flashFrame(false)
@@ -739,13 +745,13 @@ app.whenReady().then(async () => {
   }
 
   app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) createWindow()
+    if (!mainWindow) createWindow()
   })
 })
 
-app.on('window-all-closed', () => {
-  if (process.platform !== 'darwin') app.quit()
-})
+// The listener has to exist, though it does nothing: without one, Electron quits the app when its last window is closed,
+// on macOS too. Whether closing the main window quits is decided at that window (createWindow).
+app.on('window-all-closed', () => {})
 
 // dev 下防僵尸:electron-vite 用 stdio:inherit 启动 electron,vite(Ctrl+C)退出后**不 kill**
 // electron → electron 变孤儿留 Dock(mac window-all-closed 不退)、累积僵尸。Electron 吞
@@ -764,45 +770,36 @@ if (process.env['ELECTRON_RENDERER_URL']) {
   }, 1000)
 }
 
-// ④-C:Electron 不 await before-quit 的 async 回调,必须 preventDefault + 手动 quit,
+// ④-C:Electron 不 await before-quit 的 async 回调,必须 preventDefault + 手动 quit(quitAfterCleanUp),
 // 否则 stop()(含挂起 resolver reject/标 expired)和 store.close() 可能来不及执行。
-let quitting = false
-app.on('before-quit', (e) => {
-  if (!gotTheLock) return // 非首个实例:没初始化任何东西,直接放行退出,不走清理
-  if (quitting) return // 已在清理,放行第二次 quit
-  e.preventDefault()
-  quitting = true
-
-  // 释放沙盒授权。同步、放在最前:它不依赖任何异步清理,而下面那条 3s 超时的强杀路径
-  // 会跳过 async 块里的一切——放进去就等于在卡住时漏释放。
-  releaseReceiveDirAccess?.()
-  releaseReceiveDirAccess = null
-
-  // 兜底:清理最多等 3s,超时也强制退出。
-  // 关键——core.stop 里 fastify server.close() 会等所有活动连接关闭,若有挂起连接可能永不 resolve,
-  // 导致进程卡死不退(表现为"点关闭后进程还在、反复启动堆积僵尸进程")。用 app.exit(0) 强杀,
-  // 比 app.quit() 更硬(quit 本身也可能被 before-quit 再次拦)。
-  const forceExit = setTimeout(() => {
-    console.warn('[quit] 清理超时,强制退出')
-    app.exit(0)
-  }, 3000)
-
-  ;(async () => {
+const beforeQuit = quitAfterCleanUp({
+  cleanUp: async () => {
+    // 释放沙盒授权。同步、放在最前:它不依赖任何异步清理,而下面那条 3s 超时的强杀路径
+    // 会跳过第一个 await 之后的一切——放到后面就等于在卡住时漏释放。
+    releaseReceiveDirAccess?.()
+    releaseReceiveDirAccess = null
     // 先摘引用再清理:退出期间渲染层仍可能发 IPC(sendText/listReceivedFiles 等),
     // 先置 null 让 handler 的 `?.` 直接跳过,避免访问已 close 的 store → "database is not open"。
     const s = store
     const c = core
     store = null
     core = null
-    try {
-      screenshot?.stop()
-      await c?.stop()
-      s?.close()
-    } catch (err) {
-      console.error('[quit] 清理出错', err)
-    } finally {
-      clearTimeout(forceExit)
-      app.quit()
-    }
-  })()
+    screenshot?.stop()
+    await c?.stop()
+    s?.close()
+  },
+  quit: () => app.quit(),
+  // 兜底:清理最多等 3s,超时也强制退出。
+  // 关键——core.stop 里 fastify server.close() 会等所有活动连接关闭,若有挂起连接可能永不 resolve,
+  // 导致进程卡死不退(表现为"点关闭后进程还在、反复启动堆积僵尸进程")。用 app.exit(0) 强杀,
+  // 比 app.quit() 更硬(quit 会被 before-quit 拦)。
+  forceQuit: () => {
+    console.warn('[quit] 清理超时,强制退出')
+    app.exit(0)
+  },
+  limitMs: 3000
+})
+app.on('before-quit', (e) => {
+  if (!gotTheLock) return // 非首个实例:没初始化任何东西,直接放行退出,不走清理
+  beforeQuit(e)
 })

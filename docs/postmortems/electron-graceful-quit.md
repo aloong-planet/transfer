@@ -2,6 +2,8 @@
 
 > 一次"发多条消息只收到一条"的排查,最终定位到 **Electron 退出时进程卡死变僵尸** 这个根因。
 > 这是 Electron 桌面应用的通用坑,记录完整因果链、修复方案与排查手册。
+>
+> 其中「点关闭怎样触发退出」与「清理中的第二次 quit 放行」两处已被 [hidden-window-counts-as-open.md](hidden-window-counts-as-open.md) 取代。
 
 ---
 

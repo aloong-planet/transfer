@@ -4,6 +4,7 @@ Each spec is the current requirement picture of one feature, for people changing
 
 | Spec | In one line |
 |---|---|
+| [main-window.md](main-window.md) | What closing the main window does on macOS and on Windows, and how it is opened again |
 | [discovery.md](discovery.md) | 设备发现的需求全景:报文自我过滤/网卡选择/端口/设备生命周期/信任回应/网络环境限度六组边界,含「再加一条发现通道无济于事」的死路 |
 | [device-alias.md](device-alias.md) | A custom name for a discovered device: set, clear and show it, and keep it by device identity |
 | [transfer-chat.md](transfer-chat.md) | 传输与聊天的需求全景:协商/传输/落盘/失败分类/文本/速度与耗时/表结构演进/持久化/图片菜单与复制九组边界穷举、明确不做的与已知缺口 |
