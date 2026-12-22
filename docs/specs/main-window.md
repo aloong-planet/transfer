@@ -6,7 +6,7 @@
 A user who closes Transfer's window needs to be able to rely on what that does to the app, and on a way to open the window again.
 
 ## Solution
-Closing the main window follows the habit of each system: on macOS the app stays and the Dock brings the window back, on Windows the app quits.
+Closing the main window follows the habit of each system, and the window can always be opened again.
 
 ## Functional Requirements
 
