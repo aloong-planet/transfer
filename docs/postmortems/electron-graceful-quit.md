@@ -31,7 +31,7 @@ server.close() 卡住不 resolve          ← 真正的根因
 
 ## 2. 根因:退出清理链卡死
 
-退出流程:点关闭 → `window-all-closed`(非 mac) → `app.quit()` → `before-quit` 里做清理。
+退出流程:点关闭 → 主窗的 `closed`(非 mac) → `app.quit()` → `before-quit` 里做清理。
 
 清理链里 `await server.close()`(Fastify / Node http.Server)是**卡死点**:
 

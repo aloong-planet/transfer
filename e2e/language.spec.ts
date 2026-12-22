@@ -10,7 +10,7 @@
 //   ui-icons.spec.ts). Closable by a shown window and a screenshot taken before the question is answered.
 // - The capture overlay is created only by a real capture, which would record the screen, so its cases load its page in
 //   a hidden window of their own, with the app's preload, as electron-security.spec.ts does. The service's own creation
-//   of the window is not exercised. Closable by a way to start a capture without recording.
+//   of the window is not exercised. Closable with the stand-in for the screen in main-window.spec.ts.
 // - The start-up placeholder the main window shows before its page has mounted is not read: it carries the page's static
 //   default tag and shows only the product name. Closable by reading the attribute at the first paint of a shown window.
 // - The follow-the-system case cannot tell a wired app from an unwired one on a machine whose first system language is
