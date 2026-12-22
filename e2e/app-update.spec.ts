@@ -287,9 +287,10 @@ test('a failed install opens Settings with the reason, and the next check offers
 })
 
 test('a run from source never checks, and says so (app-update::REQ-006)', async () => {
+  const { version } = JSON.parse(readFileSync(join(process.cwd(), 'package.json'), 'utf8')) as { version: string }
   const page = await launch({ scripted: false })
   await openSettings(page)
-  await expect(section(page)).toHaveText(/^UpdatesCurrent version:[\d.]+Updates are not checked when running from source\.$/)
+  await expect(section(page)).toHaveText(`UpdatesCurrent version:${version}Updates are not checked when running from source.`)
   await expect(section(page).locator('input, button')).toHaveCount(0)
   const item = await running!.evaluate(({ Menu }) => Menu.getApplicationMenu()!.getMenuItemById('checkForUpdates'))
   expect(item).toBeNull()
