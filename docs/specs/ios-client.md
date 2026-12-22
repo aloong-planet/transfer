@@ -21,8 +21,6 @@ A Transfer app for the iPhone that talks to Transfer on Windows and macOS over t
 - ios-client::REQ-001/AC-07: The app sends and hears the announcements of [discovery::REQ-001](discovery.md), with `deviceType` "mobile", where iOS lets it. A computer that hears the phone appears on the phone by itself; adding its address is for when it does not.
 - ios-client::REQ-001/AC-08: Computers show the phone under a name the user can change in the settings. Until one is chosen it is the phone's model, such as "iPhone 15 Pro", or "iPhone" when iOS does not know the model. The first start asks for a name once; leaving it blank keeps the model.
 
-> Pending: the app is signed with the `com.apple.developer.networking.multicast` entitlement, which Apple requires for announcements. Without it computers are found only as far as iOS lets the phone's announcements out, which a later iOS may stop doing.
-
 ### ios-client::REQ-002 Sending
 
 - ios-client::REQ-002/AC-01: A conversation sends texts, photos and videos from the photo library, and files from the Files app, several at a time. "+" opens a panel in the keyboard's place with the latest photos and videos, 全部照片 / All Photos, and 文件 / Files.
@@ -163,4 +161,4 @@ The files that arrived whole (transfer-chat::REQ-012/AC-08) are kept in `receipt
 - Screenshots, device aliases, and choosing the receive folder.
 - Saving received photos and videos to the Photos app: they stay in the app's folder (ios-client::REQ-003/AC-03), as the owner decided.
 - Pausing the download of a picked item from iCloud: it can only be cancelled (ios-client::REQ-002/AC-12).
-- The App Store: the app is installed from Xcode onto the owner's iPhone.
+- The App Store: the app is handed out through TestFlight, where a build stops opening 90 days after its upload.

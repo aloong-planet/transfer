@@ -11,7 +11,7 @@ The iPhone should exchange texts and files with Transfer on Windows and macOS. T
 1. **A native Swift app in `ios/` that speaks the existing protocol, registers directly with the computers it has saved, whose address the user can type, and also uses announcements where iOS allows them** — chosen.
 2. Wait for the multicast entitlement and rely on announcements alone — rejected: discovery would rest on behaviour Apple does not promise until Apple agrees, and networks that filter announcements stay unusable.
 3. Scan the subnet, as the official LocalSend app does when multicast finds nothing — rejected for ADR-0005's reason.
-4. Announce the desktop over Bonjour, which iOS allows without the entitlement — deferred: it needs a desktop release on every computer. Reconsider if Apple refuses the entitlement.
+4. Announce the desktop over Bonjour, which iOS allows without the entitlement — deferred: it needs a desktop release on every computer. Reconsider if Apple withdraws the entitlement.
 5. Use the official LocalSend app on the phone — rejected: the owner asked for an app of Transfer's own, and interoperation with third-party LocalSend apps is not established.
 
 ## Decision
@@ -22,11 +22,11 @@ We choose **option 1**. The phone keeps every device it has met and registers wi
 
 - Positive: it works with the desktop versions already installed.
 - Positive: registering over unicast works on networks that filter multicast.
-- Positive: computers appear by themselves as long as iOS lets the phone's broadcasts out.
-- Negative: depends on the phone's subnet broadcasts leaving without the entitlement (measured on iOS 27.2.1, not documented by Apple). An iOS update can end that, and the user then types each computer's address or name once.
-- Negative: not yet verified: whether the phone hears the computers' announcements.
+- Positive: computers appear by themselves on networks that carry the announcements.
+- Negative: announcements depend on an entitlement that Apple grants to one App ID. Where they fail, the user types each computer's address or name once.
+- Negative: not yet verified: that with the entitlement the phone's multicasts go out and it hears the computers' announcements.
 - Negative: the protocol now has two implementations, in TypeScript and in Swift.
-- Neutral: with the entitlement the saved addresses remain as the fallback.
+- Neutral: the saved addresses remain as the fallback.
 
 ## Sources
 
