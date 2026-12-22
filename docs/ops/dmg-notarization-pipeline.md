@@ -8,7 +8,7 @@
 
 ## 已确认事实
 
-- electron-builder 26.15.3 的 `mac.notarize=true` 对签名后的 `.app` 执行,发生在 DMG 创建之前。
+- electron-builder 26.17.0 的 `mac.notarize=true` 对签名后的 `.app` 执行,发生在 DMG 创建之前。
 - 线上 0.9.0 arm64 DMG 镜像完整,但无 DMG ticket,`spctl --type open` 返回 `rejected / no usable signature`;内部 App 的 Developer ID 签名、stapled ticket 和 Gatekeeper 验证均通过。
 - Apple 对嵌套分发的建议是:内部代码从内向外签名,签名最外层 DMG,并公证和 staple 最外层容器。
 - **只 staple 最外层容器不够**:ticket 跟着被装订的文件走,用户把 App 拖出 DMG 后票据留在 DMG 里,App 首次启动只能联网查票,断网即被 Gatekeeper 拦下。0.9.0 的问题(App 有票据、DMG 没有)与 1.0.0 的问题(DMG 有票据、App 没有)是同一枚硬币的两面,正解是两处都钉。

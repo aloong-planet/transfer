@@ -75,15 +75,21 @@ A missing `CSC_LINK` fails the job in every tier before packaging; a `release` r
 
 空的 `CSC_LINK` 会被 electron-builder 当作证书路径,因此无证书分支不能设置该变量。Secrets 不直接出现在 step `if` 中,而是先转成 job env 布尔值。
 
-一次性导出证书并生成 `CSC_LINK`:
+Setting `CSC_LINK` and `CSC_KEY_PASSWORD`, on the Mac whose keychain holds the certificate:
 
-```bash
-security export -t identities -f pkcs12 -o /tmp/cert.p12
-base64 -i /tmp/cert.p12 | pbcopy
-rm /tmp/cert.p12
-```
+1. In Keychain Access, under My Certificates, Control-click the one `Developer ID Application` certificate and choose Export. Save it in the `.p12` format as `~/transfer-cert.p12`, with a password made for this file. Do not use `security export -t identities`: it cannot be told which identity to take, so the file would hold every identity in the keychain, the App Store ones included.
+2. Check that the file holds that certificate alone, set the secrets from it, and delete it:
 
-导出密码保存为 `CSC_KEY_PASSWORD`。证书私钥和 Apple 凭据只放 GitHub Secrets;Apple 登录使用 App 专用密码,不使用主密码。
+   ```bash
+   # Asks for the password; one subject line, naming Developer ID Application
+   /usr/bin/openssl pkcs12 -in ~/transfer-cert.p12 -nokeys | grep subject
+   base64 -i ~/transfer-cert.p12 | gh secret set CSC_LINK -R aloong-planet/transfer
+   # Asks for the value: the same password
+   gh secret set CSC_KEY_PASSWORD -R aloong-planet/transfer
+   rm ~/transfer-cert.p12
+   ```
+
+证书私钥和 Apple 凭据只放 GitHub Secrets;Apple 登录使用 App 专用密码,不使用主密码。
 
 ## 发布用法
 

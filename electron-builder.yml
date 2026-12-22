@@ -115,7 +115,7 @@ mac:
   # they are missing. The packaging script also passes -c.mac.notarize=false.
   notarize: false
   # ⚠️ **extendInfo 必须写在 mac 下。写进 mas 块不生效,且不报错、无警告。**
-  # app-builder-lib 26.15.3 的 macPackager 在同一个函数里:版本号读的是合并过 config.mas 的
+  # app-builder-lib 26.17.0 的 macPackager 在同一个函数里:版本号读的是合并过 config.mas 的
   # activeOpts,而 extendInfo 读的是**未合并**的 platformSpecificBuildOptions(即 config.mac)。
   # 实测(2026-08-23):配在 mas 下时 NSLocalNetworkUsageDescription 从未出现在任何产物的
   # Info.plist 里(mas 与 mas-dev 都没有);而同一块里的 ElectronTeamID 看着"生效"其实是
