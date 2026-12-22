@@ -7,13 +7,13 @@
 // Quiet like every e2e case (TRANSFER_E2E_QUIET): no window shown, nothing on the LAN. The only other page used is served
 // on 127.0.0.1 by this file. The clipboard case writes its own marker and puts the previous text back.
 //
-// Known gaps: the screenshot overlay is created only by a real capture, which would record the screen, so its sandboxing
+// Known gaps: the screenshot overlay is created only by a capture, which this file does not start, so its sandboxing
 // is held only by a static case (src/main/security.test.ts); that the overlay still works sandboxed is checked by hand on
 // a production build (2026-11-10: a colour picked and pasted, an arrow drawn, the screenshot copied); a real drop from the desktop
 // cannot be made by a test (the page-level guard and the navigation guard are each covered below); the overlay's text
 // tool, and the listeners a capture session registers, exist only during a capture, so the overlay case drags onto a
-// text field of its own in the overlay's running page (closing this needs a way to start a capture without recording
-// the screen). That a refused call's
+// text field of its own in the overlay's running page (closable with the stand-in for the screen in
+// main-window.spec.ts). That a refused call's
 // handler never runs is held by the unit cases of the IPC check (src/main/security.test.ts); the IPC case here holds that
 // `handle` reaches that check with Electron's real sender frame.
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'

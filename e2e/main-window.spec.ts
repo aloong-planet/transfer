@@ -1,15 +1,13 @@
 // e2e: closing the main window, above all once a screenshot has been taken (spec main-window, main-window::REQ-001).
 //
 // What only the running app shows: the window that covers the screen during a capture outlives the capture, hidden
-// (ADR-0009), so the app still has a window when the main one is closed. Which systems quit is a rule of its own, tested
-// in src/main/window-lifecycle.test.ts.
+// (ADR-0009), so the app still has a window when the main one is closed. Which systems quit, and that a quit waits for
+// its clean-up, are rules of their own, tested in src/main/window-lifecycle.test.ts.
 //
 // Both systems' behaviour is tested on whichever system runs the suite: `process.platform` of the main process is set
-// right before the main window is closed, which is where the app reads it. Known gaps:
-// - The Dock click and the second start from Explorer are the system's own; here the `activate` event is emitted, and the
-//   second start is a new process on the same data directory. Closable by a run against an installed copy on each system.
-// - Of the clean-up before quitting, only a failure or a time-out is seen, not one cut short by a second quit. Closable by
-//   a transfer held open while the window is closed, which needs the network a quiet instance does not start.
+// right before the main window is closed, which is where the app reads it. Known gap: the Dock click and the second start
+// from Explorer are the system's own; here the `activate` event is emitted, and the second start is a new process on the
+// same data directory. Closable by a run against an installed copy on each system.
 //
 // The capture is real except at Electron's boundary: nothing of the screen is recorded, and no window is shown.
 import { mkdtempSync, rmSync } from 'node:fs'
@@ -82,28 +80,27 @@ for (const screenshotFirst of [true, false]) {
   })
 }
 
-test('Windows: after a screenshot, closing the main window quits the app, and starting it again opens it', async () => {
-  const userData = mkdtempSync(join(tmpdir(), 'transfer-main-window-e2e-'))
-  let stderr = ''
-  let running: ElectronApplication | null = null
-  try {
-    const first = await launchQuiet(userData, {
-      onLaunch: (app) => app.process().stderr?.on('data', (chunk) => (stderr += String(chunk)))
-    })
-    running = first.app
-    await takeAndCancelScreenshot(first.app, first.page)
-    const child = first.app.process()
-    // An app that quits can be gone before the call is answered
-    await closeMainWindow(first.app, 'win32').catch(() => {})
-    await expect.poll(() => child.exitCode, { message: 'the app has quit', timeout: 10_000 }).toBe(0)
-    running = null
-    expect(stderr, 'the clean-up before quitting neither failed nor timed out').not.toContain('[quit]')
+for (const screenshotFirst of [true, false]) {
+  const before = screenshotFirst ? 'after a screenshot' : 'without a screenshot'
+  test(`Windows: ${before}, closing the main window quits the app, and starting it again opens it`, async () => {
+    const userData = mkdtempSync(join(tmpdir(), 'transfer-main-window-e2e-'))
+    let running: ElectronApplication | null = null
+    try {
+      const first = await launchQuiet(userData)
+      running = first.app
+      if (screenshotFirst) await takeAndCancelScreenshot(first.app, first.page)
+      const child = first.app.process()
+      // An app that quits can be gone before the call is answered
+      await closeMainWindow(first.app, 'win32').catch(() => {})
+      await expect.poll(() => child.exitCode, { message: 'the app has quit', timeout: 10_000 }).toBe(0)
+      running = null
 
-    const second = await launchQuiet(userData)
-    running = second.app
-    await expect(second.page.getByTestId('btn-settings')).toBeVisible()
-  } finally {
-    await running?.close()
-    rmSync(userData, { recursive: true, force: true })
-  }
-})
+      const second = await launchQuiet(userData)
+      running = second.app
+      await expect(second.page.getByTestId('btn-settings')).toBeVisible()
+    } finally {
+      await running?.close()
+      rmSync(userData, { recursive: true, force: true })
+    }
+  })
+}

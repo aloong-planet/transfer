@@ -8,7 +8,7 @@
 // Gaps, with the condition under which each could be closed:
 // - What is read is the DOM of the first render, not its pixels: a quiet instance never shows its window (see
 //   ui-icons.spec.ts). Closable by a shown window and a screenshot taken before the question is answered.
-// - The capture overlay is created only by a real capture, which would record the screen, so its cases load its page in
+// - The capture overlay is created only by a capture, which its cases do not start: they load its page in
 //   a hidden window of their own, with the app's preload, as electron-security.spec.ts does. The service's own creation
 //   of the window is not exercised. Closable with the stand-in for the screen in main-window.spec.ts.
 // - The start-up placeholder the main window shows before its page has mounted is not read: it carries the page's static
