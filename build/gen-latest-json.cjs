@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * 生成 latest.json —— 落地页/更新检查读取的"最新版本清单"。
+ * 生成 latest.json —— 落地页读取的"最新版本清单"。app 的更新检查不读它(app-update::CON-002)。
  *
  * 用法:
  *   node build/gen-latest-json.cjs <version> <artifacts-dir> <out-file>

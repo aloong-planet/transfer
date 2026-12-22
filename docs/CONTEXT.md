@@ -61,7 +61,7 @@ _Avoid_: "每次打开重新加载"——错误假设,曾因此出 bug。
 - **传输/聊天**走 HTTPS 直连对端 LAN IP,信任依赖 TOFU pinning;文本与文件统一为消息气泡流,持久化在 `messages.db`(node:sqlite,见 ADR-0003)。
 - **传输**不依赖**发现**:知道对端的 address:port 即可经 register 的定向 TCP 一路登记并建立传输(ADR-0005);关掉发现不妨碍收发,被挡住的只有多播发现自身。
 - **截图**产物三出口:发送到聊天 / 复制剪贴板 / 存文件(范围见 ADR-0008)。
-- **settings.json**(SettingsStore: cache+normalize+persist)存 autoAccept/theme/shortcutCapture/deviceAliases;**identity.json** 是本机身份(证书/名字),两者不混。
+- **settings.json**(SettingsStore: cache+normalize+persist)存用户的各项设置与设备备注;**identity.json** 是本机身份(证书/名字),两者不混。
 
 ## Flagged ambiguities(已消解的歧义)
 

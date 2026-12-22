@@ -155,7 +155,7 @@ Applies to: every install. The app restarts into an update only after the user c
 - The user opens the portable file again while it is being replaced after a click: it is not started a second time.
 - A copy made by the installer that was opened from another portable app is updated as the installed edition, and that app's file is not touched.
 - The portable file's name holds a version, as downloaded, and the update has a later one: the name stays.
-- The installation was started with `--user-data-dir`: the restart after a click carries no argument, so the app opens with its default data directory.
+- The installation was started with `--user-data-dir`: the restart after a click does not carry it, so the app opens with its default data directory.
 - A newer version installed by hand counts as the version going up (app-update::REQ-004/AC-04). A first run, an older version installed over a newer one, and a missing or unreadable record do not.
 
 ### Versions without an updater

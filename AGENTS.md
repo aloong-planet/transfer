@@ -8,7 +8,7 @@ Each class of document has exactly one home, chosen by how fast it rots; see `do
 
 ## Invariants
 
-- A test seam the main process reads is an environment variable named `TRANSFER_*`; the main process reads no other launch argument or variable (ADR-0024).
+- A test seam the main process reads is an environment variable named `TRANSFER_*`; Transfer's main-process code takes nothing of its own from the command line, and the only other variables it reads by name are `ELECTRON_RENDERER_URL` (set by the development server), `PORTABLE_EXECUTABLE_FILE` (set by the Windows portable edition's launcher) and `SystemRoot` (set by Windows) (ADR-0024, `docs/ops/electron-security.md`).
 - The packaging check's plain launch is the only automated launch of Transfer that may announce on the LAN (ADR-0024).
 - Every IPC handler for the renderer is registered through the sender-checking `handle` wrapper, never directly through `ipcMain`, a web contents' `ipc` object or its IPC message events (ADR-0025).
 - No window is created with its sandbox off or with Node integration on (ADR-0025).
