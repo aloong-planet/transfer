@@ -1,27 +1,42 @@
 // How this copy is updated, and electron-updater as the update source of an installed one (docs/specs/app-update.md,
 // ADR-0030). Electron's own objects are handed in, so that the tests drive the real electron-updater without Electron.
-import { access } from 'node:fs/promises'
+import { existsSync } from 'node:fs'
+import { access, copyFile, rm } from 'node:fs/promises'
+import { basename, dirname, join } from 'node:path'
 import type { AppUpdater, NsisUpdater } from 'electron-updater'
 import { isReleaseVersion, type UpdateCopy } from '@shared/update'
+import { stagedFile, startPortableSwap } from './portable-swap'
 import type { FoundUpdate, UpdateSource } from './update-controller'
 
 /**
  * How a run is updated. `TRANSFER_UPDATE_SCRIPT` names a scripted source (update-script.ts) and makes a run from source
- * behave as a copy that updates itself; an installed copy refuses it at launch (ADR-0024).
+ * behave as a copy that updates itself; an installed copy refuses it at launch (ADR-0024). `portableFile` is the user's own
+ * file of a Windows portable copy, and null for every other copy.
  */
 export function chooseUpdates(run: {
   /** The Mac App Store build */
   store: boolean
   packaged: boolean
+  platform: NodeJS.Platform
+  /** The running executable */
+  executable: string
   env: Readonly<Record<string, string | undefined>>
-}): { copy: UpdateCopy; script: string | null } {
+}): { copy: UpdateCopy; script: string | null; portableFile: string | null } {
   const script = run.env['TRANSFER_UPDATE_SCRIPT']
-  if (script) return { copy: 'self', script }
-  if (run.store) return { copy: 'store', script: null }
-  if (!run.packaged) return { copy: 'source', script: null }
-  // Set by the portable edition's launcher to the path of the file the user started
-  if (run.env['PORTABLE_EXECUTABLE_FILE']) return { copy: 'portable', script: null }
-  return { copy: 'self', script: null }
+  if (script) return { copy: 'self', script, portableFile: null }
+  if (run.store) return { copy: 'store', script: null, portableFile: null }
+  if (!run.packaged) return { copy: 'source', script: null, portableFile: null }
+  return { copy: 'self', script: null, portableFile: run.platform === 'win32' ? portableFileOf(run) : null }
+}
+
+/**
+ * The portable edition's launcher sets PORTABLE_EXECUTABLE_FILE to the path of the file the user started. An installed copy
+ * can have inherited it from another portable app it was opened from, whose file must not be touched; the uninstaller
+ * beside its executable tells it (app-update, Failure modes and boundaries, Installing).
+ */
+function portableFileOf(run: { executable: string; env: Readonly<Record<string, string | undefined>> }): string | null {
+  const uninstaller = join(dirname(run.executable), `Uninstall ${basename(run.executable)}`)
+  return existsSync(uninstaller) ? null : run.env['PORTABLE_EXECUTABLE_FILE'] || null
 }
 
 /** Electron's own autoUpdater: Squirrel.Mac on macOS */
@@ -33,9 +48,12 @@ export interface NativeUpdater {
 /** An installed copy and the parts of Electron an install needs */
 export interface InstalledCopy {
   platform: 'darwin' | 'win32'
+  /** The user's own file when this is the Windows portable edition */
+  portableFile: string | null
   /** Whether the Mac has Apple silicon, also while the app runs translated */
   appleSilicon: boolean
   app: {
+    once(event: 'quit', listener: (event: unknown, exitCode: number) => void): unknown
     prependOnceListener(event: 'quit', listener: () => void): unknown
     quit(): void
   }
@@ -66,30 +84,63 @@ export async function createUpdater(platform: InstalledCopy['platform']): Promis
   return updater
 }
 
-/** Whether a release's update information lists the package this copy installs (app-update::REQ-008) */
-function listsPackage(files: unknown, copy: InstalledCopy): boolean {
-  if (!Array.isArray(files)) return false
-  const names = files.map((file: { url?: unknown } | null) => (typeof file?.url === 'string' ? file.url : ''))
-  if (copy.platform === 'darwin') return names.some((name) => name.endsWith(copy.appleSilicon ? '-arm64.zip' : '-x64.zip'))
-  // electron-updater takes the first .exe, which must not be the portable edition's
-  const first = names.find((name) => name.endsWith('.exe'))
-  return first !== undefined && !first.endsWith('-win-portable-update.exe')
+/** The package this copy installs, of those a release's update information lists (app-update::REQ-008) */
+function packageFor<F extends { url: string }>(files: readonly F[] | undefined, copy: InstalledCopy): F | undefined {
+  if (!Array.isArray(files)) return undefined
+  const endingIn = (ending: string): F | undefined => files.find((file) => typeof file?.url === 'string' && file.url.endsWith(ending))
+  const portable = '-win-portable-update.exe'
+  if (copy.platform === 'darwin') return endingIn(copy.appleSilicon ? '-arm64.zip' : '-x64.zip')
+  if (copy.portableFile !== null) return endingIn(portable)
+  const first = endingIn('.exe')
+  return first?.url.endsWith(portable) ? undefined : first
 }
 
 const asError = (error: unknown): Error => (error instanceof Error ? error : new Error(String(error)))
 
 /** The update source of an installed copy. electron-updater is loaded at the first check, so other runs never load it */
-export function installedUpdateSource(copy: InstalledCopy, create = createUpdater): UpdateSource {
+export function installedUpdateSource(copy: InstalledCopy, create = createUpdater, startSwap = startPortableSwap): UpdateSource {
   let onProgress: (percent: number) => void = () => {}
   let created: Promise<AppUpdater> | null = null
-  /** The downloaded package, for the Windows install to look for */
+  /** The downloaded package, on Windows; null also once it is no longer to be installed when the app quits */
   let packageFile: string | null = null
 
   const updater = (): Promise<AppUpdater> =>
     (created ??= create(copy.platform).then((u) => {
       u.on('download-progress', (progress) => onProgress(progress.percent))
+      if (copy.portableFile !== null) replaceOnQuit(u, copy.portableFile)
       return u
     }))
+
+  /** Quitting without a click replaces the portable file, as electron-updater installs the other packages then */
+  function replaceOnQuit(u: AppUpdater, target: string): void {
+    // Its package is no installer, and no release lists its changed parts
+    u.autoInstallOnAppQuit = false
+    u.disableDifferentialDownload = true
+    copy.app.once('quit', (_event, exitCode) => {
+      if (packageFile === null || exitCode !== 0) return
+      try {
+        startSwap({ target, packageFile, restart: false })
+      } catch (error) {
+        console.error('[update] could not replace the portable file on quitting:', error)
+      }
+    })
+  }
+
+  /** A click: whatever can fail while the app still runs is done before it quits, so that the user is told */
+  async function replacePortableFile(target: string): Promise<void> {
+    const staged = stagedFile(target)
+    try {
+      // Quitting meanwhile replaces the file as without a click: the script then copies the package anew
+      await copyFile(packageFile ?? '', staged)
+      startSwap({ target, packageFile: null, restart: true })
+    } catch (error) {
+      await rm(staged, { force: true }).catch(() => {})
+      throw error
+    } finally {
+      packageFile = null
+    }
+    copy.app.quit()
+  }
 
   /**
    * Downloads the package and waits until it can be installed. On macOS electron-updater is done once Squirrel.Mac has
@@ -127,12 +178,16 @@ export function installedUpdateSource(copy: InstalledCopy, create = createUpdate
       const { version, files } = answer.updateInfo
       if (!isReleaseVersion(version)) throw new Error('the feed answered with a version that is not a release\'s')
       if (!answer.isUpdateAvailable) return null
-      if (!listsPackage(files, copy)) throw new Error(`the release ${version} does not list the package this copy installs`)
+      const wanted = packageFor(files, copy)
+      if (!wanted) throw new Error(`the release ${version} does not list the package this copy installs`)
+      // electron-updater downloads from this same object, and would take the first package of the platform
+      Object.assign(answer.updateInfo, { files: [wanted] })
       onProgress = progress
       return { version, downloaded: download(u) }
     },
 
     async install(): Promise<void> {
+      if (copy.portableFile !== null) return replacePortableFile(copy.portableFile)
       const u = await updater()
       // electron-updater does not say when it had no file to start, so the file is looked for while the app still runs
       if (copy.platform === 'win32') await access(packageFile ?? '')

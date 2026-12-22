@@ -31,11 +31,11 @@ We choose **option 1**, as [app-update](../specs/app-update.md) states it, for t
 - Negative: Where GitHub is slow or blocked, automatic checks fail without a word, and those users see no update until a check gets through.
 - Negative: Every installed copy fixes the feed, the file names and the form of the update information, so moving away needs releases that serve both for as long as old copies remain.
 - Negative: A universal macOS installation becomes a single-architecture one with its first update.
-- Negative: The portable edition's file is swapped by a hidden PowerShell process that outlives the app. Not yet verified: that antivirus products on users' machines let it do so; when one stops it, the old version stays.
+- Negative: The portable edition's file is replaced by a hidden PowerShell process that outlives the app. Not yet verified: that antivirus products on users' machines let it do so; when one stops it, the old version stays.
 - Neutral: Versions up to 1.2.3 have no updater, so their users move once by hand.
 
 ## Sources
 
 - electron-updater 6.8.9's published package: `out/MacUpdater.js`, `out/NsisUpdater.js`, `out/AppUpdater.js`, `out/providers/GitHubProvider.js`; app-builder-lib 26.17.0's NSIS templates.
 - aloong-planet/agentshed ADR-0032, whose design this follows.
-- Measured on Windows Server 2025 (GitHub Actions), 2026-12-21: replacing the portable file while its launcher runs fails with EBUSY; swapping it from a hidden PowerShell once the launcher has closed works, with and without a restart.
+- Measured on Windows Server 2025 (GitHub Actions), 2026-12-21 and 22: replacing the portable file while its launcher runs fails with EBUSY; replacing it from a hidden PowerShell once the launcher has closed works on NTFS and exFAT, with and without a restart, and a file held by another process stays the old one.

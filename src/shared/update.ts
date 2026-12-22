@@ -34,11 +34,8 @@ export interface UpdateLine {
   outcome: 'upToDate' | 'failed' | 'installFailed' | null
 }
 
-/**
- * How this copy is updated: by itself, by the App Store, not at all because it runs from source, or, for the Windows
- * portable edition, not yet.
- */
-export type UpdateCopy = 'self' | 'store' | 'source' | 'portable'
+/** How this copy is updated: by itself, by the App Store, or not at all because it runs from source */
+export type UpdateCopy = 'self' | 'store' | 'source'
 
 /** All the renderer knows about updates, sent whole at every change */
 export interface UpdatesView {

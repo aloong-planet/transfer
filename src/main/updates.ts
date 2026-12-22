@@ -38,7 +38,13 @@ export interface Updates {
 }
 
 export function createUpdates(deps: UpdatesDeps): Updates {
-  const { copy, script } = chooseUpdates({ store: process.mas === true, packaged: app.isPackaged, env: process.env })
+  const { copy, script, portableFile } = chooseUpdates({
+    store: process.mas === true,
+    packaged: app.isPackaged,
+    platform: process.platform,
+    executable: process.execPath,
+    env: process.env
+  })
   const updatesItself = copy === 'self'
   let requested = false
 
@@ -60,6 +66,7 @@ export function createUpdates(deps: UpdatesDeps): Updates {
     if (!updatesItself) return null
     return installedUpdateSource({
       platform: process.platform === 'darwin' ? 'darwin' : 'win32',
+      portableFile,
       appleSilicon: process.arch === 'arm64' || app.runningUnderARM64Translation,
       app,
       nativeUpdater: autoUpdater

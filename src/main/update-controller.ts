@@ -13,7 +13,7 @@ export interface FoundUpdate {
 export interface UpdateSource {
   /** Looks for a newer version and starts its download; null when there is none. Rejects when the check fails */
   check(onProgress: (percent: number) => void): Promise<FoundUpdate | null>
-  /** Installs the downloaded update and starts the app again. When it works the app quits; it settles only by rejecting */
+  /** Installs the downloaded update and starts the app again: the app quits when it works. Rejects when it does not */
   install(): Promise<void>
 }
 
