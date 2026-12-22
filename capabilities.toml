@@ -20,8 +20,8 @@ enforced-by = ["pnpm e2e"]
 [mutation-testing]
 enabled = false
 
-[docs-auto-merge]
-enabled = false
+[auto-merge]
+enabled = true
 
 [theming]
 enabled = true
