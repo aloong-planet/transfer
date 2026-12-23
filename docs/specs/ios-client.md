@@ -81,6 +81,7 @@ A Transfer app for the iPhone that talks to Transfer on Windows and macOS over t
 - ios-client::REQ-008/AC-03: A pasted folder, or a file that cannot be read, is reported as 无法读取所选的文件 / Couldn't read the selected files, and nothing of that paste is sent.
 - ios-client::REQ-008/AC-04: A long press on a picture, received or sent, offers 复制图片 / Copy Image. A JPEG or PNG is copied as it is; any other format as a JPEG, or as a PNG when it has transparency, turned upright by its EXIF orientation.
 - ios-client::REQ-008/AC-05: A picture that cannot be read leaves the clipboard as it was and is reported as 无法复制这张图片 / Couldn't copy the image.
+- ios-client::REQ-008/AC-06: A long press on a text message, received or sent, offers 复制 / Copy, which puts its whole text on the clipboard.
 
 ### ios-client::REQ-009 The Chats tab and a conversation
 
@@ -163,4 +164,5 @@ The files that arrived whole (transfer-chat::REQ-012/AC-08) are kept in `receipt
 - Screenshots, device aliases, and choosing the receive folder.
 - Saving received photos and videos to the Photos app: they stay in the app's folder (ios-client::REQ-003/AC-03), as the owner decided.
 - Pausing the download of a picked item from iCloud: it can only be cancelled (ios-client::REQ-002/AC-12).
+- A copy button on a text message, as the desktop has ([transfer-chat::US-002](transfer-chat.md)): the owner kept the long press (ios-client::REQ-008/AC-06) as the way to copy a text.
 - The App Store: the app is installed from Xcode onto the owner's iPhone.
