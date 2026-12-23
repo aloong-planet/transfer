@@ -1846,7 +1846,7 @@ const S: Record<string, React.CSSProperties> = {
   /** A text message's meta line: status and time, then the copy button at its end (transfer-chat::US-002/AC-01) */
   metaRow: { display: 'flex', alignItems: 'center', gap: 6 },
   /** 16px box: the 26px iconBtn would make the 9.5px meta line taller. Background and opacity are .tf-copy-btn's */
-  copyBtn: { width: 16, height: 16, padding: 0, margin: '-2px 0', marginLeft: 'auto', border: 'none', borderRadius: 4, cursor: 'pointer', color: 'inherit', display: 'grid', placeItems: 'center', flexShrink: 0 },
+  copyBtn: { width: 16, height: 16, padding: 0, margin: '-2px 0 -2px auto', border: 'none', borderRadius: 4, cursor: 'pointer', color: 'inherit', display: 'grid', placeItems: 'center', flexShrink: 0 },
   fileLine: { display: 'flex', alignItems: 'center', gap: 9 },
   // color 必须显式给:emoji 自带颜色,换成 SVG 后走 currentColor,不给会继承 --ink 变墨色
   // (theme.css 的既有配对:accent-soft 柔底 + accent 紫图标)。fontSize 是撑 emoji 用的,已失效。
