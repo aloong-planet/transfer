@@ -161,4 +161,5 @@ The files that arrived whole (transfer-chat::REQ-012/AC-08) are kept in `receipt
 - Screenshots, device aliases, and choosing the receive folder.
 - Saving received photos and videos to the Photos app: they stay in the app's folder (ios-client::REQ-003/AC-03), as the owner decided.
 - Pausing the download of a picked item from iCloud: it can only be cancelled (ios-client::REQ-002/AC-12).
+- Running the iPhone app on a Mac: Macs have the desktop app.
 - The App Store: the app is handed out through TestFlight, where a build stops opening 90 days after its upload.

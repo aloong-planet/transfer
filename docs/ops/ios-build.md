@@ -34,6 +34,7 @@ Both run on a Mac whose Xcode is signed in to the team (Settings > Accounts). Ap
 - An uploaded build cannot be deleted or replaced. To withdraw one, expire it in TestFlight; to correct it, upload another.
 - After the upload App Store Connect processes the build; then it shows in the app's TestFlight tab. Read the mail Apple sends to the account: it names what is wrong with a build that was refused.
 - **Internal testers** (up to 100, members of the App Store Connect team) install a processed build without a review. **External testers** (up to 10,000, by mail or a public link) need an internal group to exist first, a beta description, a feedback address and a review contact; the first build of each version waits for Apple's beta review.
+- In every tester group, keep "Test iPhone and iPad apps on Apple silicon Macs" (the group's settings) off: running on a Mac is out of scope, and there the app crashes at its first start.
 - A build stops opening 90 days after its upload, so upload another before that.
 
 `ios/Transfer/Resources/PrivacyInfo.xcprivacy` states why the app uses each of Apple's [required reason APIs](https://developer.apple.com/documentation/bundleresources/describing-use-of-required-reason-api). Code that begins to use another of them (file dates, free disk space, time since boot, active keyboards, user defaults) adds its reason there in the same change; Apple refuses the upload otherwise.
