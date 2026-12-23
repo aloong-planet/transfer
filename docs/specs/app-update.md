@@ -197,4 +197,4 @@ Applies to: every install. The app restarts into an update only after the user c
 - Offering to move the app to Applications when it runs from its DMG; the website and the README say where to put it.
 - Signing the Windows packages.
 - How a package is transferred, whole or by its changed parts.
-- The iPhone app, which the App Store updates.
+- The iPhone app, which TestFlight updates.
