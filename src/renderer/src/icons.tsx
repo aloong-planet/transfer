@@ -56,6 +56,15 @@ export function CopyIcon(props: { size?: number }): JSX.Element {
   )
 }
 
+/** Lucide check */
+export function CheckIcon(props: { size?: number }): JSX.Element {
+  return (
+    <Icon size={props.size}>
+      <path d="M20 6 9 17l-5-5" />
+    </Icon>
+  )
+}
+
 /** Lucide save */
 export function SaveIcon(props: { size?: number }): JSX.Element {
   return (

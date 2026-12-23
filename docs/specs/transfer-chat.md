@@ -46,6 +46,16 @@ As either party, I right-click an image in the conversation — one I received o
 - transfer-chat::US-001/AC-05: A JPEG whose EXIF orientation is one of the seven non-default values is copied rotated and/or mirrored as that value specifies, so it matches the full-size view; a JPEG with no orientation, the default one, an unrecognised value or unreadable EXIF, and every PNG, is copied as its pixels are stored.
 - transfer-chat::US-001/AC-06: Holding the main mouse button or a pen still for 0.5 seconds on either image opens the same menu, at the pointer. Moving more than 5 px before that opens none. Letting go leaves the menu open and does not open or close the full-size view.
 
+### transfer-chat::US-002 Copy a text message with one click
+
+As either party on the desktop, I copy a text message, one I received or one I sent, with one click, so I can paste its text elsewhere without selecting it first.
+
+- transfer-chat::US-002/AC-01: While the pointer is over a text message, received or sent, whatever its status, a copy button shows at the end of its bubble's line of status and time: the Lucide `copy` icon, with the tooltip 复制 / Copy. When the pointer leaves the message the button is hidden.
+- transfer-chat::US-002/AC-02: Tab reaches the button of each text message, and the button shows while it has keyboard focus; Enter or Space then copies as a click does.
+- transfer-chat::US-002/AC-03: The button keeps its place while it is hidden: a text message's bubble is as wide with the button showing as without it.
+- transfer-chat::US-002/AC-04: A click puts the message's whole text on the system clipboard as plain text, as the bubble shows it, line breaks included.
+- transfer-chat::US-002/AC-05: After a click the icon turns into the Lucide `check` icon for 1.5 seconds, then back into `copy`. A click meanwhile copies again and starts the 1.5 seconds again.
+
 ## Functional Requirements
 
 ### transfer-chat::REQ-001 Thumbnails follow the EXIF orientation
@@ -410,7 +420,7 @@ The table `kept_receipts` holds one row for each file that arrived whole from a 
 - **总时长上限**:选了空闲语义就意味着放弃它;涓流可以让传输无限期挂着(ADR-0020 的负面后果)。
 - **Marking a text the receiver cut**: a cut text shows no mark or note that it was cut. A sender that follows the limit in section E never sends a text message longer than the receiver keeps, so only a sender that ignores that limit causes a cut.
 - **A file reference on the clipboard** (so that pasting in Finder or Explorer yields the file): Electron has no API for it, each platform would need its own low-level clipboard format, and chat apps that see a file reference may attach a file instead of inserting the image.
-- **Feedback after copying** (a "Copied" toast, or an error on failure): it matches the screenshot's copy exit and the image menu's other two items, which give none either.
+- **Feedback after copying an image** (a "Copied" toast, or an error on failure): it matches the screenshot's copy exit and the image menu's other two items, which give none either.
 
 ## 已知缺口
 

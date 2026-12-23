@@ -1,3 +1,6 @@
+// Not tested here: ios-client::REQ-008/AC-06, the long press on a text message that offers 复制 / Copy. It is a SwiftUI
+// context menu (ChatView), reached only by a long press, and this project has no UI test target to drive one. Test it
+// when a UI test target is added.
 import ImageIO
 import Testing
 import UIKit

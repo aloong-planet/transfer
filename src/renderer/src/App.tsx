@@ -50,7 +50,10 @@ import {
   MessageCircleIcon,
   DownloadIcon,
   LoaderCircleIcon,
-  SendIcon, ChevronDownIcon } from './icons'
+  SendIcon, ChevronDownIcon,
+  CopyIcon,
+  CheckIcon } from './icons'
+import { makeFlash } from './copy-flash'
 import { fmtDuration, fmtSpeed, nextSpeed, type SpeedSample } from './transfer-stats'
 
 /** 传输进度快照:messageId → 已传/总字节 + 实时速度(不落库,仅内存)。bps 为 null = 还算不出 */
@@ -930,7 +933,11 @@ function Bubble({
   const own = msg.direction === 'sent'
   return (
     <div style={{ ...S.bubbleRow, justifyContent: own ? 'flex-end' : 'flex-start' }}>
-      <div style={{ ...S.bubble, ...(own ? S.bubbleOwn : S.bubbleOther) }} data-testid="message">
+      <div
+        className={msg.type === 'text' ? 'tf-text-msg' : undefined}
+        style={{ ...S.bubble, ...(own ? S.bubbleOwn : S.bubbleOther) }}
+        data-testid="message"
+      >
         {msg.type === 'text' ? (
           <div style={S.text}>{msg.content}</div>
         ) : (
@@ -948,11 +955,34 @@ function Bubble({
             </button>
           </div>
         )}
-        <div style={S.meta}>
-          {preparing ? t('chat.status.preparing') : statusLabel(t, msg)} · <span data-testid="message-time">{fmtTime(msg.createdAt)}</span>
+        <div style={msg.type === 'text' ? { ...S.meta, ...S.metaRow } : S.meta}>
+          <span>
+            {preparing ? t('chat.status.preparing') : statusLabel(t, msg)} · <span data-testid="message-time">{fmtTime(msg.createdAt)}</span>
+          </span>
+          {msg.type === 'text' && <CopyTextButton text={msg.content ?? ''} />}
         </div>
       </div>
     </div>
+  )
+}
+
+/** transfer-chat::US-002: copies a text message's whole text; when it shows is theme.css's .tf-copy-btn */
+function CopyTextButton({ text }: { text: string }): JSX.Element {
+  const { t } = useI18n()
+  const [copied, setCopied] = useState(false)
+  const flash = useRef(makeFlash(setCopied)).current
+  useEffect(() => () => flash.stop(), [flash])
+  return (
+    <button
+      className="tf-icon-btn tf-copy-btn"
+      style={S.copyBtn}
+      data-testid="copy-text"
+      title={t('menu.copy')}
+      aria-label={t('menu.copy')}
+      onClick={() => void navigator.clipboard.writeText(text).then(flash.trigger, () => {})}
+    >
+      {copied ? <CheckIcon size={12} /> : <CopyIcon size={12} />}
+    </button>
   )
 }
 
@@ -1813,6 +1843,10 @@ const S: Record<string, React.CSSProperties> = {
   bubbleOther: { background: 'var(--bubble-you)', color: 'var(--bubble-you-ink)', borderBottomLeftRadius: 5 },
   text: { fontSize: 13, lineHeight: 1.45, whiteSpace: 'pre-wrap', wordBreak: 'break-word' },
   meta: { fontSize: 9.5, opacity: 0.7, marginTop: 4 },
+  /** A text message's meta line: status and time, then the copy button at its end (transfer-chat::US-002/AC-01) */
+  metaRow: { display: 'flex', alignItems: 'center', gap: 6 },
+  /** 16px box: the 26px iconBtn would make the 9.5px meta line taller. Background and opacity are .tf-copy-btn's */
+  copyBtn: { width: 16, height: 16, padding: 0, margin: '-2px 0 -2px auto', border: 'none', borderRadius: 4, cursor: 'pointer', color: 'inherit', display: 'grid', placeItems: 'center', flexShrink: 0 },
   fileLine: { display: 'flex', alignItems: 'center', gap: 9 },
   // color 必须显式给:emoji 自带颜色,换成 SVG 后走 currentColor,不给会继承 --ink 变墨色
   // (theme.css 的既有配对:accent-soft 柔底 + accent 紫图标)。fontSize 是撑 emoji 用的,已失效。
