@@ -8,6 +8,8 @@ import UIKit
 final class AppModel: PeerServerDelegate {
     struct IncomingRequest: Identifiable {
         let id: String
+        /// The sender's fingerprint
+        let peer: String
         let sender: String
         let fileNames: [String]
         let totalSize: Int64
@@ -952,7 +954,7 @@ final class AppModel: PeerServerDelegate {
 
         if !autoAccept {
             incoming = IncomingRequest(
-                id: session, sender: info.alias, fileNames: items.map { files[$0.0]!.fileName },
+                id: session, peer: info.fingerprint, sender: info.alias, fileNames: items.map { files[$0.0]!.fileName },
                 totalSize: totalSize
             )
             transfersChanged()

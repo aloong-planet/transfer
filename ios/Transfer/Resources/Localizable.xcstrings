@@ -1405,13 +1405,47 @@
         }
       }
     },
-    "incoming.message %@ %lld %@ %@" : {
+    "incoming.more %lld" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%1$@ wants to send %#@files@ (%3$@):\n%4$@"
+            "value" : "and %lld more"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "还有 %lld 个"
+          }
+        }
+      }
+    },
+    "incoming.size %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ in total"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "共 %@"
+          }
+        }
+      }
+    },
+    "incoming.title %@ %lld" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“%1$@” wants to send %#@files@"
           },
           "substitutions" : {
             "files" : {
@@ -1439,24 +1473,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "“%1$@”想发送 %2$lld 个文件(%3$@):\n%4$@"
-          }
-        }
-      }
-    },
-    "incoming.title" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Accept files?"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "接收文件?"
+            "value" : "“%1$@”想发送 %2$lld 个文件"
           }
         }
       }
@@ -1613,30 +1630,30 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "When this is off, you are asked before each transfer. Text messages are always accepted."
+            "value" : "When this is off, you are asked before each transfer"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "关闭时,每次收文件前都会先问你。文本消息始终自动接收。"
+            "value" : "关闭时，每次收文件前都会先问你"
           }
         }
       }
     },
-    "settings.foregroundHelp" : {
+    "settings.filesApp" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "This phone can receive only while Transfer is open. A transfer that has begun goes on when you switch to another app."
+            "value" : "Files app"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "只有打开 Transfer 时才能接收。已经开始的传输,切到其他 App 后会继续。"
+            "value" : "“文件”App"
           }
         }
       }
@@ -1675,19 +1692,36 @@
         }
       }
     },
-    "settings.openFiles" : {
+    "settings.receivedFiles" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Show received files in the Files app"
+            "value" : "Received files"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "在“文件”App 中查看已接收的文件"
+            "value" : "已接收的文件"
+          }
+        }
+      }
+    },
+    "settings.receivingHelp" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Text messages are always accepted. This phone can receive only while Transfer is open. A transfer that has begun goes on when you switch to another app."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "文本消息始终自动接收。只有打开 Transfer 时才能接收，已经开始的传输，切到其他 App 后会继续。"
           }
         }
       }

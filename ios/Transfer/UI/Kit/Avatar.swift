@@ -1,3 +1,4 @@
+import AloongPlanetUI
 import SwiftUI
 
 /// A round picture of a thing: its icon on its tone.
@@ -17,16 +18,16 @@ struct Avatar: View {
 
     var body: some View {
         IconView(icon, size: size / 2)
-            .foregroundStyle(.onTint)
+            .foregroundStyle(.onAccentSolid)
             .frame(width: size, height: size)
             .background(tone.gradient, in: .circle)
-            .overlay { Circle().strokeBorder(LinearGradient(colors: [.onTint.opacity(0.4), .onTint.opacity(0)], startPoint: .top, endPoint: .center)) }
+            .overlay { Circle().strokeBorder(LinearGradient(colors: [.onAccentSolid.opacity(0.4), .onAccentSolid.opacity(0)], startPoint: .top, endPoint: .center)) }
             .shadow(color: tone.bottom.opacity(0.26), radius: 4, y: 3)
             .overlay { if let progress { ProgressRing(shape: Circle(), progress: progress).padding(-3.5) } }
             .overlay(alignment: .bottomTrailing) {
                 if let status {
                     Circle().fill(status.isOn ? .online : .offline).frame(width: 8, height: 8)
-                        .padding(2.5).background(.appBackground, in: .circle)
+                        .padding(2.5).background(.plainPage, in: .circle)
                         .offset(x: 1, y: 1)
                         .accessibilityElement()
                         .accessibilityLabel(status.label)
@@ -43,9 +44,9 @@ struct ProgressRing<S: Shape>: View {
 
     var body: some View {
         ZStack {
-            shape.stroke(.lilacLine, lineWidth: width)
+            shape.stroke(.ringTrack, lineWidth: width)
             shape.trim(from: 0, to: min(max(progress, 0), 1))
-                .stroke(.vivid, style: StrokeStyle(lineWidth: width, lineCap: .round))
+                .stroke(.ringDone, style: StrokeStyle(lineWidth: width, lineCap: .round))
                 .rotationEffect(.degrees(-90))
         }
         .animation(.snappy, value: progress)

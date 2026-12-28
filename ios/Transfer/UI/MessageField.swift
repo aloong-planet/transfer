@@ -1,3 +1,4 @@
+import AloongPlanetUI
 import SwiftUI
 
 /// The text field of a conversation. SwiftUI's own pastes a copied file as nothing or as its text, and offers no way
@@ -15,7 +16,7 @@ struct MessageField: UIViewRepresentable {
         view.delegate = context.coordinator
         view.font = .preferredFont(forTextStyle: .body)
         view.adjustsFontForContentSizeCategory = true
-        view.textColor = UIColor(named: "ink")
+        view.textColor = UIColor(.ink)
         view.backgroundColor = .clear
         view.textContainerInset = Self.insets
         view.textContainer.lineFragmentPadding = 0

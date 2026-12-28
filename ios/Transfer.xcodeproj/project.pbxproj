@@ -6,6 +6,10 @@
 	objectVersion = 77;
 	objects = {
 
+/* Begin PBXBuildFile section */
+		AA0000000000000000000092 /* AloongPlanetUI in Frameworks */ = {isa = PBXBuildFile; productRef = AA0000000000000000000091 /* AloongPlanetUI */; };
+/* End PBXBuildFile section */
+
 /* Begin PBXContainerItemProxy section */
 		AA0000000000000000000010 /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
@@ -74,6 +78,9 @@
 				AA0000000000000000000030 /* Transfer */,
 			);
 			name = Transfer;
+			packageProductDependencies = (
+				AA0000000000000000000091 /* AloongPlanetUI */,
+			);
 			productName = Transfer;
 			productReference = AA0000000000000000000020 /* Transfer.app */;
 			productType = "com.apple.product-type.application";
@@ -122,6 +129,9 @@
 			);
 			mainGroup = AA0000000000000000000040;
 			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				AA0000000000000000000090 /* XCRemoteSwiftPackageReference "ui-kit-ios" */,
+			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = AA0000000000000000000041 /* Products */;
 			projectDirPath = "";
@@ -138,6 +148,7 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				AA0000000000000000000092 /* AloongPlanetUI in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -324,6 +335,25 @@
 			defaultConfigurationName = Release;
 		};
 /* End XCConfigurationList section */
+
+/* Begin XCRemoteSwiftPackageReference section */
+		AA0000000000000000000090 /* XCRemoteSwiftPackageReference "ui-kit-ios" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/aloong-planet/ui-kit-ios";
+			requirement = {
+				kind = revision;
+				revision = 08509983824b75a732e0f4a43c86be003eef38c6;
+			};
+		};
+/* End XCRemoteSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		AA0000000000000000000091 /* AloongPlanetUI */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = AA0000000000000000000090 /* XCRemoteSwiftPackageReference "ui-kit-ios" */;
+			productName = AloongPlanetUI;
+		};
+/* End XCSwiftPackageProductDependency section */
 	};
 	rootObject = AA0000000000000000000001 /* Project object */;
 }

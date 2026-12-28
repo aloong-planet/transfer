@@ -26,7 +26,7 @@ struct RootView: View {
         }
         .sheet(isPresented: $adding) { AddDeviceView { path = [.conversation($0)] } }
         .sheet(isPresented: .init(get: { model.asksForName }, set: { if !$0 { model.nameAsked() } })) { NamePhoneView() }
-        .modifier(IncomingAlert())
+        .modifier(AsksAboutFiles())
         .onChange(of: model.requestedPeer, initial: true) {
             guard let peer = model.requestedPeer else { return }
             model.requestedPeer = nil
@@ -37,21 +37,4 @@ struct RootView: View {
     }
 
     private func icon(_ tab: Section, _ plain: Icon, _ chosen: Icon) -> String { (section == tab ? chosen : plain).rawValue }
-}
-
-/// Asks about offered files wherever the user is in the app
-struct IncomingAlert: ViewModifier {
-    @Environment(AppModel.self) private var model
-
-    func body(content: Content) -> some View {
-        content.alert(
-            "incoming.title", isPresented: .init(get: { model.incoming != nil }, set: { _ in }), presenting: model.incoming
-        ) { _ in
-            Button("incoming.decline", role: .cancel) { model.answerIncoming(accept: false) }
-            Button("incoming.accept") { model.answerIncoming(accept: true) }
-        } message: { request in
-            let names = request.fileNames.prefix(3).joined(separator: "\n") + (request.fileNames.count > 3 ? "\n…" : "")
-            Text("incoming.message \(request.sender) \(request.fileNames.count) \(request.totalSize.fileSize) \(names)")
-        }
-    }
 }

@@ -1,3 +1,4 @@
+import AloongPlanetUI
 import SwiftUI
 
 struct ChatListView: View {
@@ -34,7 +35,7 @@ struct ChatListView: View {
             .listStyle(.plain)
             .environment(\.defaultMinListRowHeight, 0)
             .scrollContentBackground(.hidden)
-            .background(.appBackground)
+            .background(.plainPage)
             .overlay { if model.devices.isEmpty && !model.startupFailed { empty } }
             .navigationTitle("chats.title")
             .toolbarTitleDisplayMode(.inlineLarge)
@@ -47,7 +48,7 @@ struct ChatListView: View {
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button { adding = true } label: { IconView(.plus, size: 22).foregroundStyle(.accent) }
-                        .buttonStyle(.borderedProminent).buttonBorderShape(.circle).tint(.lilac)
+                        .buttonStyle(.borderedProminent).buttonBorderShape(.circle).tint(.accentPale)
                         .accessibilityLabel("devices.add")
                 }
             }
@@ -71,11 +72,10 @@ struct ChatListView: View {
 
     private var empty: some View {
         VStack(spacing: 16) {
-            IconView(.radar, size: 48).foregroundStyle(.muted)
+            IconView(.radar, size: 48).foregroundStyle(.inkFaint)
             Text("devices.emptyTitle").font(.headline)
             Text("devices.emptyMessage").font(.subheadline).foregroundStyle(.inkSecondary).multilineTextAlignment(.center)
-            Button("devices.add") { adding = true }
-                .buttonStyle(.borderedProminent).buttonBorderShape(.capsule).controlSize(.large)
+            WideButton("devices.add") { adding = true }
         }
         .padding(32)
     }
@@ -113,9 +113,9 @@ private struct ChatListRow: View {
                     Spacer(minLength: 0)
                     if isUnread {
                         Text(chat.unread, format: .number)
-                            .font(.caption.bold()).foregroundStyle(.onTint)
+                            .font(.caption.bold()).foregroundStyle(.onAccentSolid)
                             .padding(.horizontal, 6).frame(minWidth: 20, minHeight: 20)
-                            .background(.vivid, in: .capsule)
+                            .background(.accentSolid, in: .capsule)
                     }
                 }
                 .frame(minHeight: 20)
@@ -222,7 +222,7 @@ struct AddDeviceView: View {
         .presentationDetents([.medium, .large])
         .onAppear { focused = true }
         .onDisappear { connecting?.cancel() }
-        .modifier(IncomingAlert())
+        .modifier(AsksAboutFiles())
     }
 
     private func connect() {

@@ -1,3 +1,4 @@
+import AloongPlanetUI
 import PhotosUI
 import QuickLook
 import SwiftUI
@@ -36,7 +37,7 @@ struct ChatView: View {
         }
         .defaultScrollAnchor(.bottom)
         .scrollDismissesKeyboard(.interactively)
-        .background(.appBackground)
+        .background(.plainPage)
         .overlay {
             if rows.isEmpty {
                 VStack(spacing: 12) {
@@ -103,33 +104,29 @@ struct ChatView: View {
                 .padding(.top, 8)
             }
             HStack(alignment: .bottom, spacing: 8) {
-                Button {
+                RoundButton(showsTray ? "common.close" : "chat.attach", icon: Image(.plus), .pale) {
                     if showsTray { return closeTray() }
                     UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
                     withAnimation(.snappy) { showsTray = true }
-                } label: {
-                    RoundIcon(icon: .plus).rotationEffect(.degrees(showsTray ? 45 : 0))
                 }
-                .accessibilityLabel(showsTray ? "common.close" : "chat.attach")
+                .rotationEffect(.degrees(showsTray ? 45 : 0))
                 MessageField(text: $draft, onPasteFiles: sendPasted, onFocus: closeTray)
                     .accessibilityLabel("chat.placeholder")
                     .overlay(alignment: .topLeading) {
                         if draft.isEmpty {
                             Text("chat.placeholder")
-                                .foregroundStyle(Color(.placeholderText))
+                                .foregroundStyle(.inkSecondary)
                                 .padding(.horizontal, MessageField.insets.left).padding(.vertical, MessageField.insets.top)
                                 .allowsHitTesting(false).accessibilityHidden(true)
                         }
                     }
-                    .background(.surface, in: .rect(cornerRadius: 22))
-                Button(action: send) { RoundIcon(icon: .send, size: 20, isDimmed: !canSend) }
-                .disabled(!canSend)
-                .accessibilityLabel("chat.send")
+                    .background(.bubble, in: .rect(cornerRadius: 22))
+                RoundButton("chat.send", icon: Image(.send), .pale, iconSize: 20, action: send).disabled(!canSend)
             }
             .padding(.horizontal, 12).padding(.vertical, 8)
             if showsTray { tray.transition(.move(edge: .bottom).combined(with: .opacity)) }
         }
-        .background(.appBackground)
+        .background(.plainPage)
     }
 
     /// The system's own picker; with the shared library its items carry their identifiers, so that what the app may
@@ -145,26 +142,14 @@ struct ChatView: View {
                 .photosPickerAccessoryVisibility(.hidden)
                 .frame(height: 150)
             HStack(spacing: 10) {
-                trayButton("chat.allPhotos", .image) { picking = true }
-                trayButton("chat.files", .folderOpen) { importing = true }
+                WideButton("chat.allPhotos", icon: Image(.image), style: .gray) { picking = true }
+                WideButton("chat.files", icon: Image(.folderOpen), style: .gray) { importing = true }
             }
             .padding(.horizontal, 12)
         }
         .padding(.vertical, 12)
-        .background(.appBackground, ignoresSafeAreaEdges: .bottom)
+        .background(.plainPage, ignoresSafeAreaEdges: .bottom)
         .overlay(alignment: .top) { Rectangle().fill(.line).frame(height: 1) }
-    }
-
-    private func trayButton(_ title: LocalizedStringKey, _ icon: Icon, _ action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 8) {
-                IconView(icon)
-                Text(title).fontWeight(.semibold)
-            }
-            .foregroundStyle(.accent)
-            .frame(maxWidth: .infinity, minHeight: 52)
-            .tinted(in: RoundedRectangle(cornerRadius: 16))
-        }
     }
 
     private func closeTray() {
@@ -350,15 +335,15 @@ private struct MessageRow: View {
     }
 }
 
-/// What the user said on the tinted glass, what the other side said on the plain one
+/// What the user said on pale glass, what the other side said on gray
 private struct Bubble: ViewModifier {
     let isMine: Bool
 
     func body(content: Content) -> some View {
         if isMine {
-            content.tinted(in: .bubble(mine: true))
+            content.paleGlass(in: .bubble(isMine: true))
         } else {
-            content.background(.surface, in: .bubble(mine: false))
+            content.background(.bubble, in: .bubble(isMine: false))
         }
     }
 }
@@ -380,11 +365,11 @@ private struct Thumbnail: View {
             if let image {
                 Image(uiImage: image).resizable().scaledToFit()
             } else {
-                Color.surface.frame(width: 200, height: 150)
+                Color.bubble.frame(width: 200, height: 150)
             }
         }
         .frame(maxWidth: 220, maxHeight: 280)
-        .clipShape(.rect(cornerRadius: 20))
+        .clipShape(.rect(cornerRadius: 22))
         .task(id: url) {
             image = await Task.detached { [url] in
                 let options = [

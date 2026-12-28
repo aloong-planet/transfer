@@ -29,6 +29,10 @@ enum Icon: String {
     case messageCircleFilled = "message-circle-filled"
 }
 
+extension Image {
+    init(_ icon: Icon) { self.init(icon.rawValue) }
+}
+
 struct IconView: View {
     let icon: Icon
     var size: CGFloat = 20
@@ -39,6 +43,6 @@ struct IconView: View {
     }
 
     var body: some View {
-        Image(icon.rawValue).resizable().frame(width: size, height: size).accessibilityHidden(true)
+        Image(icon).resizable().frame(width: size, height: size).accessibilityHidden(true)
     }
 }

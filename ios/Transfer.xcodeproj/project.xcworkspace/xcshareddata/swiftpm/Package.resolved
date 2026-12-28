@@ -1,0 +1,14 @@
+{
+  "originHash" : "1f141a8353ad045a5ddb50ec0769ff5c50d7d5f908b52daebec9cb7af0a16703",
+  "pins" : [
+    {
+      "identity" : "ui-kit-ios",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/aloong-planet/ui-kit-ios",
+      "state" : {
+        "revision" : "08509983824b75a732e0f4a43c86be003eef38c6"
+      }
+    }
+  ],
+  "version" : 3
+}
