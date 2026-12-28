@@ -90,7 +90,7 @@ struct FileMenu: ViewModifier {
             .contextMenu {
                 if let url {
                     if FileKind(url.lastPathComponent).isImage {
-                        Button { copyImage(url) } label: { Label { Text("chat.copyImage") } icon: { Image(Icon.copy.rawValue) } }
+                        Button { copyImage(url) } label: { Label { Text("chat.copyImage") } icon: { Image(.copy) } }
                     }
                     ShareLink("chat.share", item: url)
                 }

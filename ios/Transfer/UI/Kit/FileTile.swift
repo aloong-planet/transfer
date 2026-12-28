@@ -1,3 +1,4 @@
+import AloongPlanetUI
 import SwiftUI
 
 /// A file's kind by its extension, with the desktop's groups; a PDF apart from other text, as it has its own colour.
@@ -32,7 +33,7 @@ struct FileTile: View {
         let kind = FileKind(name)
         let corner = size * 0.3
         IconView(kind.icon, size: size * 0.52)
-            .foregroundStyle(.onTint)
+            .foregroundStyle(.onAccentSolid)
             .frame(width: size, height: size)
             .background(kind.tone.gradient, in: .rect(cornerRadius: corner))
             .overlay {
