@@ -561,28 +561,21 @@ export class MessageStore {
   /**
    * 拉历史(按 created_at 升序,聊天视图)。分页:before=游标(created_at),limit 上限 LIST_MAX_LIMIT。
    * 返回该页消息(升序)。
+   * By `rowid` where the times are the same, as for the files of one request: in the order they were stored in.
    */
   list(opts?: { limit?: number; before?: number }): Message[] {
     const limit = Math.min(opts?.limit ?? LIST_MAX_LIMIT, LIST_MAX_LIMIT)
-    let rows: Row[]
-    if (opts?.before !== undefined) {
-      // 取 before 之前最近的 limit 条,再升序返回
-      rows = this
-        .prepare(
-          `SELECT * FROM (SELECT * FROM messages WHERE created_at < ? ORDER BY created_at DESC LIMIT ?)
-           ORDER BY created_at ASC`
-        )
-        .all(opts.before, limit) as unknown as Row[]
-    } else {
-      // 最新 limit 条,升序
-      rows = this
-        .prepare(
-          `SELECT * FROM (SELECT * FROM messages ORDER BY created_at DESC LIMIT ?)
-           ORDER BY created_at ASC`
-        )
-        .all(limit) as unknown as Row[]
-    }
-    return rows.map(rowToMessage)
+    // 取(before 之前)最近的 limit 条,再升序返回
+    const rows = (
+      opts?.before !== undefined
+        ? this
+            .prepare(`SELECT * FROM messages WHERE created_at < ? ORDER BY created_at DESC, rowid DESC LIMIT ?`)
+            .all(opts.before, limit)
+        : this
+            .prepare(`SELECT * FROM messages ORDER BY created_at DESC, rowid DESC LIMIT ?`)
+            .all(limit)
+    ) as unknown as Row[]
+    return rows.reverse().map(rowToMessage)
   }
 
   /**
@@ -596,11 +589,11 @@ export class MessageStore {
       opts?.before !== undefined
         ? this
             .prepare(
-              `SELECT * FROM messages WHERE ${where} AND created_at < ? ORDER BY created_at DESC LIMIT ?`
+              `SELECT * FROM messages WHERE ${where} AND created_at < ? ORDER BY created_at DESC, rowid DESC LIMIT ?`
             )
             .all(opts.before, limit)
         : this
-            .prepare(`SELECT * FROM messages WHERE ${where} ORDER BY created_at DESC LIMIT ?`)
+            .prepare(`SELECT * FROM messages WHERE ${where} ORDER BY created_at DESC, rowid DESC LIMIT ?`)
             .all(limit)
     ) as unknown as Row[]
     return rows.map(rowToMessage)

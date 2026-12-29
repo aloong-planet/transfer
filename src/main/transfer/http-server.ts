@@ -19,6 +19,7 @@ import {
 } from './receive-file'
 import { stat } from 'node:fs/promises'
 import { setImmediate as nextTurn } from 'node:timers/promises'
+import { readFiles } from './request-files'
 import { extractText } from './text-message'
 import { FILE_LIST_BYTES, requestBodies, SMALL_BODY_BYTES } from './body'
 
@@ -32,8 +33,6 @@ const MOST_CONNECTIONS = 2048
  * still be joined by files nobody is asked about (AC-07): they are held for a day
  */
 const MOST_FILES = 30_000
-/** In UTF-16 code units; no system takes a longer path */
-const LONGEST_FILE_NAME = 4096
 
 export interface HttpServerDeps {
   sessions: SessionManager
@@ -193,16 +192,6 @@ export interface ReceivedCancel {
   stoppedAt: number
 }
 
-/**
- * Whether it tells what a file's message is made of (discovery::REQ-006/AC-06). The size is a safe integer because node:sqlite
- * stores a larger one and then throws at each reading of the message, so that the app shows no messages any more
- */
-function isFileMeta(value: unknown): boolean {
-  if (typeof value !== 'object' || value === null) return false
-  const { fileName, size } = value as Partial<Record<keyof FileMeta, unknown>>
-  return typeof fileName === 'string' && fileName.length <= LONGEST_FILE_NAME && Number.isSafeInteger(size) && Number(size) >= 0
-}
-
 export function createHttpServer(deps: HttpServerDeps): FastifyInstance {
   // HTTPS:自签名证书(PEM 字符串直传,免写盘)。https 字段透传给 Node tls.createServer。
   const app = Fastify({ https: { key: deps.tls.key, cert: deps.tls.cert }, bodyLimit: SMALL_BODY_BYTES })
@@ -246,27 +235,28 @@ export function createHttpServer(deps: HttpServerDeps): FastifyInstance {
 
   // POST /prepare-upload — 元数据 + 意图协商(挂起等弹框)
   app.post(EP.prepareUpload, { bodyLimit: FILE_LIST_BYTES }, async (req, reply) => {
-    const { info: told, files } = (req.body ?? {}) as Partial<PrepareUploadRequest>
+    const { info: told, files: named } = (req.body ?? {}) as Partial<PrepareUploadRequest>
     // discovery::REQ-004/AC-03
     const info = readDeviceInfo(told)
-    if (!info || !files || typeof files !== 'object') {
+    if (!info || !named || typeof named !== 'object') {
       return reply.code(400).send({ message: 'Invalid body' })
     }
-    const body: PrepareUploadRequest = { info, files }
 
     // ── 文本消息(DESIGN §11.2):正文在 preview,直接入流,不询问用户,回 204 ──
     // Checked before the single session (transfer-chat::REQ-016/AC-03): a text never touches it, so it
     // is taken while a request is asked about or files are received, and a pending request from the
     // text's own device is not replaced by it.
-    const text = extractText(body.files)
+    const text = extractText(named)
     if (text !== null) {
-      deps.onTextMessage?.(text, body.info)
+      deps.onTextMessage?.(text, info)
       return reply.code(204).send()
     }
 
-    const metas: unknown[] = Object.values(files)
-    if (metas.length > MOST_FILES) return reply.code(413).send({ message: 'Too many files' })
-    if (!metas.every(isFileMeta)) return reply.code(400).send({ message: 'Invalid body' })
+    const count = Object.keys(named).length
+    if (count > MOST_FILES) return reply.code(413).send({ message: 'Too many files' })
+    const files = readFiles(named)
+    if (!files) return reply.code(400).send({ message: 'Invalid body' })
+    const body: PrepareUploadRequest = { info, files }
 
     const decision = deps.sessions.onPrepareUpload({
       remoteIp: req.ip,
@@ -281,7 +271,7 @@ export function createHttpServer(deps: HttpServerDeps): FastifyInstance {
 
     // ── 自动接收(DESIGN §11.2):文件全部满足阈值 → 跳过询问,直接 accept 全部 ──
     let accepted: string[] | false
-    if (deps.sessions.waitingFiles + metas.length <= MOST_FILES && deps.shouldAutoAcceptFiles?.(body.files)) {
+    if (deps.sessions.waitingFiles + count <= MOST_FILES && deps.shouldAutoAcceptFiles?.(body.files)) {
       deps.onAutoAccept?.(body.files, body.info) // 入库 recv accepted 消息
       accepted = Object.keys(body.files)
     } else {

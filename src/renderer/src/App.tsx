@@ -733,11 +733,17 @@ function Chat(props: {
   // 新消息到达:自己发的无条件滚;收到的只在已贴底时滚,否则只亮"有新消息"圆点,
   // 不打断正在翻历史的用户(判据见 shouldAutoScrollOnNewMessage)。
   const last = messages.at(-1)
-  const lastDirection = last?.direction ?? null
+  const lastSent = messages.filter((m) => m.direction === 'sent').at(-1)
+  const seenSentRef = useRef(lastSent)
   useEffect(() => {
     const el = scrollRef.current
-    if (!el || !lastDirection) return
-    if (shouldAutoScrollOnNewMessage(lastDirection, stickRef.current)) {
+    // Messages are drawn several at a time, so a received one may be the last although the user has just sent one before it.
+    // An older one that is now the last sent, as the one after it was removed, is not new
+    const before = seenSentRef.current
+    const sentNow = lastSent !== undefined && lastSent.id !== before?.id && lastSent.createdAt >= (before?.createdAt ?? 0)
+    seenSentRef.current = lastSent
+    if (!el || !last) return
+    if (shouldAutoScrollOnNewMessage(sentNow ? 'sent' : 'recv', stickRef.current)) {
       stickRef.current = true
       setAtBottom(true)
       setHasNewBelow(false)

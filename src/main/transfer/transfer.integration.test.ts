@@ -6,7 +6,7 @@
 // that never ends a session would pass "a long transfer is not ended" too. Memory is judged by how it grows, as its size
 // follows the garbage collector.
 
-import { test, expect, describe, afterEach, beforeEach } from 'vitest'
+import { test, expect, describe, afterEach, beforeEach, vi } from 'vitest'
 import { mkdtempSync, writeFileSync, readFileSync, rmSync, existsSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
@@ -718,17 +718,59 @@ describe('文件收发(集成)', () => {
     ['a size below zero', { size: -1 }],
     ['a size that is no whole number', { size: 0.5 }],
     // The store takes it and then throws whenever the message is read, at every start too
-    ['a size the store cannot give back', { size: 2 ** 53 }]
+    ['a size the store cannot give back', { size: 2 ** 53 }],
+    ['a SHA-256 of more than 128 characters', { sha256: 'a'.repeat(129) }],
+    ['a resume key of more than 128 characters', { resumeKey: 'a'.repeat(129) }]
   ])('a request with a file that has %s is refused, and does not keep the receiver', async (_, odd) => {
     const url = `https://${HOST}:${target.port}/api/localsend/v2/prepare-upload`
     const info = selfInfo('Sender', 'c'.repeat(64))
-    const file = { id: 'f', fileName: 'x'.repeat(4096), size: 0, fileType: 'x' }
+    const file = { id: 'f', fileName: 'x'.repeat(4096), size: 0, fileType: 'x', sha256: 'a'.repeat(128), resumeKey: 'a'.repeat(128) }
     for (const files of [{ g: { ...file, ...odd } }, { f: file, g: { ...file, ...odd } }, { g: null }, { f: file, g: null }]) {
       expect((await httpsPostJson(url, { info, files })).status).toBe(400)
     }
     expect(reached).toEqual([])
     askImpl = async () => false
     expect((await httpsPostJson(url, { info: selfInfo('Other', 'd'.repeat(64)), files: { f: file } })).status).toBe(403)
+  })
+
+  test('a request with a file whose id has more than 1,024 characters is refused', async () => {
+    const url = `https://${HOST}:${target.port}/api/localsend/v2/prepare-upload`
+    const named = (id: string): object => ({ info: selfInfo('Sender', 'c'.repeat(64)), files: { [id]: { id, fileName: 'f', size: 0, fileType: 'x' } } })
+    askImpl = async () => false
+    expect((await httpsPostJson(url, named('x'.repeat(1025)))).status).toBe(400)
+    expect(reached).toEqual([])
+    expect((await httpsPostJson(url, named('x'.repeat(1024)))).status).toBe(403)
+  })
+
+  // discovery::REQ-006/AC-08: a transfer that waits holds its request for a day
+  test.each([
+    ['asked about', false],
+    ['accepted without asking', true]
+  ])('of the files of a request that is %s only what is used is kept', async (_, auto) => {
+    const taken = vi.spyOn(sessions, 'onPrepareUpload')
+    let given: PrepareUploadRequest['files'] = {}
+    askImpl = async (req) => {
+      given = req.files
+      return false
+    }
+    autoAcceptImpl = (files) => {
+      given = files
+      return auto
+    }
+    const long = 'x'.repeat(100_000)
+    const more = { id: long, preview: long, metadata: { modified: long }, padding: [[], [], long] }
+    const files = {
+      a: { ...more, fileName: 'a.bin', size: 1, fileType: 'x', sha256: 'a'.repeat(64), resumeKey: 'k' },
+      // LocalSend tells of what it does not know as null
+      b: { ...more, fileName: 'b.bin', size: 2, fileType: long, sha256: null, resumeKey: 5 }
+    }
+    const answer = await httpsPostJson(`https://${HOST}:${target.port}/api/localsend/v2/prepare-upload`, { info: selfInfo('Sender', 'c'.repeat(64)), files })
+    expect(answer.status).toBe(auto ? 200 : 403)
+    expect(Object.entries(given)).toEqual([
+      ['a', { id: 'a', fileName: 'a.bin', size: 1, fileType: 'x', sha256: 'a'.repeat(64), resumeKey: 'k' }],
+      ['b', { id: 'b', fileName: 'b.bin', size: 2, fileType: '' }]
+    ])
+    expect(taken.mock.calls.map(([req]) => req.files)).toEqual([given])
   })
 
   const resumable = (count: number, prefix: string): PrepareUploadRequest['files'] =>

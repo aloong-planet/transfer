@@ -499,6 +499,24 @@ describe('SessionManager — waiting transfers', () => {
     expect(sm.partialOf(r.sessionId, 'f2')).toEqual(p2)
   })
 
+  // discovery::REQ-006/AC-07
+  test('every file of a request counts as waiting for as long as its transfer waits', () => {
+    const r = accept('1.1.1.1', 'A', resumableFiles('f1', 'f2', 'f3'))
+    sm.markReceived(r.sessionId, 'f1')
+    expect(sm.waitingFiles).toBe(0)
+    clock += IDLE
+    sm.sweep()
+    expect(sm.waitingFiles).toBe(3)
+    sm.cancelFile(r.sessionId, 'f2', r.files.f2)
+    expect(sm.waitingFiles).toBe(3)
+    sm.cancelFile(r.sessionId, 'f3', r.files.f3)
+    // f1 arrived, and its sender may still ask about it (transfer-chat::REQ-012/AC-08)
+    expect(sm.waitingFiles).toBe(3)
+    clock += LIMIT
+    sm.sweep()
+    expect(sm.waitingFiles).toBe(0)
+  })
+
   // f2 landed whole, but the sender did not get its answer: it asks about f2 again later and confirms it
   // with an upload from its end. Cancelling the last file still pending must neither lose f2 nor keep the
   // receiver busy (AC-01, AC-04, AC-06).

@@ -166,7 +166,7 @@ export class SessionManager {
     return this.session ? { phase: this.session.phase, sessionId: this.session.sessionId } : null
   }
 
-  /** The files of the requests whose transfers wait: all that a request named is held until its transfer is over */
+  /** The files of the requests whose transfers wait, those that arrived included: what a request named is held until its transfer is over */
   get waitingFiles(): number {
     let count = 0
     for (const w of this.waiting.values()) count += w.requested.size

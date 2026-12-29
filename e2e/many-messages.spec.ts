@@ -51,6 +51,23 @@ async function arrive(from: number, to: number, change: Partial<Message> = {}): 
   )
 }
 
+/** Texts that arrive within one drawing of the window */
+async function arriveTogether(texts: Array<Pick<Message, 'direction' | 'content' | 'createdAt'>>): Promise<void> {
+  const own = { peerFp: PEER.fingerprint, peerAlias: PEER.alias }
+  await app.evaluate(
+    ({ BrowserWindow }, { channel, texts, own }) => {
+      const main = BrowserWindow.getAllWindows().find((w) => !w.webContents.getURL().includes('overlay'))!
+      for (const text of texts) {
+        main.webContents.send(channel, {
+          id: `m${text.createdAt}`, type: 'text', fileName: null, fileSize: null, filePath: null, status: 'done', errorReason: null,
+          transferId: null, durationMs: null, ...own, ...text
+        })
+      }
+    },
+    { channel: EVT.messageUpserted, texts, own }
+  )
+}
+
 const drawn = (): Promise<number> => page.getByTestId('message').count()
 const message = (i: number): ReturnType<Page['getByText']> => page.getByText(`message ${i}`, { exact: true })
 const top = async (i: number): Promise<number> => (await message(i).boundingBox())!.y
@@ -93,6 +110,27 @@ test('the newest 200 are drawn, and scrolling up draws the earlier ones without 
   await expect.poll(drawn).toBe(200)
 })
 
+// transfer-chat::REQ-004/AC-02, AC-03, with transfer-chat::REQ-020/AC-03
+test('a message the user sends scrolls to the bottom also when others arrive with it, and those alone do not', async () => {
+  await arrive(1, 150)
+  await expect(message(150)).toBeInViewport()
+  await scrollToTop()
+  await expect(message(1)).toBeInViewport()
+
+  // The first is drawn by itself, at once
+  await arriveTogether([200, 201, 202].map((createdAt) => ({ direction: 'recv', content: `message ${createdAt}`, createdAt })))
+  await expect(message(202)).toBeAttached()
+  await expect(message(1)).toBeInViewport()
+
+  await arriveTogether([
+    { direction: 'recv', content: 'message 300', createdAt: 300 },
+    { direction: 'sent', content: 'message 301', createdAt: 301 },
+    { direction: 'recv', content: 'message 302', createdAt: 302 }
+  ])
+  await expect(message(302)).toBeInViewport()
+  await expect(message(301)).toBeInViewport()
+})
+
 test('the messages another device sends do not move what is read, though earlier ones leave the window for them', async () => {
   await arrive(1, 1499)
   await arrive(1500, 1500, { direction: 'sent' })
@@ -108,7 +146,8 @@ test('the messages another device sends do not move what is read, though earlier
   expect(await top(1301)).toBeCloseTo(read, 0)
 
   // Earlier ones did leave: scrolling up ends before the first
-  for (let i = 0; i < 8; i++) await scrollToTop()
+  await expect.poll(async () => scrollToTop().then(drawn)).toBeGreaterThan(900)
+  for (let i = 0; i < 3; i++) await scrollToTop()
   expect(await drawn()).toBeLessThan(1200)
   await expect(message(1)).not.toBeAttached()
 })
