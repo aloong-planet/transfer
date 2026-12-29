@@ -142,6 +142,18 @@ final class LoopbackTests: PeerServerDelegate {
         }
     }
 
+    // transfer-chat section E: as LocalSend sends one; over 64 KiB it is cut
+    @Test(arguments: [(5, 5), (0, 0), (65_537, 65_536)])
+    func aPlainTextFileWithItsTextIsAText(sent: Int, kept: Int) async throws {
+        try await withServer { address, _ in
+            let text = String(repeating: "a", count: sent)
+            let meta = FileMeta(id: "f", fileName: "f.txt", size: Int64(sent), fileType: "text/plain", preview: text)
+            let answer = try await sender(address).offer(meta)
+            #expect(answer.status == 204)
+            #expect(texts.map(\.utf8.count) == [kept])
+        }
+    }
+
     @Test func refusesAnotherCertificateAndADecline() async throws {
         try await withServer { address, fingerprint in
             await #expect(throws: SendFailure.certificate) {

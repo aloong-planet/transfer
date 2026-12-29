@@ -641,6 +641,14 @@ describe('文件收发(集成)', () => {
     expect(reached).toEqual([['ask', 'c'.repeat(64)]])
   })
 
+  // transfer-chat section E: as LocalSend sends one
+  test.each(['Hello', ''])('a text/plain file with its text, "%s", is a text message', async (preview) => {
+    const files = { f: { id: 'f', fileName: 'f.txt', size: preview.length, fileType: 'text/plain', preview } }
+    const url = `https://${HOST}:${target.port}/api/localsend/v2/prepare-upload`
+    expect((await httpsPostJson(url, { info: selfInfo('LocalSend', 'c'.repeat(64)), files })).status).toBe(204)
+    expect(reached).toEqual([['text', 'c'.repeat(64)]])
+  })
+
   // discovery::REQ-005: the answer of a device that merely announced itself is read too
   test('an answer that is too large ends the request, and is not held', async () => {
     const peer = await makeReceiverTls()

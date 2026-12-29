@@ -239,10 +239,16 @@ struct RawSender {
     func prepare(_ data: Data, resumes: Bool = true, key: String = "k", type: String = "x") async throws -> PrepareUploadResponse {
         let sha256 = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
         let meta = FileMeta(id: "f", fileName: "cut.bin", size: Int64(data.count), fileType: type, sha256: sha256, resumeKey: resumes ? key : nil)
+        return try JSONDecoder().decode(PrepareUploadResponse.self, from: await offer(meta).body)
+    }
+
+    /// Asks to send the file `meta` as "f", and returns the answer as it came
+    func offer(_ meta: FileMeta) async throws -> (body: Data, status: Int) {
         var prepare = URLRequest(url: URL(string: "https://127.0.0.1:\(port)\(LocalSend.prepareUpload)")!)
         prepare.httpMethod = "POST"
         let body = try JSONEncoder().encode(PrepareUploadRequest(info: info, files: ["f": meta]))
-        return try JSONDecoder().decode(PrepareUploadResponse.self, from: await session.upload(for: prepare, from: body).0)
+        let (answer, response) = try await session.upload(for: prepare, from: body)
+        return (answer, try #require(response as? HTTPURLResponse).statusCode)
     }
 
     func request(_ answer: PrepareUploadResponse, _ method: String, offset: Int64? = nil) -> URLRequest {

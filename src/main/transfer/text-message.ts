@@ -1,6 +1,6 @@
 // 文本消息编解码(见 docs/DESIGN §11.1、§11.3)
 //
-// LocalSend 源码确认:文本消息 = 单个 fileType='text' 的文件,正文放 preview 字段,
+// LocalSend 源码确认:文本消息 = 单个文件,fileType 是 'text/plain'(Transfer 自己发 'text'),正文放 preview 字段,
 // size = utf8 字节数,fileName = 随机 uuid.txt(仅占位)。只走 prepare-upload,不走 upload。
 // A .txt file from LocalSend has the type text/plain too, and no `preview`: it is a file, uploaded as any other.
 
@@ -14,7 +14,7 @@ export const MAX_RECV_PREVIEW_BYTES = 64 * 1024
 
 /**
  * 判定一个 prepare-upload 的 files 是否是"文本消息":
- * 单文件 + fileType 为 text(LocalSend 用 'text',也容忍 'text/plain')+ 带正文(preview)。
+ * 单文件 + fileType 为 'text/plain'(LocalSend)或 'text'(Transfer)+ 带正文(preview)。
  */
 export function isTextMessage(files: Record<string, FileMeta>): boolean {
   const values = Object.values(files)

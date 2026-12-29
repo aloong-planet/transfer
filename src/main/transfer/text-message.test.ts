@@ -49,6 +49,9 @@ describe('extractText', () => {
   test('取 preview 正文', () => {
     expect(extractText(fm({ preview: '你好世界' }))).toBe('你好世界')
   })
+  test('an empty text is a text', () => {
+    expect(extractText(fm({ preview: '' }))).toBe('')
+  })
   test('非文本消息 → null', () => {
     expect(extractText(fm({ fileType: 'image/png', preview: 'x' }))).toBeNull()
   })
