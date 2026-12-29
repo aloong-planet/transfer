@@ -510,7 +510,8 @@ export async function sendText(
       EP.prepareUpload,
       'POST',
       { info: selfInfo, files: { [fileId]: meta } },
-      T_SENDER_MS
+      T_SENDER_MS,
+      FILE_LIST_BYTES
     )
   } catch (err) {
     return { kind: 'error', message: `send text failed: ${(err as Error).message}`, code: (err as NodeJS.ErrnoException).code }

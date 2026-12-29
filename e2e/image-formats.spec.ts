@@ -188,7 +188,9 @@ const SIZELESS = {
 } as const
 const SIZELESS_NAMES = Object.keys(SIZELESS) as Array<keyof typeof SIZELESS>
 const HEIC = MAC ? ['phone.heic', 'clear.heic'] : []
-const UNSHOWN = ['broken.heic', 'cut.gif', 'gone.webp']
+/** Of these there is a header, and nothing of the picture */
+const EMPTY = ['empty.png', 'empty.jpg', 'damaged.png', 'half.webp']
+const UNSHOWN = ['broken.heic', 'cut.gif', 'gone.webp', ...EMPTY]
 
 test.describe.serial('image formats', () => {
   test.beforeAll(async () => {
@@ -238,8 +240,13 @@ test.describe.serial('image formats', () => {
     writeFileSync(join(files, 'turned.webp'), webpAskingToBeTurned(webp))
     for (const name of SHORT) {
       const type = name.endsWith('png') ? 'image/png' : 'image/jpeg'
-      writeFileSync(join(files, name), Buffer.from(await encode(type, false), 'base64').subarray(0, -2))
+      const whole = Buffer.from(await encode(type, false), 'base64')
+      writeFileSync(join(files, name), whole.subarray(0, -2))
+      const data = name.endsWith('png') ? whole.indexOf('IDAT') + 4 : whole.indexOf(Buffer.from([0xff, 0xda])) + 14
+      writeFileSync(join(files, name.replace('short', 'empty')), whole.subarray(0, data))
+      if (name.endsWith('png')) writeFileSync(join(files, 'damaged.png'), Buffer.concat([whole.subarray(0, data), Buffer.alloc(whole.length - data)]))
     }
+    writeFileSync(join(files, 'half.webp'), webp.subarray(0, webp.length / 2))
     if (MAC) {
       // Red left, blue right as stored, tagged to be turned a quarter clockwise: red on top, blue at the bottom
       const jpeg = injectMetadata(Buffer.from(await encode('image/jpeg', false), 'base64'), phoneMetadata(6))

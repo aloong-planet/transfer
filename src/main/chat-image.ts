@@ -7,7 +7,7 @@
 // turned here (image-orientation.ts, docs/postmortems/exif-orientation-ignored.md): a JPEG, and the PNG or JPEG that
 // heif.ts makes of a HEIC. A picture that is itself a PNG stays as stored.
 import { clipboard, nativeImage, type NativeImage, type Size } from 'electron'
-import { readFile } from 'node:fs/promises'
+import { open, readFile } from 'node:fs/promises'
 import { setFlagsFromString } from 'node:v8'
 import { runInNewContext } from 'node:vm'
 import type { FullSizeImage } from '@shared/ipc'
@@ -46,7 +46,10 @@ export function thumbnailDataUrl(path: string): Promise<string | null> {
  */
 export async function fullSizePicture(path: string): Promise<FullSizeImage | null> {
   const key = await fileKey(path).catch(() => null)
-  if (key && (pixelsOf.get(key)?.all ?? Infinity) <= VIEW_PIXELS) return forWindow(await readPicture(path))
+  if (key && (pixelsOf.get(key)?.all ?? Infinity) <= VIEW_PIXELS) {
+    const file = await readPicture(path)
+    return file?.kind === 'heif' ? null : forWindow(file)
+  }
   return inTurn(path, 'view', async (end) => {
     collect()
     const file = await readPicture(path)
@@ -89,7 +92,7 @@ async function decodeToCopy(path: string, end: number): Promise<NativeImage | nu
   }
   if ((file.kind === 'png' || file.kind === 'jpeg') && (pixelsOf.get(file.key)?.own ?? Infinity) <= COPY_PIXELS) {
     const image = upright(file.bytes, readJpegOrientation(file.bytes), 'full')
-    if (image) return image // there is none of a JPEG that is cut short, of which the page draws what is there
+    if (image) return image // there may be none of a file that is cut short, of which the page draws what is there
   }
   const drawn = await drawInPage(file, 'full', end)
   if (!drawn) return null
@@ -101,24 +104,37 @@ async function decodeToCopy(path: string, end: number): Promise<NativeImage | nu
 
 interface PictureFile {
   key: string
-  kind: ImageKind
+  kind: Exclude<ImageKind, 'heif'>
   mime: string
   bytes: Buffer<ArrayBuffer>
   pixels?: StoredPixels
 }
 
-/** The file with what kind of picture it is; null when it is none that is shown, or cannot be read */
-async function readPicture(path: string): Promise<PictureFile | null> {
+/** The file with what kind of picture it is; null when it is none that is shown, or cannot be read. A HEIC is left to macOS */
+async function readPicture(path: string): Promise<PictureFile | { kind: 'heif' } | null> {
   try {
     const key = await fileKey(path)
     if (!key) return null
+    if (imageKind(await readStart(path), path) === 'heif') return { kind: 'heif' }
     const bytes = await readFile(path)
     leaves(FILE_COPIES * bytes.length)
     const kind = imageKind(bytes, path)
+    if (!kind || kind === 'heif') return null
     const pixels = kind === 'png' || kind === 'jpeg' ? storedPixels(bytes, kind) : undefined
-    return kind && { key, kind, mime: IMAGE_MIME[kind], bytes, pixels }
+    return { key, kind, mime: IMAGE_MIME[kind], bytes, pixels }
   } catch {
     return null
+  }
+}
+
+/** As much of the file as tells what kind it is */
+async function readStart(path: string): Promise<Buffer> {
+  const file = await open(path)
+  try {
+    const { buffer, bytesRead } = await file.read(Buffer.alloc(16), 0, 16, 0)
+    return buffer.subarray(0, bytesRead)
+  } finally {
+    await file.close()
   }
 }
 

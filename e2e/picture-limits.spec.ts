@@ -11,6 +11,8 @@
 //   stopped picture for its size only (decode-queue.test.ts), and a copy that gets no picture writes nothing
 //   (image-copy.spec.ts).
 // - That a page which keeps too much is replaced is looked at on macOS and Windows only: on Linux it keeps less than it may.
+// - That the file counts towards what the page may take (electron-security::CON-007/AC-03) is not held: the pictures here that
+//   go over the limit do so with small files.
 // - The limit for `sips` is held in heif.test.ts with a stand-in; no HEIC that takes a gigabyte is decoded here.
 //
 // Run on a developer's machine, this file overwrites the real system clipboard, as image-copy.spec.ts does.
@@ -134,8 +136,8 @@ let files: string
 const LARGE = { fingerprint: 'e2e-large-peer-fingerprint', alias: 'E2E Large Peer' }
 /** Its chat holds pictures made to take all the time or all the memory there is and, after them, an ordinary one */
 const HOSTILE = { fingerprint: 'e2e-hostile-peer-fingerprint', alias: 'E2E Hostile Peer' }
-/** Of 30, 30, 100, 100, 0.1 and 120 megapixels */
-const IN_LARGE = ['photo.jpg', 'scan.png', 'big.gif', 'wide.png', 'hdr.jpg', 'over.png']
+/** Of 30, 30, 100, 100, 0.1, 0.1 and 120 megapixels */
+const IN_LARGE = ['photo.jpg', 'scan.png', 'big.gif', 'wide.png', 'hdr.jpg', 'cut.jpg', 'over.png']
 const IN_HOSTILE = ['slow.svg', 'nested.svg', 'after.png']
 
 const image = (name: string): Locator => page.locator(`img[alt="${name}"]`)
@@ -236,6 +238,9 @@ test.describe.serial('picture limits', () => {
     const photo = await jpeg(400, 300, Buffer.from([0xff, 0xe2, 0, 6]), Buffer.from('MPF\0'))
     const second = Buffer.from([0xff, 0xd8, 0xff, 0xc0, 0, 11, 8, ...[6000, 8000].flatMap((n) => [n >> 8, n & 0xff]), 1, 1, 0x11, 0])
     writeFileSync(join(files, 'hdr.jpg'), Buffer.concat([photo, second, Buffer.alloc(16)]))
+    const exif = Buffer.concat([Buffer.from('Exif\0\0'), denseExif(1, 400, 300)])
+    const dense = await jpeg(400, 300, Buffer.from([0xff, 0xe1, 0, 2 + exif.length]), exif)
+    writeFileSync(join(files, 'cut.jpg'), dense.subarray(0, dense.length * 0.9))
     writeFileSync(join(files, 'slow.svg'), slowSvg())
     writeFileSync(join(files, 'nested.svg'), nestedSvg())
     writeFileSync(join(files, 'after.png'), halvesPng(160, 80))
@@ -306,6 +311,10 @@ test.describe.serial('picture limits', () => {
     await copy('scan.png')
     const scan = await readClipboardOf(app, [[100, 100], [5900, 4900], [5900, 100]])
     expect([scan.width, scan.height, ...scan.colours], 'a PNG stays as stored').toEqual([6000, 5000, 'red', 'blue', 'blue'])
+
+    await copy('cut.jpg')
+    const cut = await readClipboardOf(app, [[20, 20]])
+    expect([cut.width, cut.height, ...cut.colours], 'one cut short has its own size too').toEqual([400, 300, 'red'])
   })
 
   // electron-security::CON-007/AC-06

@@ -42,9 +42,10 @@ const SVG_SIDE = 8192
  * first frame. A canvas over Chromium's limits throws.
  *
  * What a picture costs is known before its pixels are decoded: given as `stored`, or from the size the image element has
- * read by then. The element is drawn itself only when the file is cut short, of which no bitmap can be made: Chromium keeps
- * what it decoded for an element, picture after picture. A bitmap can be closed. One made from the file is turned by a
- * JPEG's EXIF orientation and not by a PNG's or a WebP's (Electron 35).
+ * read by then. It is drawn from a bitmap, which can be closed: Chromium keeps what it decoded for an element, picture after
+ * picture. A bitmap made from the file is turned by a JPEG's EXIF orientation and not by a PNG's or a WebP's (Electron 35).
+ * Of a file that is cut short no bitmap can be made, and the element is drawn, at the size that is stored: it has what is
+ * there, or nothing.
  *
  * `toBlob` waits until the page has nothing else to do, which in a page nobody sees may not be noticed, and then starts after
  * a second all the same. A data URL is made at once, but takes more memory: 0.25 GB more for a copy of the largest pictures,
@@ -81,10 +82,16 @@ const DRAW = `async ({ url, isSvg, type, stored, maxPixels, fileUpTo, maxWidth, 
       width = box.width
       height = box.height
     }
-    const picture = isSvg ? image : await createImageBitmap(file).catch(() => image)
-    if (picture !== image) {
-      ;({ width, height } = picture)
+    const bitmap = isSvg ? null : await createImageBitmap(file).catch(() => null)
+    const isCut = !isSvg && !bitmap
+    if (bitmap) {
+      ;({ width, height } = bitmap)
       pixels = width * height
+    }
+    if (isCut) {
+      const denser = Math.sqrt(pixels / (width * height))
+      width = Math.round(width * denser)
+      height = Math.round(height * denser)
     }
     const fit = Math.min(maxWidth / width, maxHeight / height, Math.sqrt(maxDrawn / (width * height)))
     const scale = enlarge ? fit : Math.min(fit, 1)
@@ -93,8 +100,16 @@ const DRAW = `async ({ url, isSvg, type, stored, maxPixels, fileUpTo, maxWidth, 
     canvas.height = Math.max(1, Math.round(height * scale))
     const context = canvas.getContext('2d', { willReadFrequently: true })
     context.imageSmoothingQuality = 'medium'
-    context.drawImage(picture, 0, 0, canvas.width, canvas.height)
-    picture.close?.()
+    context.drawImage(bitmap ?? image, 0, 0, canvas.width, canvas.height)
+    bitmap?.close()
+    if (isCut) {
+      let isEmpty = true
+      for (let y = 0; isEmpty && y < canvas.height; y += 100) {
+        const rows = context.getImageData(0, y, canvas.width, Math.min(100, canvas.height - y))
+        isEmpty = !new Uint32Array(rows.data.buffer).some(Boolean)
+      }
+      if (isEmpty) return null
+    }
     const encoded = canvas.width * canvas.height <= atOnceUpTo
       ? await (await fetch(canvas.toDataURL(type, 0.95))).blob()
       : await new Promise((resolve) => canvas.toBlob(resolve, type, 0.95))

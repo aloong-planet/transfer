@@ -56,5 +56,15 @@ describe('storedPixels', () => {
     const photo = jpeg(app2('MPF\0'), frame(4000, 3000))
     expect(storedPixels(Buffer.concat([photo, gainMap]), 'jpeg')).toEqual({ own: 12_000_000, all: 60_000_000 })
     expect(storedPixels(Buffer.concat([jpeg(frame(4000, 3000)), gainMap]), 'jpeg').all).toBe(12_000_000)
+    // One whose size is too far in to be looked for may be of any size
+    const far = Buffer.concat([Buffer.from(SOI), Buffer.alloc(40_004, Buffer.from([0xff, 0xe5, 0, 2])), jpeg(frame(8000, 6000)).subarray(2)])
+    expect(storedPixels(Buffer.concat([photo, far]), 'jpeg')).toEqual({ own: 12_000_000, all: Infinity })
+  })
+
+  it('takes nothing else behind a photo for a picture, such as the film of a motion photo', () => {
+    const photo = Buffer.concat([jpeg(app2('MPF\0'), frame(4000, 3000)), jpeg(frame(1000, 750))])
+    // What looks like the start of a JPEG without being one, and like a frame header that has not the length of one
+    const film = [[0xff, 0xd8, 0x12], frame(60_000, 60_000), SOI, [0xff, 0xc0, 0x12, 0x34, 8, 0xea, 0x60, 0xea, 0x60, 3, 1, 0x22, 0], [0xff, 0xd9]]
+    expect(storedPixels(Buffer.concat([photo, Buffer.from(film.flat())]), 'jpeg').all).toBe(12_750_000)
   })
 })

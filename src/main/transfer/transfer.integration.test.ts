@@ -670,6 +670,25 @@ describe('文件收发(集成)', () => {
     }
   })
 
+  // discovery::REQ-005/AC-04: the answer to a list of files names them all
+  test('the answer to a prepare-upload may be larger than any other', async () => {
+    const peer = await makeReceiverTls()
+    const server = createServer(peer.tls, (req, res) => {
+      req.resume()
+      res.end(JSON.stringify({ ...selfInfo('Peer', peer.fingerprint), sessionId: 's', files: {}, padding: 'x'.repeat(100 * 1024) }))
+    })
+    await new Promise<void>((resolve) => server.listen(0, HOST, resolve))
+    const to: SendTarget = { address: HOST, port: (server.address() as AddressInfo).port, protocol: 'https', fingerprint: peer.fingerprint }
+    try {
+      expect(await registerTo(to, selfInfo('Sender', 'FP_SEND'))).toBeNull()
+      expect((await sendText(to, selfInfo('Sender', 'FP_SEND'), 'hello')).kind).toBe('done')
+      expect((await sendFiles(to, selfInfo('Sender', 'FP_SEND'), [makeFile('a.bin', 10)])).kind).toBe('done')
+    } finally {
+      server.closeAllConnections()
+      server.close()
+    }
+  })
+
   test('registerTo:目标不可达 → 静默返 null,不抛', async () => {
     // 连一个没人监听的端口(afterEach 会关真 server;这里直接指一个死端口)
     const dead: SendTarget = { address: HOST, port: 1, protocol: 'https', fingerprint: 'x' }
