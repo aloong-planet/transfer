@@ -11,7 +11,6 @@ import {
   globalShortcut,
   Menu,
   shell,
-  clipboard,
   nativeTheme,
   protocol
 } from 'electron'
@@ -25,6 +24,7 @@ import {
   type RespondArgs,
   type ListMessagesArgs,
   type AutoAcceptSettings,
+  type FullSizeImage,
   type IdentityInfo,
   type ThemePref,
   type Lang,
@@ -54,7 +54,7 @@ import { createUpdates, type Updates } from './updates'
 import { APP_HOST, registerAppProtocol } from './app-protocol'
 import { t, setMainLang, getMainLang, resolveSystemEffective } from './i18n'
 import { systemLocale } from './system-locale'
-import { fullSizeDataUrl, fullSizeImage, thumbnailDataUrl } from './chat-image'
+import { copyPicture, fullSizePicture, thumbnailDataUrl } from './chat-image'
 import { stopConversions } from './heif'
 import { copyFileToClipboard } from './clipboard-file'
 import {
@@ -439,18 +439,17 @@ function registerIpc(): void {
   // no longer decodes leaves the clipboard as it was; there is no feedback either way (transfer-chat::US-001).
   handle(CMD.copyImage, async (_e, messageId: string): Promise<void> => {
     const msg = store?.get(messageId)
-    const img = msg?.filePath ? await fullSizeImage(msg.filePath) : null
-    if (img) clipboard.writeImage(img)
+    if (msg?.filePath) await copyPicture(msg.filePath)
   })
   // Copy the file itself, for an image that cannot be decoded and so has no pixels to copy (transfer-chat::REQ-019/AC-05)
   handle(CMD.copyFile, async (_e, messageId: string): Promise<boolean> => {
     const msg = store?.get(messageId)
     return msg?.filePath ? copyFileToClipboard(msg.filePath) : false
   })
-  // 取大图 dataURL(app 内居中弹层);SVG、HEIC 给的是转换后的图
-  handle(CMD.getImageDataUrl, async (_e, messageId: string): Promise<string | null> => {
+  // The picture for the full-size view, as bytes: in a data URL a large file would be held many times over
+  handle(CMD.getFullSizeImage, async (_e, messageId: string): Promise<FullSizeImage | null> => {
     const msg = store?.get(messageId)
-    return msg?.filePath ? fullSizeDataUrl(msg.filePath) : null
+    return msg?.filePath ? fullSizePicture(msg.filePath) : null
   })
   handle(CMD.getAutoAccept, (): AutoAcceptSettings => {
     return settings!.getAutoAccept()

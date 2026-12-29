@@ -3,19 +3,17 @@
 //
 // The file is another device's: its path is one argument of the tool, never part of a command line, and it is absolute,
 // so it cannot be read as an option. The tool runs outside the app's process and is ended when it takes too much time or
-// memory: it unpacks the whole picture, 8 bytes a pixel, and a plain picture of 100 megapixels is a file of 50 KB. The Mac
-// App Store build may not start `ps`, which tells the memory, so what the file says of its size is looked at as well.
+// memory: it unpacks the whole picture, 8 bytes a pixel, and a plain picture of 100 megapixels is a file of 50 KB. What the
+// file says of its size is looked at before; the Mac App Store build, which may not start `ps` to learn the memory, has
+// nothing else to go by.
 import { execFile } from 'node:child_process'
 import { rmSync } from 'node:fs'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { decodeQueue, DecoderStopped, MEMORY_LIMIT_BYTES, TIME_LIMIT_MS, WATCH_MS, type PictureSize } from './decode-queue'
-import { THUMB } from './image-orientation'
+import { COPY_PIXELS, DecoderStopped, MAX_PIXELS, REST_BYTES, THUMB, VIEW_PIXELS, WATCH_MS, type PictureSize } from './decode-queue'
 
 const SIPS = '/usr/bin/sips'
-/** The largest photo a phone takes, 16320 by 12240. The picture made of a larger one is not worth what it costs */
-const MAX_PIXELS = 200_000_000
 /** Quality of the JPEG an opaque picture becomes at full size; as a PNG a phone photo takes seconds and tens of megabytes */
 const JPEG_QUALITY = '95'
 
@@ -51,50 +49,49 @@ export const runTool: Run = (file, args, { timeMs, memoryBytes }) =>
     }, WATCH_MS)
   })
 
-const inTurn = decodeQueue(2)
-
 export interface ConvertedPicture {
-  bytes: Buffer
+  bytes: Buffer<ArrayBuffer>
   mime: 'image/png' | 'image/jpeg'
 }
 
 /**
- * The picture as a PNG or a JPEG, its pixels and its orientation tag as they were stored; null when it cannot be read, or
- * not on this system. For a thumbnail it is scaled down first. Transparency is kept.
+ * The picture as a PNG or a JPEG, its orientation tag as it was stored; null when it is none, has too many pixels, or cannot
+ * be read on this system. Throws what the tool failed with, or DecoderStopped when it went over a limit. It is scaled down
+ * for a thumbnail, and when it has more pixels than the view is given or a copy can have. Transparency is kept. `end` is
+ * when its time is up, by performance.now().
  */
 export async function convertHeif(
   path: string,
   size: PictureSize,
+  end: number,
   { platform = process.platform as string, run = runTool }: { platform?: string; run?: Run } = {}
 ): Promise<ConvertedPicture | null> {
-  if (platform !== 'darwin') return null
-  return inTurn(path, size, async () => {
-    if (quitting.signal.aborted) return null
-    const folder = await mkdtemp(join(tmpdir(), 'transfer-picture-'))
-    folders.add(folder)
-    try {
-      const end = performance.now() + TIME_LIMIT_MS[size]
-      // What is left for the next run; at least 1, because 0 would be no limit
-      const limits = (): Limits => ({
-        timeMs: Math.max(1, Math.ceil(end - performance.now())),
-        memoryBytes: MEMORY_LIMIT_BYTES[size]
-      })
-      const target = join(folder, 'picture')
-      const about = await run(SIPS, ['-g', 'hasAlpha', '-g', 'pixelWidth', '-g', 'pixelHeight', path], limits())
-      // The tool prints the file's name first, which another device chose: only the last line for each counts
-      const told = (name: string): string | undefined => [...about.matchAll(new RegExp(`^ *${name}: (.*)$`, 'gm'))].at(-1)?.[1]
-      const pixels = Number(told('pixelWidth')) * Number(told('pixelHeight'))
-      if (Number.isNaN(pixels)) return null // no picture
-      if (pixels > MAX_PIXELS) throw new DecoderStopped()
-      const png = size === 'thumbnail' || told('hasAlpha') === 'yes'
-      const format = png ? ['-s', 'format', 'png'] : ['-s', 'format', 'jpeg', '-s', 'formatOptions', JPEG_QUALITY]
-      const scale = size === 'thumbnail' ? ['-Z', String(THUMB.height)] : []
-      await run(SIPS, [...format, ...scale, path, '--out', target], limits())
-      // sips also ends without an error when it found no picture; then there is no file here to read
-      return { bytes: await readFile(target), mime: png ? 'image/png' : 'image/jpeg' }
-    } finally {
-      await rm(folder, { recursive: true, force: true }).catch(() => {})
-      folders.delete(folder)
-    }
-  })
+  if (platform !== 'darwin' || quitting.signal.aborted) return null
+  const folder = await mkdtemp(join(tmpdir(), 'transfer-picture-'))
+  folders.add(folder)
+  try {
+    // What is left for the next run; at least 1, because 0 would be no limit
+    const limits = (): Limits => ({
+      timeMs: Math.max(1, Math.ceil(end - performance.now())),
+      memoryBytes: REST_BYTES
+    })
+    const target = join(folder, 'picture')
+    const about = await run(SIPS, ['-g', 'hasAlpha', '-g', 'pixelWidth', '-g', 'pixelHeight', path], limits())
+    // The tool prints the file's name first, which another device chose: only the last line for each counts
+    const told = (name: string): string | undefined => [...about.matchAll(new RegExp(`^ *${name}: (.*)$`, 'gm'))].at(-1)?.[1]
+    const [width, height] = [Number(told('pixelWidth')), Number(told('pixelHeight'))]
+    const pixels = width * height
+    if (!(pixels <= MAX_PIXELS)) return null // too large, or not a number: no picture
+    const png = size === 'thumbnail' || told('hasAlpha') === 'yes'
+    const format = png ? ['-s', 'format', 'png'] : ['-s', 'format', 'jpeg', '-s', 'formatOptions', JPEG_QUALITY]
+    const most = Math.sqrt((size === 'view' ? VIEW_PIXELS : COPY_PIXELS) / pixels)
+    const longest = size === 'thumbnail' ? THUMB.height : Math.floor(Math.max(width, height) * most)
+    const scale = size === 'thumbnail' || most < 1 ? ['-Z', String(longest)] : []
+    await run(SIPS, [...format, ...scale, path, '--out', target], limits())
+    // sips also ends without an error when it found no picture; then there is no file here to read
+    return { bytes: await readFile(target), mime: png ? 'image/png' : 'image/jpeg' }
+  } finally {
+    await rm(folder, { recursive: true, force: true }).catch(() => {})
+    folders.delete(folder)
+  }
 }

@@ -4,6 +4,8 @@ import { execFileSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { randomBytes } from 'node:crypto'
+import { createServer, request as httpsRequest } from 'node:https'
+import type { AddressInfo } from 'node:net'
 import type { FastifyInstance } from 'fastify'
 import { createHttpServer } from './http-server'
 import { sendFiles, sendText, cancelSession, registerTo, type SendTarget } from './http-client'
@@ -14,7 +16,7 @@ import { httpsPostJson, makeReceiverTls, selfInfo, sha256, waitUntil } from './t
 const HOST = '127.0.0.1'
 
 /** POSTs raw bytes over https (self-signed accepted) and returns the status. Tests use it to reach the server directly. */
-async function httpsPostBytes(url: string, body: Buffer): Promise<number> {
+async function httpsPostBytes(url: string, body: Buffer, type = 'application/octet-stream'): Promise<number> {
   const https = await import('node:https')
   const u = new URL(url)
   return new Promise((resolve, reject) => {
@@ -25,7 +27,7 @@ async function httpsPostBytes(url: string, body: Buffer): Promise<number> {
         path: u.pathname + u.search,
         method: 'POST',
         rejectUnauthorized: false,
-        headers: { 'content-type': 'application/octet-stream', 'content-length': String(body.length) }
+        headers: { 'content-type': type, 'content-length': String(body.length) }
       },
       (res) => {
         res.on('data', () => {})
@@ -560,6 +562,132 @@ describe('文件收发(集成)', () => {
       expect(readFileSync(join(recvDir, 'odd-id.bin')).equals(content)).toBe(true)
     }
   )
+
+  // discovery::REQ-005: a body is held in memory whole, before anything in it is looked at
+  test('a request that is too large is refused unread; one that names ten thousand files, and a larger file, are taken', async () => {
+    const base = `https://${HOST}:${target.port}/api/localsend/v2`
+    const [KB, MB] = [1024, 1024 ** 2]
+    const info = selfInfo('Sender', 'c'.repeat(64))
+    const empty = Buffer.byteLength(JSON.stringify({ ...info, padding: '' }))
+    expect((await httpsPostJson(`${base}/register`, { ...info, padding: 'x'.repeat(64 * KB - empty) })).status).toBe(200)
+    // Only the length is sent: the answer comes without a byte of the body
+    const answerToLength = (path: string, length: number): Promise<unknown> =>
+      new Promise((resolve) => {
+        const headers = { 'content-type': 'application/json', 'content-length': length }
+        const req = httpsRequest(`${base}/${path}`, { method: 'POST', rejectUnauthorized: false, headers }, (res) => {
+          resolve(res.statusCode)
+          req.destroy()
+        })
+        req.on('error', resolve)
+        req.setTimeout(2000, () => req.destroy(new Error('no answer')))
+        req.flushHeaders()
+      })
+    expect(await answerToLength('register', 64 * KB + 1)).toBe(413)
+    expect(await answerToLength('prepare-upload', 8 * MB + 1)).toBe(413)
+    expect(registered).toHaveLength(1)
+
+    askImpl = async () => false
+    const files = Object.fromEntries(Array.from({ length: 10_000 }, (_, i) => {
+      const id = String(i).padStart(36, '0')
+      return [id, { id, fileName: `${'图'.repeat(80)}${i}.png`, size: 1, fileType: 'application/octet-stream', sha256: 'a'.repeat(64), resumeKey: id }]
+    }))
+    expect((await httpsPostJson(`${base}/prepare-upload`, { info, files })).status).toBe(403)
+    expect(reached).toEqual([['ask', info.fingerprint]])
+
+    askImpl = async (req) => Object.keys(req.files)
+    const large = makeFile('large.bin', 9 * MB)
+    expect((await sendFiles(target, info, [large])).kind).toBe('done')
+    expect(readFileSync(join(recvDir, 'large.bin')).equals(large.content)).toBe(true)
+  })
+
+  // discovery::REQ-005: what one such request may take is not what many may
+  test('while others hold large requests that do not end, another large one is refused, and a text still arrives', async () => {
+    const url = `https://${HOST}:${target.port}/api/localsend/v2/prepare-upload`
+    const size = 8 * 1024 ** 2
+    const part = Buffer.alloc(size - 1, 0x20)
+    const open = (): ReturnType<typeof httpsRequest> =>
+      httpsRequest(url, { method: 'POST', rejectUnauthorized: false, headers: { 'content-type': 'application/json', 'content-length': size } })
+    const holding = Array.from({ length: 4 }, open)
+    try {
+      await Promise.all(holding.map((req) => new Promise<void>((resolve) => req.on('error', () => {}).write(part, () => resolve()))))
+      const fifth = open()
+      holding.push(fifth)
+      const status = new Promise((resolve) => fifth.on('response', (res) => resolve(res.statusCode)).on('error', resolve))
+      fifth.write(part.subarray(0, 100 * 1024)) // had it more to write, it might meet the closed connection before the answer
+      expect(await status).toBe(503)
+      expect((await sendText(target, selfInfo('Sender', 'FP_SEND'), 'hello')).kind).toBe('done')
+      expect(receivedTexts).toEqual(['hello'])
+    } finally {
+      for (const req of holding) req.destroy()
+    }
+  })
+
+  // discovery::REQ-005: the limit is not for files, nor is one ever read as JSON. LocalSend up to 1.17 names the file's type
+  test.each([
+    ['data.json', 'application/json', '{"rows":[1,2,3]}'],
+    ['broken.json', 'application/json', '{"rows": // a comment'],
+    ['long.json', 'application/json', '1'.repeat(9 * 1024 ** 2)],
+    ['notes.txt', 'text/plain', 'Some notes\n']
+  ])('%s, uploaded as %s, arrives whole', async (fileName, fileType, text) => {
+    const base = `https://${HOST}:${target.port}/api/localsend/v2`
+    const body = Buffer.from(text)
+    const meta = { id: 'f', fileName, size: body.length, fileType, sha256: sha256(body) }
+    const other = { id: 'other', fileName: 'other.bin', size: 1, fileType: 'application/octet-stream' }
+    const answer = await httpsPostJson(`${base}/prepare-upload`, { info: selfInfo('LocalSend', 'c'.repeat(64)), files: { f: meta, other } })
+    const { sessionId, files } = (await answer.json()) as { sessionId: string; files: Record<string, string> }
+    expect(await httpsPostBytes(`${base}/upload?sessionId=${sessionId}&fileId=f&token=${files.f}`, body, fileType)).toBe(200)
+    expect(readFileSync(join(recvDir, fileName)).equals(body)).toBe(true)
+  })
+
+  // discovery::REQ-005: the answer of a device that merely announced itself is read too
+  test('an answer that is too large ends the request, and is not held', async () => {
+    const peer = await makeReceiverTls()
+    const MB = Buffer.alloc(1024 ** 2, 0x20)
+    let sent = 0
+    const endless = createServer(peer.tls, (_req, res) => {
+      res.on('error', () => {})
+      const more = (): void => {
+        while (!res.destroyed && sent < 50) {
+          sent++
+          if (!res.write(MB)) return void res.once('drain', more)
+        }
+        res.end(JSON.stringify(selfInfo('Peer', peer.fingerprint)))
+      }
+      more()
+    })
+    await new Promise<void>((resolve) => endless.listen(0, HOST, resolve))
+    const { port } = endless.address() as AddressInfo
+    const to: SendTarget = { address: HOST, port, protocol: 'https', fingerprint: peer.fingerprint }
+    try {
+      expect(await registerTo(to, selfInfo('Sender', 'FP_SEND'))).toBeNull()
+      expect(sent).toBeLessThan(20)
+      const file = makeFile('a.bin', 10)
+      expect((await sendFiles(to, selfInfo('Sender', 'FP_SEND'), [file])).kind).toBe('error')
+      expect(sent).toBeLessThan(50)
+    } finally {
+      endless.closeAllConnections()
+      endless.close()
+    }
+  })
+
+  // discovery::REQ-005/AC-04: the answer to a list of files names them all
+  test('the answer to a prepare-upload may be larger than any other', async () => {
+    const peer = await makeReceiverTls()
+    const server = createServer(peer.tls, (req, res) => {
+      req.resume()
+      res.end(JSON.stringify({ ...selfInfo('Peer', peer.fingerprint), sessionId: 's', files: {}, padding: 'x'.repeat(100 * 1024) }))
+    })
+    await new Promise<void>((resolve) => server.listen(0, HOST, resolve))
+    const to: SendTarget = { address: HOST, port: (server.address() as AddressInfo).port, protocol: 'https', fingerprint: peer.fingerprint }
+    try {
+      expect(await registerTo(to, selfInfo('Sender', 'FP_SEND'))).toBeNull()
+      expect((await sendText(to, selfInfo('Sender', 'FP_SEND'), 'hello')).kind).toBe('done')
+      expect((await sendFiles(to, selfInfo('Sender', 'FP_SEND'), [makeFile('a.bin', 10)])).kind).toBe('done')
+    } finally {
+      server.closeAllConnections()
+      server.close()
+    }
+  })
 
   test('registerTo:目标不可达 → 静默返 null,不抛', async () => {
     // 连一个没人监听的端口(afterEach 会关真 server;这里直接指一个死端口)

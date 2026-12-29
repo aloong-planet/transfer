@@ -129,6 +129,8 @@ describe('orientBitmap', () => {
     return [10 * k + 1, 10 * k + 2, 10 * k + 3, 10 * k + 4]
   }
   const source = Buffer.from([...'abcdef'].flatMap(pixel))
+  /** Rows of a bitmap 3 pixels wide */
+  const rows = (top: number, count: number): Buffer => source.subarray(top * 12, (top + count) * 12)
   const names = (data: Buffer): string =>
     Array.from({ length: data.length / 4 }, (_, i) => NAMES[(data[i * 4] - 1) / 10]).join('')
 
@@ -144,16 +146,36 @@ describe('orientBitmap', () => {
   ]
 
   test.each(cases)('orientation %i shows the bitmap %s', (orientation, _label, width, height, grid) => {
-    const out = orientBitmap(source, 3, 2, orientation)
+    const out = orientBitmap(rows, 3, 2, orientation)
     expect([out.width, out.height]).toEqual([width, height])
     expect(names(out.data)).toBe(grid)
     // every channel of every pixel moved with its pixel
     expect([...out.data]).toEqual([...grid].flatMap(pixel))
   })
 
+  // Read in strips: 2 by 600 pixels, each holding its own number
+  test.each([1, 2, 3, 4, 5, 6, 7, 8] as Orientation[])('orientation %i puts the rows of a tall bitmap together', (orientation) => {
+    const [width, height] = [2, 600]
+    const stored = Uint32Array.from({ length: width * height }, (_, i) => i)
+    const asked: number[] = []
+    const out = orientBitmap(
+      (top, count) => (asked.push(count), new Uint8Array(stored.buffer, top * width * 4, count * width * 4)),
+      width, height, orientation
+    )
+    expect(Math.max(...asked), 'never all of it at once').toBeLessThan(height)
+    const shown = new Uint32Array(out.data.buffer, out.data.byteOffset, out.data.length / 4)
+    const at = (x: number, y: number): number => shown[y * out.width + x]!
+    // Where the stored corner (0, 0) and the pixel below it are displayed (EXIF 2.3 orientation table)
+    const [r, b] = [out.width - 1, out.height - 1]
+    const corner = { 1: [0, 0], 2: [r, 0], 3: [r, b], 4: [0, b], 5: [0, 0], 6: [r, 0], 7: [r, b], 8: [0, b] }[orientation]
+    const below = { 1: [0, 500], 2: [r, 500], 3: [r, b - 500], 4: [0, b - 500], 5: [500, 0], 6: [r - 500, 0], 7: [r - 500, b], 8: [500, b] }[orientation]
+    expect([at(corner[0]!, corner[1]!), at(below[0]!, below[1]!)]).toEqual([0, 500 * width])
+    expect(new Set(shown).size, 'every pixel is there once').toBe(width * height)
+  })
+
   test('leaves the source bitmap untouched', () => {
     const before = Buffer.from(source)
-    orientBitmap(source, 3, 2, 6)
+    orientBitmap(rows, 3, 2, 6)
     expect(source.equals(before)).toBe(true)
   })
 })

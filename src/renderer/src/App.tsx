@@ -1166,14 +1166,20 @@ function ImageThumb({ msg }: { msg: UiMessage }): JSX.Element {
   // Where the open menu is drawn; null until it has been measured (see the layout effect below)
   const [menuPos, setMenuPos] = useState<{ left: number; top: number } | null>(null)
   const menuRef = useRef<HTMLDivElement>(null)
-  const [viewer, setViewer] = useState<string | null>(null) // 原图 dataURL(居中弹层打开中)
+  const [viewer, setViewer] = useState<Blob | null>(null) // the picture in the full-size view, while that is open
+  const viewerImg = useRef<HTMLImageElement>(null)
 
-  // 点击缩略图 → 拉原图 dataURL,打开居中弹层看大图
   const openViewer = (): void => {
-    window.transfer.getImageDataUrl(msg.id).then((d) => {
-      if (d) setViewer(d)
+    window.transfer.getFullSizeImage(msg.id).then((image) => {
+      if (image) setViewer(new Blob([image.bytes], { type: image.mime }))
     })
   }
+  useLayoutEffect(() => {
+    if (!viewer || !viewerImg.current) return
+    const url = URL.createObjectURL(viewer)
+    viewerImg.current.src = url
+    return () => URL.revokeObjectURL(url)
+  }, [viewer])
 
   const openMenu = (at: { x: number; y: number }): void => {
     setMenuPos(null)
@@ -1312,7 +1318,7 @@ function ImageThumb({ msg }: { msg: UiMessage }): JSX.Element {
       {viewer && (
         // 菜单开着时,点一下只关菜单(由上面的 window 监听关)
         <div style={S.lightbox} onClick={() => !menu && setViewer(null)} data-testid="image-viewer">
-          <img src={viewer} style={S.lightboxImg} {...menuTriggers} alt={msg.fileName ?? ''} />
+          <img ref={viewerImg} style={S.lightboxImg} {...menuTriggers} alt={msg.fileName ?? ''} />
         </div>
       )}
       {menuBox}

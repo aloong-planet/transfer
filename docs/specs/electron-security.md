@@ -48,15 +48,17 @@ Applies to: every window and the page that decodes images (electron-security::CO
 
 `docs/ops/electron-security.md` lists every item of electron-scaffold's security checklist with Transfer's status, the evidence or test that holds it, and, for an item not done, why. It is updated whenever the conditions the checklist names for a new pass occur (window, session, protocol or IPC configuration, a new launch input, an Electron major upgrade, a new packaging platform, new content rendered from elsewhere).
 
-### electron-security::CON-007 Images are decoded apart from the windows
+### electron-security::CON-007 Images are decoded apart from the windows, within limits
 
-Applies to: the thumbnail and the copy of every GIF, WebP, BMP, SVG and HEIC image in a conversation, and the full-size view of an SVG or a HEIC.
+Applies to: the thumbnail, the full-size view and the copy of every image in a conversation.
 
-- electron-security::CON-007/AC-01: A GIF, a WebP, a BMP or an SVG is decoded in a page that belongs to no window and has no access to Transfer's API. Its session is kept in memory and refuses every permission. It loads the image and nothing else: nothing an SVG refers to is fetched, and no script in one runs. An SVG file itself is never loaded in a window, only the picture drawn from it.
-- electron-security::CON-007/AC-02: The work is done in a process that no window needs. The page draws in its own process and not in the GPU process. A HEIC is converted by the system's `sips`, in a process of its own.
-- electron-security::CON-007/AC-03: The process is ended when a thumbnail takes longer than 10 seconds or more than 2 GB of memory, or the full size, which the user asked for by a click or a copy, longer than 30 seconds or more than 3 GB. A HEIC of more than 200 million pixels is not converted. In the Mac App Store build the memory of a HEIC's conversion is not limited, only its time and its pixels.
+- electron-security::CON-007/AC-01: An image is decoded in a page that belongs to no window and has no access to Transfer's API, except a HEIC (electron-security::CON-007/AC-02) and what electron-security::CON-007/AC-05 leaves to the window and electron-security::CON-007/AC-06 to the app's own process. The page's session is kept in memory and refuses every permission. It loads the image and nothing else: nothing an SVG refers to is fetched, and no script in one runs. An SVG file itself is never loaded in a window, only the picture drawn from it.
+- electron-security::CON-007/AC-02: The page's work is done in a process that no window needs. It draws in its own process and not in the GPU process. A HEIC is converted to a PNG or a JPEG by the system's `sips`, in a process of its own.
+- electron-security::CON-007/AC-03: Decoding takes at most 1 GB of memory in all, the file that is decoded included, or a quarter of the computer's memory where that is less. Images are therefore decoded one at a time, whatever decodes them. The process of electron-security::CON-007/AC-02 is ended when it goes over the limit, and when a thumbnail takes longer than 10 seconds or the full size, which the user asked for by a click or a copy, longer than 30. In the Mac App Store build the memory of a HEIC's conversion is limited by its pixels only.
 - electron-security::CON-007/AC-04: Quitting Transfer ends the conversion of a HEIC and removes what it has written.
-- electron-security::CON-007/AC-05: The full-size view of a GIF, a WebP or a BMP is given the file itself, so that an animation plays. It opens only from a thumbnail, which was made within the limits of electron-security::CON-007/AC-03.
+- electron-security::CON-007/AC-05: The full-size view of an image that is neither an SVG nor a HEIC, in a file that holds at most 25 million pixels, is given the file itself, so that an animation plays. In a JPEG that holds several pictures, as an HDR photo does, the pixels of all of them count. Every other is given as a still picture, scaled down to 25 million pixels when it has more. The view opens only from a thumbnail, which was made within the limits of electron-security::CON-007/AC-03.
+- electron-security::CON-007/AC-06: An image of more than 55.3 million pixels on macOS, or 50.5 million on Windows, is copied scaled down to that number. A PNG or a JPEG of at most that many is decoded for a copy in the app's own process, which cannot be ended, as what `sips` makes of a HEIC always is; a PNG or a JPEG that cannot be decoded there is drawn by the page.
+- electron-security::CON-007/AC-07: An image of more than 111.8 million pixels, an SVG excepted, or in a file of more than 128 MB is not decoded. The pixels are those the file stores, of an animation those of one frame: a size that the metadata of a PNG or a JPEG gives beside them does not count. These two numbers and those of electron-security::CON-007/AC-06 are for a limit of 1 GB and shrink with it.
 
 ### electron-security::CON-008 What another device named is never read as a command (direct acceptance)
 
@@ -68,7 +70,7 @@ Applies to: every program of the operating system that Transfer starts. A path, 
 
 - A text message, a file name or a device alias that looks like HTML, a script or a URL: shown as text; nothing in it becomes clickable or runs.
 - An image: shown in an `<img>`; it runs nothing and loads nothing. An SVG: electron-security::CON-007.
-- A GIF, a WebP, a BMP, an SVG or a HEIC made to keep its decoder busy or to break it: the message shows its file row ([transfer-chat::REQ-019/AC-04](transfer-chat.md)), and the window and the computer stay usable (electron-security::CON-007).
+- An image made to keep its decoder busy, to take all of the memory or to break it: the message shows its file row ([transfer-chat::REQ-019/AC-04](transfer-chat.md)), and the window and the computer stay usable (electron-security::CON-007).
 - A received HTML file dropped anywhere outside the message list, or a link dropped anywhere outside a text field: nothing happens (electron-security::CON-002); were a navigation to start anyway, it is cancelled (electron-security::CON-001).
 - Text or a link dragged into a text field: inserted as text; a file dragged onto a text field: ignored like any other stray drop (electron-security::CON-002).
 - A received app, script or disk image opened later: macOS's first-launch check applies (electron-security::REQ-001/AC-02).

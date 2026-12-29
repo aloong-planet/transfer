@@ -59,6 +59,15 @@
 - discovery::REQ-004/AC-02: A datagram whose `fingerprint` is not accepted is ignored: the device is not listed and gets no register reply.
 - discovery::REQ-004/AC-03: `POST /api/localsend/v2/register` with a body `fingerprint`, and `POST /api/localsend/v2/prepare-upload` with an `info.fingerprint`, that is not accepted are answered 400 with the body `{"message":"Invalid body"}`. The device is not registered, no message or file request is shown, and no session is opened.
 
+### discovery::REQ-005 What a peer's requests and answers may take
+
+Applies to: the desktop app.
+
+- discovery::REQ-005/AC-01: Except for a file upload (discovery::REQ-005/AC-03), a request's body is read only when its `Content-Type` is `application/json`. Such a body of a peer's `prepare-upload` is at most 8 MB (8,388,608 bytes), which is room for more than ten thousand files, and that of any other request at most 64 KB (65,536 bytes). A larger one is answered 413 before anything in it is looked at: no device is registered, no message or file request is shown, and no session is opened.
+- discovery::REQ-005/AC-02: A body that has not arrived whole after 30 seconds is answered 408. Bodies of more than 64 KB that are arriving at the same time take at most 32 MB of memory together: one that would need more is answered 503. One of 64 KB or less is always read.
+- discovery::REQ-005/AC-03: A file upload is held to none of this. Its bytes are stored as they are, whatever type its `Content-Type` names: LocalSend up to 1.17 names the file's own, `application/json` among them.
+- discovery::REQ-005/AC-04: A peer's answer is at most 8 MB to a `prepare-upload` and 64 KB to any other request. A larger one makes the request fail, as a broken connection does. The answers to `HEAD` and `DELETE` upload are taken by their status alone, and their bodies are dropped.
+
 ## 失败模式与边界穷举
 
 标注:**〔测〕**=有自动化用例驱动;**〔实〕**=靠实测/抓包坐实(非自动化);**〔缺〕**=已知未覆盖。
