@@ -1,6 +1,6 @@
 # Building and installing the iPhone app
 
-The app is the Xcode project `ios/Transfer.xcodeproj`, with no third-party dependencies. Behaviour: [ios-client](../specs/ios-client.md).
+The app is the Xcode project `ios/Transfer.xcodeproj`. Its one dependency is the Swift package [ui-kit-ios](https://github.com/aloong-planet/ui-kit-ios), which has the colours and the parts the interface shares with other iPhone apps; Xcode fetches it from GitHub at the first build. The project names it by commit: to take a newer one, change `revision` in `project.pbxproj`, run `xcodebuild -resolvePackageDependencies -project ios/Transfer.xcodeproj -scheme Transfer`, and commit `Package.resolved` with it. When the package's `.accent` changes, `accent.colorset` in the asset catalog takes the same values. Behaviour: [ios-client](../specs/ios-client.md).
 
 `xcode-select` may point at the command line tools; then set `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer` for the `xcrun` and `xcodebuild` commands below; the `pnpm` scripts use that path unless `DEVELOPER_DIR` is set.
 

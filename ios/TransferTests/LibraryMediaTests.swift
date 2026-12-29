@@ -9,20 +9,8 @@ import UniformTypeIdentifiers
 // PhotosPicker; it is checked on an iPhone by sending a video to a Mac and to a Windows computer.
 struct LibraryMediaTests {
 
-    private func picture(_ type: UTType, orientation: Int = 1) throws -> URL {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).\(type.preferredFilenameExtension!)")
-        let image = UIGraphicsImageRenderer(size: CGSize(width: 40, height: 20), format: {
-            let format = UIGraphicsImageRendererFormat()
-            format.scale = 1
-            return format
-        }()).image { context in
-            UIColor.red.setFill()
-            context.fill(CGRect(x: 0, y: 0, width: 40, height: 20))
-        }
-        let target = try #require(CGImageDestinationCreateWithURL(url as CFURL, type.identifier as CFString, 1, nil))
-        CGImageDestinationAddImage(target, image.cgImage!, [kCGImagePropertyOrientation: orientation] as CFDictionary)
-        try #require(CGImageDestinationFinalize(target))
-        return url
+    private func picture(_ type: UTType, orientation: Int = 1, transparent: Bool = false) throws -> URL {
+        try TestPicture.make(type, orientation: orientation, transparent: transparent, named: "\(UUID().uuidString).\(type.preferredFilenameExtension!)")
     }
 
     // ios-client::REQ-002/AC-02: a HEIC photo goes as a JPEG, turned as its EXIF says
@@ -38,6 +26,21 @@ struct LibraryMediaTests {
         #expect(properties[kCGImagePropertyPixelWidth] as? Int == 40)
         #expect(properties[kCGImagePropertyPixelHeight] as? Int == 20)
         #expect(properties[kCGImagePropertyOrientation] as? Int == 6)
+    }
+
+    // ios-client::REQ-002/AC-02: a picture with transparency keeps it, and is stored upright
+    @Test func aTransparentHEICGoesAsAnUprightPNG() throws {
+        let heic = try picture(.heic, orientation: 6, transparent: true)
+        let sent = try LibraryMedia.copyPhoto(heic)
+
+        #expect(sent.pathExtension == "png")
+        #expect(sent.deletingPathExtension().lastPathComponent == heic.deletingPathExtension().lastPathComponent)
+        let content = try TestPicture.Content(sent)
+        #expect(content.type == .png)
+        #expect(content.width == 20 && content.height == 40)
+        #expect(content.orientation == 1)
+        #expect(content.colour(10, 5) == "clear")
+        #expect(content.colour(10, 35) == "blue")
     }
 
     @Test(arguments: [UTType.jpeg, .png])

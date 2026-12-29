@@ -4,7 +4,7 @@ import SwiftUI
 /// Lucide's (ISC), like the desktop's (src/renderer/src/icons.tsx), but for the ones marked as Tabler's (MIT):
 /// the brands, which Lucide does not draw, and the filled ones, which Lucide does not have.
 enum Icon: String {
-    case send, paperclip, settings, plus, monitor, smartphone, radar, image, copy, inbox, check, pencil, download
+    case send, paperclip, settings, plus, x, monitor, smartphone, radar, image, copy, inbox, check, pencil, download
     case file
     case fileText = "file-text"
     case fileImage = "file-image"
@@ -29,6 +29,10 @@ enum Icon: String {
     case messageCircleFilled = "message-circle-filled"
 }
 
+extension Image {
+    init(_ icon: Icon) { self.init(icon.rawValue) }
+}
+
 struct IconView: View {
     let icon: Icon
     var size: CGFloat = 20
@@ -39,6 +43,6 @@ struct IconView: View {
     }
 
     var body: some View {
-        Image(icon.rawValue).resizable().frame(width: size, height: size).accessibilityHidden(true)
+        Image(icon).resizable().frame(width: size, height: size).accessibilityHidden(true)
     }
 }

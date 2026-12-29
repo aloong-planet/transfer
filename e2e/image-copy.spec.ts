@@ -458,6 +458,25 @@ test.describe.serial('image copy', () => {
     await expect(menu()).toHaveCount(0)
   })
 
+  // transfer-chat::REQ-006/AC-01
+  test('only an image without a thumbnail has the Show in Folder button', async () => {
+    const button = (within: Locator): Locator => within.getByRole('button', { name: '打开所在文件夹' })
+    const bubble = page.getByTestId('file-bubble')
+    await expect(button(bubble.filter({ hasText: 'broken.png' }))).toBeVisible()
+    for (const alt of ['wide.png', 'sent.png']) {
+      await expect(button(bubble.filter({ has: page.locator(`img[alt="${alt}"]`) })), alt).toHaveCount(0)
+    }
+
+    // The button asks for its own message's file; nothing is opened on the machine that runs the test
+    await app.evaluate(({ shell }) => {
+      shell.showItemInFolder = (path) => void ((globalThis as { shown?: string }).shown = path)
+    })
+    await button(bubble.filter({ hasText: 'broken.png' })).dispatchEvent('click')
+    await expect
+      .poll(() => app.evaluate(() => (globalThis as { shown?: string }).shown))
+      .toBe(join(files, 'broken.png'))
+  })
+
   // The three cases below await the copy command itself, as the user confirmed (2026-10-22): the menu runs
   // it fire-and-forget, so a menu click gives the test nothing to wait on before asserting that nothing
   // changed. The menu's wiring to that command is what the copy cases above prove.

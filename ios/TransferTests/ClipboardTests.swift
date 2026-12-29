@@ -1,3 +1,6 @@
+// Not tested here: ios-client::REQ-008/AC-06, the long press on a text message that offers 复制 / Copy. It is a SwiftUI
+// context menu (ChatView), reached only by a long press, and this project has no UI test target to drive one. Test it
+// when a UI test target is added.
 import ImageIO
 import Testing
 import UIKit
@@ -62,6 +65,30 @@ struct ClipboardPasteTests {
         #expect(first != second)
     }
 
+    // ios-client::REQ-008/AC-07: a picture goes in a format the desktop shows, under the name of ios-client::REQ-008/AC-02
+    @Test(arguments: [(nil, false), ("IMG_0003", false), (nil, true)] as [(String?, Bool)])
+    func aPictureInAnotherFormatIsPastedAsAJPEGOrPNG(_ name: String?, _ transparent: Bool) async throws {
+        let heic = try Data(contentsOf: TestPicture.make(.heic, transparent: transparent))
+        let url = try await OutgoingFiles.copy(of: provider([(.heic, heic)], name: name))
+        let content = try TestPicture.Content(url)
+        let expected: UTType = transparent ? .png : .jpeg
+        #expect(content.type == expected)
+        #expect(url.pathExtension == (transparent ? "png" : "jpeg"))
+        #expect(content.colour(10, 10) == (transparent ? "clear" : "red"))
+        #expect(content.colour(30, 10) == "blue")
+        let stem = url.deletingPathExtension().lastPathComponent
+        let isNamedRight = if let name { stem == name } else { stem.hasPrefix(String(localized: "file.imagePrefix") + "_") }
+        #expect(isNamedRight, "\(stem)")
+    }
+
+    // ios-client::REQ-008/AC-07: what is copied in the Files app is a file, whatever is in it
+    @Test func aPictureCopiedInTheFilesAppIsPastedAsItIs() async throws {
+        let heic = try Data(contentsOf: TestPicture.make(.heic))
+        let url = try await OutgoingFiles.copy(of: copiedInFiles("photo.heic", heic))
+        #expect(url.lastPathComponent == "photo.heic")
+        #expect(try Data(contentsOf: url) == heic)
+    }
+
     @Test func textIsNotAFile() {
         let rich = provider([(.flatRTFD, Data()), (.rtf, Data()), (.utf8PlainText, Data("x".utf8)), (.png, Data())])
         let link = NSItemProvider(object: URL(string: "https://example.com/a.pdf")! as NSURL)
@@ -81,35 +108,16 @@ struct ClipboardPasteTests {
 }
 
 struct ClipboardCopyTests {
-    /// A 40 × 20 picture, red on the left and blue on the right, stored with the given EXIF orientation
-    private func picture(_ type: UTType, orientation: Int) throws -> URL {
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = 1
-        format.opaque = true
-        let image = UIGraphicsImageRenderer(size: CGSize(width: 40, height: 20), format: format).image { context in
-            UIColor.red.setFill()
-            context.fill(CGRect(x: 0, y: 0, width: 20, height: 20))
-            UIColor.blue.setFill()
-            context.fill(CGRect(x: 20, y: 0, width: 20, height: 20))
-        }
-        // Named by nothing: the type is read from the content
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        let target = try #require(CGImageDestinationCreateWithURL(url as CFURL, type.identifier as CFString, 1, nil))
-        CGImageDestinationAddImage(target, image.cgImage!, [kCGImagePropertyOrientation: orientation] as CFDictionary)
-        #expect(CGImageDestinationFinalize(target))
-        return url
-    }
-
     @Test(arguments: [UTType.jpeg, .png])
     func whatEveryAppReadsIsCopiedAsItIs(_ type: UTType) throws {
-        let url = try picture(type, orientation: 1)
+        let url = try TestPicture.make(type)
         let item = try #require(Clipboard.pasteboardItem(forImageAt: url))
         #expect(Array(item.keys) == [type.identifier])
         #expect(item[type.identifier] == (try Data(contentsOf: url)))
     }
 
     @Test func otherFormatsAreCopiedAsAnUprightPicture() throws {
-        let item = try #require(Clipboard.pasteboardItem(forImageAt: picture(.heic, orientation: 6)))
+        let item = try #require(Clipboard.pasteboardItem(forImageAt: TestPicture.make(.heic, orientation: 6)))
         let data = try #require(item[UTType.jpeg.identifier])
         let image = try #require(UIImage(data: data))
         #expect(image.imageOrientation == .up)

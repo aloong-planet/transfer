@@ -15,7 +15,7 @@ import { execFileSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
-import { test, expect, type Locator, type Page } from '@playwright/test'
+import { test, expect, type ElectronApplication, type Locator, type Page } from '@playwright/test'
 import { MessageStore } from '../src/main/db/messages'
 import { EVT } from '../src/shared/ipc'
 import type { Message } from '../src/shared/message'
@@ -532,4 +532,102 @@ test('a failed message can be sent again: it leaves the conversation and a new o
     await app.close()
     rmSync(userData, { recursive: true, force: true })
   }
+})
+
+// transfer-chat::US-002: the copy button of a text message. One launch serves every case: none of them changes the
+// messages, and each one that reads the clipboard writes its own sentinel first, or reads only what it just copied.
+test.describe.serial('copying a text message', () => {
+  const PEER = 'e2e-copy-text-peer-fingerprint'
+  const ALIAS = 'E2E Copy Text Peer'
+  const RECEIVED = 'hello from the peer'
+  const FAILED = 'this one did not go'
+  const SHORT = '好'
+  const LINES = '第一行\n第二行'
+  let userData = ''
+  let app: ElectronApplication
+  let page: Page
+
+  const bubble = (text: string): Locator => page.getByTestId('message').filter({ hasText: text })
+  const copyButton = (text: string): Locator => bubble(text).getByTestId('copy-text')
+  const opacity = (button: Locator): Promise<string> => button.evaluate((el) => getComputedStyle(el).opacity)
+  /** Puts the pointer on the window's top-left corner, over no message */
+  const pointerAway = (): Promise<void> => page.mouse.move(1, 1)
+  const clipboardText = (): Promise<string> => app.evaluate(({ clipboard }) => clipboard.readText())
+
+  test.beforeAll(async () => {
+    userData = mkdtempSync(join(tmpdir(), 'transfer-copy-text-e2e-'))
+    writeFileSync(join(userData, 'settings.json'), JSON.stringify({ language: 'zh' }))
+    const file = join(userData, 'report.bin')
+    writeFileSync(file, 'bytes')
+    const base = { peerFp: PEER, peerAlias: ALIAS, fileName: null, fileSize: null, filePath: null, errorReason: null, transferId: null }
+    const store = new MessageStore(join(userData, 'messages.db'))
+    store.insert({ ...base, id: 'e2e-copy-recv', type: 'text', direction: 'recv', content: RECEIVED, status: 'done', createdAt: 1_760_000_000_000 })
+    store.insert({ ...base, id: 'e2e-copy-failed', type: 'text', direction: 'sent', content: FAILED, status: 'failed', errorReason: 'offline', createdAt: 1_760_000_001_000 })
+    store.insert({ ...base, id: 'e2e-copy-file', type: 'file', direction: 'sent', content: null, fileName: 'report.bin', fileSize: 5, filePath: file, status: 'done', createdAt: 1_760_000_002_000 })
+    store.insert({ ...base, id: 'e2e-copy-short', type: 'text', direction: 'recv', content: SHORT, status: 'done', createdAt: 1_760_000_003_000 })
+    store.insert({ ...base, id: 'e2e-copy-lines', type: 'text', direction: 'sent', content: LINES, status: 'done', createdAt: 1_760_000_004_000 })
+    store.close()
+    ;({ app, page } = await launchQuiet(userData))
+    await openChatWith(app, page, { fingerprint: PEER, alias: ALIAS })
+    await expect(bubble('第二行')).toBeVisible()
+  })
+
+  test.afterAll(async () => {
+    await app?.close()
+    rmSync(userData, { recursive: true, force: true })
+  })
+
+  test('a received and a failed sent text show 复制 while the pointer is over them; a file message has none', async () => {
+    for (const text of [RECEIVED, FAILED]) {
+      await pointerAway()
+      await expect.poll(() => opacity(copyButton(text)), `${text}: hidden`).toBe('0')
+      await bubble(text).hover()
+      await expect.poll(() => opacity(copyButton(text)), `${text}: shown`).toBe('1')
+      await expect(copyButton(text)).toHaveAttribute('title', '复制')
+    }
+    await pointerAway()
+    await expect.poll(() => opacity(copyButton(FAILED)), 'hidden again once the pointer leaves').toBe('0')
+    await expect(bubble('report.bin')).toBeVisible()
+    await expect(bubble('report.bin').getByTestId('copy-text')).toHaveCount(0)
+  })
+
+  test('Tab reaches a copy button, which shows while focused, and Enter copies its text', async () => {
+    await pointerAway()
+    await app.evaluate(({ clipboard }) => clipboard.writeText('e2e-sentinel-tab'))
+    let reached = false
+    for (let i = 0; i < 60 && !reached; i++) {
+      await page.keyboard.press('Tab')
+      reached = await page.evaluate(() => document.activeElement?.getAttribute('data-testid') === 'copy-text')
+    }
+    expect(reached, 'a copy button got keyboard focus').toBe(true)
+    const focused = page.locator('[data-testid="copy-text"]:focus')
+    await expect.poll(() => opacity(focused)).toBe('1')
+    // The text of the message the focused button sits in: its bubble's first child
+    const owner = await focused.evaluate((el) => el.closest('[data-testid="message"]')?.firstElementChild?.textContent ?? '')
+    expect([RECEIVED, FAILED, SHORT, LINES]).toContain(owner)
+    await page.keyboard.press('Enter')
+    await expect.poll(clipboardText).toBe(owner)
+    await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur())
+  })
+
+  test('a bubble is as wide with its copy button showing as without it', async () => {
+    const width = (): Promise<number> => bubble(SHORT).evaluate((el) => el.getBoundingClientRect().width)
+    await pointerAway()
+    await expect.poll(() => opacity(copyButton(SHORT))).toBe('0')
+    const hidden = await width()
+    await bubble(SHORT).hover()
+    await expect.poll(() => opacity(copyButton(SHORT))).toBe('1')
+    expect(await width()).toBe(hidden)
+  })
+
+  test('a click puts the whole text on the clipboard, line break included, and the icon turns into a check mark, then back', async () => {
+    await app.evaluate(({ clipboard }) => clipboard.writeText('e2e-sentinel-click'))
+    await bubble('第二行').hover()
+    await copyButton('第二行').click()
+    await expect.poll(clipboardText).toBe('第一行\n第二行')
+    // Lucide check is one path, "M20 6 9 17l-5-5"; Lucide copy is a rect and a path
+    await expect(copyButton('第二行').locator('path')).toHaveAttribute('d', 'M20 6 9 17l-5-5')
+    await expect(copyButton('第二行').locator('rect')).toHaveCount(0)
+    await expect(copyButton('第二行').locator('rect')).toHaveCount(1, { timeout: 5_000 })
+  })
 })

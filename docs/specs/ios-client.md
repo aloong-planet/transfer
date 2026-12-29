@@ -17,7 +17,7 @@ A Transfer app for the iPhone that talks to Transfer on Windows and macOS over t
 - ios-client::REQ-001/AC-03: A device that registers with the phone, or whose announcement the phone receives, is added without being typed.
 - ios-client::REQ-001/AC-04: Added devices are kept until the user removes them. While the app is open it registers with each every 5 seconds, which also puts the phone in that computer's device list. A device that neither answers nor calls for 15 seconds is offline.
 - ios-client::REQ-001/AC-05: An offline device is looked for at its last address, at what the user typed, and at the host name in its name when the name has the form `<user>'s <host>`. Only a device that presents the saved fingerprint's certificate counts as found.
-- ios-client::REQ-001/AC-06: Removing a device asks first, and deletes its conversation. Received files stay. A computer that is still online is found again and comes back with an empty conversation.
+- ios-client::REQ-001/AC-06: Removing a device asks first, by the name of the device, and deletes its conversation. Received files stay. A computer that is still online is found again and comes back with an empty conversation.
 - ios-client::REQ-001/AC-07: The app sends and hears the announcements of [discovery::REQ-001](discovery.md), with `deviceType` "mobile", where iOS lets it. A computer that hears the phone appears on the phone by itself; adding its address is for when it does not.
 - ios-client::REQ-001/AC-08: Computers show the phone under a name the user can change in the settings. Until one is chosen it is the phone's model, such as "iPhone 15 Pro", or "iPhone" when iOS does not know the model. The first start asks for a name once; leaving it blank keeps the model.
 
@@ -26,9 +26,9 @@ A Transfer app for the iPhone that talks to Transfer on Windows and macOS over t
 - ios-client::REQ-002/AC-01: A conversation sends texts, photos and videos from the photo library, and files from the Files app, several at a time. "+" opens a panel in the keyboard's place with the latest photos and videos, 全部照片 / All Photos, and 文件 / Files.
 - ios-client::REQ-002/AC-06: Photos picked in the panel are numbered in the order picked. The send button sends them after the text in the message field when there is one, and their messages appear in the order picked. What is chosen in 全部照片 / All Photos or 文件 / Files goes out at once. Closing the panel, or going back to the message field, drops what was picked.
 - ios-client::REQ-002/AC-07: Send is available when there is a text or a picked photo.
-- ios-client::REQ-002/AC-02: A video from the photo library goes in the format the library stores it, HEVC included. A photo goes as JPEG, keeping its EXIF orientation, unless it is a JPEG, PNG or GIF, which goes as it is.
+- ios-client::REQ-002/AC-02: A video from the photo library goes in the format the library stores it, HEVC included. A photo that is a JPEG, PNG or GIF goes as it is. One in any other format goes as a JPEG that keeps its EXIF orientation, or, when it has transparency, as a PNG turned upright by its EXIF orientation.
 - ios-client::REQ-002/AC-08: The first time the user sends a photo or video from the library, the app asks for access to the library: 用于读取你要发送的照片和视频，并在它们需要从 iCloud 下载时显示进度。 / Used to read the photos and videos you send, and to show their progress when they download from iCloud. With access to an item, full or limited to a selection that includes it, the app takes the item from the library itself. Its message appears as soon as it is picked, or the first time once the question is answered. It shows the file name, and the size once the file is taken. The file goes under its name in the library, with the extension of the format it goes in (ios-client::REQ-002/AC-02), and as edited when it was edited.
-- ios-client::REQ-002/AC-09: While the library downloads the item from iCloud, its message shows 正在从 iCloud 下载 N% / Downloading from iCloud N%, and its card shows that progress. Only an item the library has stated is not on the phone shows it. While the file is taken in any other way, the message shows 准备中… / Preparing…, which then goes on as [transfer-chat::REQ-017/AC-01](transfer-chat.md) says.
+- ios-client::REQ-002/AC-09: While the library downloads the item from iCloud, its message shows 正在从 iCloud 下载 / Downloading from iCloud with N% at its end, and its card shows that progress. Only an item the library has stated is not on the phone shows it. While the file is taken in any other way, the message shows 准备中… / Preparing…, which then goes on as [transfer-chat::REQ-017/AC-01](transfer-chat.md) says.
 - ios-client::REQ-002/AC-10: Without access to an item, refused or limited to a selection without it, the system picker hands the item over. 正在准备文件… / Preparing files… shows above the message field until it has, and nothing mentions iCloud. The messages of a pick with such items appear once the picker has handed them over, all together, in the order picked.
 - ios-client::REQ-002/AC-11: Each photo or video of a pick goes to the receiver in a request of its own as soon as it has been taken from the library or handed over by the picker, without waiting for the other items of the pick.
 - ios-client::REQ-002/AC-12: While an item is taken from the library, its message offers 取消 / Cancel. Cancelling stops the download, and the message shows 已取消 / Cancelled.
@@ -74,11 +74,13 @@ A Transfer app for the iPhone that talks to Transfer on Windows and macOS over t
 
 ### ios-client::REQ-008 Pasting and copying
 
-- ios-client::REQ-008/AC-01: Pasting into the message field while the clipboard holds files copied in the Files app, photos copied in Photos, or a picture sends them at once, with no confirmation, as the clipboard gives them. Text on the same clipboard is not pasted. A copied `.txt` file is a file; copied text, styled text and links are pasted as text.
-- ios-client::REQ-008/AC-02: A pasted file keeps its name, with the extension iOS uses for its type (`photo.jpg` arrives as `photo.jpeg`). A picture without a name is called 图片_ / image_ and a time stamp.
+- ios-client::REQ-008/AC-01: Pasting into the message field while the clipboard holds files copied in the Files app, photos copied in Photos, or a picture sends them at once, with no confirmation. Text on the same clipboard is not pasted. A copied `.txt` file is a file; copied text, styled text and links are pasted as text.
+- ios-client::REQ-008/AC-07: Files copied in the Files app go as they are, pictures among them. A photo copied in Photos, or a picture, goes in the format ios-client::REQ-002/AC-02 gives a photo from the library.
+- ios-client::REQ-008/AC-02: A pasted file keeps its name, with the extension iOS uses for the format it goes in (`photo.jpg` arrives as `photo.jpeg`). A picture without a name is called 图片_ / image_ and a time stamp.
 - ios-client::REQ-008/AC-03: A pasted folder, or a file that cannot be read, is reported as 无法读取所选的文件 / Couldn't read the selected files, and nothing of that paste is sent.
 - ios-client::REQ-008/AC-04: A long press on a picture, received or sent, offers 复制图片 / Copy Image. A JPEG or PNG is copied as it is; any other format as a JPEG, or as a PNG when it has transparency, turned upright by its EXIF orientation.
 - ios-client::REQ-008/AC-05: A picture that cannot be read leaves the clipboard as it was and is reported as 无法复制这张图片 / Couldn't copy the image.
+- ios-client::REQ-008/AC-06: A long press on a text message, received or sent, offers 复制 / Copy, which puts its whole text on the clipboard.
 
 ### ios-client::REQ-009 The Chats tab and a conversation
 
@@ -161,5 +163,6 @@ The files that arrived whole (transfer-chat::REQ-012/AC-08) are kept in `receipt
 - Screenshots, device aliases, and choosing the receive folder.
 - Saving received photos and videos to the Photos app: they stay in the app's folder (ios-client::REQ-003/AC-03), as the owner decided.
 - Pausing the download of a picked item from iCloud: it can only be cancelled (ios-client::REQ-002/AC-12).
+- A copy button on a text message, as the desktop has ([transfer-chat::US-002](transfer-chat.md)): the owner kept the long press (ios-client::REQ-008/AC-06) as the way to copy a text.
 - Running the iPhone app on a Mac: Macs have the desktop app.
 - The App Store: the app is handed out through TestFlight, where a build stops opening 90 days after its upload.

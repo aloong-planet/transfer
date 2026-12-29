@@ -1,3 +1,4 @@
+import AloongPlanetUI
 import QuickLook
 import QuickLookThumbnailing
 import SwiftUI
@@ -42,7 +43,7 @@ struct FilesView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(.appBackground)
+        .background(.plainPage)
         .navigationTitle(peer.flatMap { model.device($0)?.name }.map { Text("files.from \($0)") } ?? Text("files.title"))
         .toolbarTitleDisplayMode(peer == nil ? .inlineLarge : .inline)
         .toolbarVisibility(peer == nil ? .automatic : .hidden, for: .tabBar)
@@ -106,18 +107,21 @@ struct FilesView: View {
                 FileTile(name: file.name)
             }
             VStack(alignment: .leading, spacing: 2) {
-                Text(file.name).fontWeight(.medium).foregroundStyle(.ink).lineLimit(1).truncationMode(.middle)
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    Text(file.name).fontWeight(.medium).foregroundStyle(.ink).lineLimit(1).truncationMode(.middle)
+                    Spacer(minLength: 0)
+                    Text(DayText.time(file.date)).font(.footnote).foregroundStyle(.inkSecondary).fixedSize()
+                }
                 HStack(spacing: 5) {
                     if peer == nil, let sender = file.peer.flatMap({ model.device($0) }) {
                         Circle().fill(sender.tone.bottom).frame(width: 8, height: 8)
                         Text(verbatim: sender.name).lineLimit(1)
                         Text(verbatim: "·")
                     }
-                    Text(verbatim: file.size.fileSize + " · " + DayText.time(file.date)).fixedSize()
+                    Text(verbatim: file.size.fileSize).fixedSize()
                 }
                 .font(.footnote).foregroundStyle(.inkSecondary)
             }
-            Spacer(minLength: 0)
         }
         .padding(.vertical, 11).padding(.trailing, 20)
         // From under the picture to the edge of the screen
@@ -130,18 +134,18 @@ struct FilesView: View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
                 ForEach(FileCategory.allCases, id: \.self) { item in
-                    Chip(title: item.title, isChosen: item == category) { category = item }
+                    Chip(item.title, isChosen: item == category) { category = item }
                 }
             }
             .padding(.horizontal, 16)
         }
         .padding(.vertical, 3)
-        .background(.appBackground)
+        .background(.plainPage)
     }
 
     private func placeholder(_ text: LocalizedStringKey, _ icon: Icon) -> some View {
         VStack(spacing: 12) {
-            IconView(icon, size: 40).foregroundStyle(.muted)
+            IconView(icon, size: 40).foregroundStyle(.inkFaint)
             Text(text).font(.subheadline).foregroundStyle(.inkSecondary)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -189,7 +193,7 @@ private struct MediaCell: View {
             .aspectRatio(1, contentMode: .fit)
             .overlay(alignment: .bottomLeading) {
                 if !file.isPicture {
-                    IconView(.fileVideo, size: 16).foregroundStyle(.onTint).padding(.leading, 6).padding(.bottom, 5)
+                    IconView(.fileVideo, size: 16).foregroundStyle(.onAccentSolid).padding(.leading, 6).padding(.bottom, 5)
                         .frame(maxWidth: .infinity, minHeight: 34, alignment: .bottomLeading)
                         .background(LinearGradient(colors: [.shade.opacity(0), .shade], startPoint: .top, endPoint: .bottom))
                 }
@@ -214,7 +218,7 @@ private struct FileThumbnail: View {
             } else {
                 let kind = FileKind(url.lastPathComponent)
                 Rectangle().fill(kind.tone.gradient)
-                IconView(kind.icon, size: min(side * 0.52, 28)).foregroundStyle(.onTint)
+                IconView(kind.icon, size: min(side * 0.52, 28)).foregroundStyle(.onAccentSolid)
             }
         }
         .frame(width: side, height: side)

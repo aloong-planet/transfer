@@ -226,6 +226,19 @@ body {
 .tf-icon-btn:hover {
   background: var(--hover);
 }
+/* A text message's copy button (transfer-chat::US-002/AC-01..03): shows while the pointer is over the message or the
+ * button has keyboard focus. Hidden by opacity, never display or visibility, so it keeps its place and the bubble is
+ * as wide either way. Comes after .tf-icon-btn so its transition list wins. */
+.tf-copy-btn {
+  opacity: 0;
+  transition:
+    opacity 0.12s ease,
+    background 0.12s ease;
+}
+.tf-text-msg:hover .tf-copy-btn,
+.tf-copy-btn:focus-visible {
+  opacity: 1;
+}
 /* 文字按钮(设置页「更改…」「恢复默认」「知道了」):无边框无底,靠颜色表明可点。
  * color 整个落在 class 里、不写内联 —— 内联优先级高于任何 class 选择器,base 写内联
  * 会把下面的 :hover 整条压死,且不报错、类型检查也不拦,表现只是"hover 毫无反应"。

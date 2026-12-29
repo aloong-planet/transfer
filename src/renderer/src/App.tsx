@@ -50,7 +50,10 @@ import {
   MessageCircleIcon,
   DownloadIcon,
   LoaderCircleIcon,
-  SendIcon, ChevronDownIcon } from './icons'
+  SendIcon, ChevronDownIcon,
+  CopyIcon,
+  CheckIcon } from './icons'
+import { makeFlash } from './copy-flash'
 import { fmtDuration, fmtSpeed, nextSpeed, type SpeedSample } from './transfer-stats'
 
 /** 传输进度快照:messageId → 已传/总字节 + 实时速度(不落库,仅内存)。bps 为 null = 还算不出 */
@@ -930,7 +933,11 @@ function Bubble({
   const own = msg.direction === 'sent'
   return (
     <div style={{ ...S.bubbleRow, justifyContent: own ? 'flex-end' : 'flex-start' }}>
-      <div style={{ ...S.bubble, ...(own ? S.bubbleOwn : S.bubbleOther) }} data-testid="message">
+      <div
+        className={msg.type === 'text' ? 'tf-text-msg' : undefined}
+        style={{ ...S.bubble, ...(own ? S.bubbleOwn : S.bubbleOther) }}
+        data-testid="message"
+      >
         {msg.type === 'text' ? (
           <div style={S.text}>{msg.content}</div>
         ) : (
@@ -948,11 +955,34 @@ function Bubble({
             </button>
           </div>
         )}
-        <div style={S.meta}>
-          {preparing ? t('chat.status.preparing') : statusLabel(t, msg)} · <span data-testid="message-time">{fmtTime(msg.createdAt)}</span>
+        <div style={msg.type === 'text' ? { ...S.meta, ...S.metaRow } : S.meta}>
+          <span>
+            {preparing ? t('chat.status.preparing') : statusLabel(t, msg)} · <span data-testid="message-time">{fmtTime(msg.createdAt)}</span>
+          </span>
+          {msg.type === 'text' && <CopyTextButton text={msg.content ?? ''} />}
         </div>
       </div>
     </div>
+  )
+}
+
+/** transfer-chat::US-002: copies a text message's whole text; when it shows is theme.css's .tf-copy-btn */
+function CopyTextButton({ text }: { text: string }): JSX.Element {
+  const { t } = useI18n()
+  const [copied, setCopied] = useState(false)
+  const flash = useRef(makeFlash(setCopied)).current
+  useEffect(() => () => flash.stop(), [flash])
+  return (
+    <button
+      className="tf-icon-btn tf-copy-btn"
+      style={S.copyBtn}
+      data-testid="copy-text"
+      title={t('menu.copy')}
+      aria-label={t('menu.copy')}
+      onClick={() => void navigator.clipboard.writeText(text).then(flash.trigger, () => {})}
+    >
+      {copied ? <CheckIcon size={12} /> : <CopyIcon size={12} />}
+    </button>
   )
 }
 
@@ -1015,7 +1045,7 @@ function FileBubble({
   const waiting = msg.status === 'waiting'
   const pct = prog && prog.total > 0 ? Math.min(100, Math.round((prog.sent / prog.total) * 100)) : null
   const speed = prog ? fmtSpeed(prog.bps) : null
-  // 图片消息(已完成落盘)尝试缩略图;拿不到(GIF/WEBP/失败)由 ImageThumb 回退文件行
+  // 图片消息(已完成落盘)尝试缩略图;拿不到(HEIC/GIF/WEBP/失败)由 ImageThumb 回退文件行
   const showThumb = canOpen && isImageFile(msg.fileName)
   /**
    * 用时。**图片消息不显示** —— 它传完变缩略图,那一支整个没有文件行,没有依附的位置;
@@ -1089,23 +1119,25 @@ function FileBubble({
           {t('common.cancel')}
         </button>
       )}
-      {(canOpen || unfinishedTextFile) && !showThumb && (
-        <button
-          className="tf-btn"
-          style={S.openBtn}
-          onClick={() => window.transfer.showInFolder(msg.id)}
-        >
-          {t('common.openFolder')}
-        </button>
-      )}
+      {(canOpen || unfinishedTextFile) && !showThumb && <ShowInFolderButton id={msg.id} />}
     </div>
+  )
+}
+
+function ShowInFolderButton({ id }: { id: string }): JSX.Element {
+  const { t } = useI18n()
+  return (
+    <button className="tf-btn" style={S.openBtn} onClick={() => window.transfer.showInFolder(id)}>
+      {t('common.openFolder')}
+    </button>
   )
 }
 
 /**
  * 图片缩略图气泡:向 main 拉缩略图 dataURL(nativeImage 生成)。
  * 拿到 → 显示缩略图,点击在 app 内居中弹层看原图;
- * 拿不到(GIF/WEBP/读失败)→ 回退文件图标行(与非图片一致)。
+ * 拿不到(HEIC/GIF/WEBP/读失败)→ 回退文件图标行加「打开所在文件夹」(与非图片一致):
+ * 这一行没有图片菜单,没有这个按钮就什么都做不了(transfer-chat::REQ-006/AC-01)。
  */
 function ImageThumb({ msg }: { msg: UiMessage }): JSX.Element {
   const { t } = useI18n()
@@ -1193,13 +1225,16 @@ function ImageThumb({ msg }: { msg: UiMessage }): JSX.Element {
   // 拿不到缩略图 → 回退文件行
   if (thumb === null) {
     return (
-      <div style={S.fileLine} data-testid="image-file-row">
-        <div style={S.fileIcon}>{fileTypeIcon(msg.fileName)}</div>
-        <div style={{ minWidth: 0 }}>
-          <div style={S.fileName}>{msg.fileName}</div>
-          {msg.fileSize != null && <div style={S.fileSize}>{fmtSize(msg.fileSize)}</div>}
+      <>
+        <div style={S.fileLine} data-testid="image-file-row">
+          <div style={S.fileIcon}>{fileTypeIcon(msg.fileName)}</div>
+          <div style={{ minWidth: 0 }}>
+            <div style={S.fileName}>{msg.fileName}</div>
+            {msg.fileSize != null && <div style={S.fileSize}>{fmtSize(msg.fileSize)}</div>}
+          </div>
         </div>
-      </div>
+        <ShowInFolderButton id={msg.id} />
+      </>
     )
   }
   // 加载中:占位(保持文件名,避免闪)
@@ -1813,6 +1848,10 @@ const S: Record<string, React.CSSProperties> = {
   bubbleOther: { background: 'var(--bubble-you)', color: 'var(--bubble-you-ink)', borderBottomLeftRadius: 5 },
   text: { fontSize: 13, lineHeight: 1.45, whiteSpace: 'pre-wrap', wordBreak: 'break-word' },
   meta: { fontSize: 9.5, opacity: 0.7, marginTop: 4 },
+  /** A text message's meta line: status and time, then the copy button at its end (transfer-chat::US-002/AC-01) */
+  metaRow: { display: 'flex', alignItems: 'center', gap: 6 },
+  /** 16px box: the 26px iconBtn would make the 9.5px meta line taller. Background and opacity are .tf-copy-btn's */
+  copyBtn: { width: 16, height: 16, padding: 0, margin: '-2px 0 -2px auto', border: 'none', borderRadius: 4, cursor: 'pointer', color: 'inherit', display: 'grid', placeItems: 'center', flexShrink: 0 },
   fileLine: { display: 'flex', alignItems: 'center', gap: 9 },
   // color 必须显式给:emoji 自带颜色,换成 SVG 后走 currentColor,不给会继承 --ink 变墨色
   // (theme.css 的既有配对:accent-soft 柔底 + accent 紫图标)。fontSize 是撑 emoji 用的,已失效。

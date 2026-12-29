@@ -1,3 +1,4 @@
+import AloongPlanetUI
 import SwiftUI
 
 struct ChatListView: View {
@@ -29,12 +30,20 @@ struct ChatListView: View {
                             // Asked about first, as the conversation goes with the device
                             Button("devices.remove") { removing = chat.device }.tint(.danger)
                         }
+                        // On the row itself: iOS draws the question with an arrow to the view it hangs on
+                        .confirmationDialog(
+                            "devices.removeTitle \(chat.device.name)",
+                            isPresented: .init(get: { removing?.id == chat.device.id }, set: { if !$0 { removing = nil } }),
+                            titleVisibility: .visible
+                        ) {
+                            Button("devices.remove", role: .destructive) { model.removeDevice(chat.device) }
+                        } message: { Text("devices.removeMessage") }
                 }
             }
             .listStyle(.plain)
             .environment(\.defaultMinListRowHeight, 0)
             .scrollContentBackground(.hidden)
-            .background(.appBackground)
+            .background(.plainPage)
             .overlay { if model.devices.isEmpty && !model.startupFailed { empty } }
             .navigationTitle("chats.title")
             .toolbarTitleDisplayMode(.inlineLarge)
@@ -47,16 +56,10 @@ struct ChatListView: View {
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button { adding = true } label: { IconView(.plus, size: 22).foregroundStyle(.accent) }
-                        .buttonStyle(.borderedProminent).buttonBorderShape(.circle).tint(.lilac)
+                        .buttonStyle(.borderedProminent).buttonBorderShape(.circle).tint(.accentPale)
                         .accessibilityLabel("devices.add")
                 }
             }
-            .confirmationDialog(
-                "devices.removeTitle", isPresented: .init(get: { removing != nil }, set: { if !$0 { removing = nil } }),
-                titleVisibility: .visible, presenting: removing
-            ) { device in
-                Button("devices.remove", role: .destructive) { model.removeDevice(device) }
-            } message: { _ in Text("devices.removeMessage") }
         }
     }
 
@@ -71,11 +74,10 @@ struct ChatListView: View {
 
     private var empty: some View {
         VStack(spacing: 16) {
-            IconView(.radar, size: 48).foregroundStyle(.muted)
+            IconView(.radar, size: 48).foregroundStyle(.inkFaint)
             Text("devices.emptyTitle").font(.headline)
             Text("devices.emptyMessage").font(.subheadline).foregroundStyle(.inkSecondary).multilineTextAlignment(.center)
-            Button("devices.add") { adding = true }
-                .buttonStyle(.borderedProminent).buttonBorderShape(.capsule).controlSize(.large)
+            WideButton("devices.add") { adding = true }
         }
         .padding(32)
     }
@@ -113,9 +115,9 @@ private struct ChatListRow: View {
                     Spacer(minLength: 0)
                     if isUnread {
                         Text(chat.unread, format: .number)
-                            .font(.caption.bold()).foregroundStyle(.onTint)
+                            .font(.caption.bold()).foregroundStyle(.onAccentSolid)
                             .padding(.horizontal, 6).frame(minWidth: 20, minHeight: 20)
-                            .background(.vivid, in: .capsule)
+                            .background(.accentSolid, in: .capsule)
                     }
                 }
                 .frame(minHeight: 20)
@@ -191,38 +193,84 @@ struct AddDeviceView: View {
     @State private var text = ""
     @State private var failure: LocalizedStringKey?
     @State private var connecting: Task<Void, Never>?
+    /// The sheet is as high as what is in it
+    @State private var height: CGFloat = 380
     @FocusState private var focused: Bool
 
     var body: some View {
-        NavigationStack {
-            Form {
-                Section {
-                    TextField("add.placeholder", text: $text)
-                        .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
-                        .focused($focused).submitLabel(.join).onSubmit(connect)
-                        .accessibilityIdentifier("address")
-                } footer: {
-                    VStack(alignment: .leading, spacing: 8) {
-                        if let failure { Text(failure).foregroundStyle(.danger) }
-                        Text("add.help")
+        ScrollView {
+            VStack(spacing: 16) {
+                header
+                address
+                if let failure {
+                    Text(failure).font(.footnote).foregroundStyle(.danger)
+                        .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 18)
+                }
+                Button(action: connect) {
+                    if connecting == nil { Text("add.connect") } else {
+                        HStack(spacing: 8) {
+                            ProgressView()
+                            Text("add.connecting")
+                        }
                     }
                 }
-            }
-            .navigationTitle("devices.add")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("common.cancel") { dismiss() } }
-                ToolbarItem(placement: .confirmationAction) {
-                    if connecting != nil { ProgressView() } else {
-                        Button("add.connect", action: connect).disabled(text.trimmingCharacters(in: .whitespaces).isEmpty)
-                    }
+                .buttonStyle(.main)
+                .disabled(connecting != nil || text.trimmingCharacters(in: .whitespaces).isEmpty)
+                VStack(alignment: .leading, spacing: 9) {
+                    Text("add.help")
+                    way(.windows, "add.helpWindows", system: "Windows")
+                    way(.apple, "add.helpMac", system: "Mac")
                 }
+                .font(.footnote).foregroundStyle(.inkSecondary)
+                .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 18)
             }
+            .padding(.horizontal, 20).padding(.top, 22).padding(.bottom, 16)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
         }
-        .presentationDetents([.medium, .large])
+        .scrollBounceBehavior(.basedOnSize)
+        .presentationDetents([.height(height)])
+        .presentationDragIndicator(.visible)
+        .presentationBackground(.card)
         .onAppear { focused = true }
         .onDisappear { connecting?.cancel() }
-        .modifier(IncomingAlert())
+        .modifier(AsksAboutFiles())
+    }
+
+    private var header: some View {
+        HStack(spacing: 8) {
+            Button { dismiss() } label: {
+                IconView(.x).foregroundStyle(.ink).frame(width: 44, height: 44).background(.well, in: .circle)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("common.close")
+            Text("devices.add").font(.headline).foregroundStyle(.ink).multilineTextAlignment(.center)
+                .accessibilityAddTraits(.isHeader)
+                .frame(maxWidth: .infinity)
+            // Keeps the title in the middle
+            Color.clear.frame(width: 44, height: 44)
+        }
+    }
+
+    private var address: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            Text("add.placeholder").font(.footnote).foregroundStyle(.inkSecondary).padding(.horizontal, 18).accessibilityHidden(true)
+            TextField("add.placeholder", text: $text, prompt: Text("add.example").foregroundStyle(.inkSecondary))
+                .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
+                .focused($focused).submitLabel(.join).onSubmit(connect)
+                .accessibilityIdentifier("address")
+                .padding(.horizontal, 18).frame(minHeight: 52)
+                .background(.well, in: .rect(cornerRadius: CardGroupMetrics.corner))
+        }
+    }
+
+    /// Where a system shows the computer's address
+    private func way(_ icon: Icon, _ text: LocalizedStringKey, system: String) -> some View {
+        HStack(alignment: .top, spacing: 9) {
+            IconView(icon, size: 18)
+            Text(text)
+        }
+        // The icon alone says which system it is
+        .accessibilityElement().accessibilityLabel(Text(verbatim: system + ": ") + Text(text))
     }
 
     private func connect() {

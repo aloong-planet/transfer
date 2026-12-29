@@ -36,8 +36,6 @@ Each class of document has exactly one home, chosen by how fast it rots; see `do
 
 ## Agent skills
 
-workflow skills 装在用户全局 `~/.claude/skills`(八步流程见全局 CLAUDE.md 骨架),仓库不携带。多 session 大 feature 走:`/grill-with-docs` → `/to-spec` → `/to-tickets`(三步同一上下文)→ 每张 ticket 新鲜上下文 `/implement`。
-
 ### Issue tracker
 
 Tickets are GitHub Issues in this repository; an unfixed, exploitable security finding stays a local markdown ticket under `docs/.workings/`. See `docs/agents/issue-tracker.md`.

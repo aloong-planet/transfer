@@ -45,23 +45,11 @@ _Avoid_: "每次打开重新加载"——错误假设,曾因此出 bug。
 
 **sent-images**: userData 下存发送截图副本的**内部目录**,不暴露给用户;设置里只展示**接收文件夹**。
 
-**接收文件夹**: 收到的文件落盘的位置,用户可在设置里选定;**未选定时用系统下载目录**(配置里存 null 而非默认路径的字符串——存了字符串,系统下载目录一变就留下过期值)。目录**持续**不可用时才**自动退回默认并且不保留原路径**,靠一个持久化的布尔标记告知用户(见 ADR-0022)——
-判定不在探测那一刻下:探不到只安排复验(每 5 秒一次、连着 3 次),否则一次瞬时抖动就永久吃掉了用户的选择。
-**推论(改这块代码前必读)**:「取接收目录」这个动作**不改任何状态**,失效的结论只在复验里下。
-取目录的调用点有五处,任何一处顺手"就地退回"都是复验的绕过口;失败计数同理,只在复验探到可用、
-或用户改动目录时清零。展示给用户的路径**解过符号链接**、落盘用的**不解**:沙盒下容器里的 Downloads 是指向真实 `~/Downloads` 的符号链接,两者落到同一个地方,但展示容器路径会让人在 Finder 里找不到。
+**接收文件夹**: 收到的文件落盘的位置,用户可在设置里选定;未选定时即系统下载目录。
 
 **userData**: 统一目录名 `Transfer`(`app.setName`,dev 与打包版一致)。多实例测试用 `TRANSFER_USERDATA` 环境变量 override(显式 setPath,优先级高于 name 推导)。
 
 **app:// scheme**: 生产环境渲染页/overlay 用自定义 privileged scheme `app://` 加载(替代 `file://`,根治启动慢,见 ADR-0007)。
-
-## Relationships(关系)
-
-- **发现** = announce(UDP 多播+广播双发) + register(HTTP 定向回应),组成双向发现;发现结果进 `DeviceRegistry`(`Map<fingerprint, RemoteDevice>`)。
-- **传输/聊天**走 HTTPS 直连对端 LAN IP,信任依赖 TOFU pinning;文本与文件统一为消息气泡流,持久化在 `messages.db`(node:sqlite,见 ADR-0003)。
-- **传输**不依赖**发现**:知道对端的 address:port 即可经 register 的定向 TCP 一路登记并建立传输(ADR-0005);关掉发现不妨碍收发,被挡住的只有多播发现自身。
-- **截图**产物三出口:发送到聊天 / 复制剪贴板 / 存文件(范围见 ADR-0008)。
-- **settings.json**(SettingsStore: cache+normalize+persist)存用户的各项设置与设备备注;**identity.json** 是本机身份(证书/名字),两者不混。
 
 ## Flagged ambiguities(已消解的歧义)
 

@@ -74,19 +74,87 @@
         }
       }
     },
+    "add.connecting" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Connecting"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在连接"
+          }
+        }
+      }
+    },
+    "add.example" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "For example 192.168.1.20"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "例如 192.168.1.20"
+          }
+        }
+      }
+    },
     "add.help" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "An IP address works best, for example 192.168.1.20. Transfer has to be running on the computer.\n\nWindows: Settings → Network & internet → Properties of the current network → IPv4 address.\nMac: System Settings → Wi-Fi → Details of the current network → IP address.\n\nTo use a Mac's name, enter the local hostname at the bottom of System Settings → General → Sharing. It can differ from the name the Mac shows elsewhere."
+            "value" : "Open Transfer on the computer first. Its address is shown here:"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "建议填 IP 地址,例如 192.168.1.20。电脑上需要正在运行 Transfer。\n\nWindows:设置 → 网络和 Internet → 当前网络的属性 → IPv4 地址。\nMac:系统设置 → Wi-Fi → 当前网络的详细信息 → IP 地址。\n\n想用 Mac 的名称时,请填“系统设置 → 通用 → 共享”底部的“本地主机名”,它可能和别处显示的电脑名不同。"
+            "value" : "先在电脑上打开 Transfer。地址在这里找："
+          }
+        }
+      }
+    },
+    "add.helpMac" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "System Settings → Wi-Fi → Details of the current network → IP address"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "系统设置 → Wi-Fi → 当前网络的详细信息 → IP 地址"
+          }
+        }
+      }
+    },
+    "add.helpWindows" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Settings → Network & internet → Properties of the current network → IPv4 address"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "设置 → 网络和 Internet → 当前网络的属性 → IPv4 地址"
           }
         }
       }
@@ -261,19 +329,19 @@
         }
       }
     },
-    "chat.downloading %@" : {
+    "chat.downloading" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Downloading from iCloud %@"
+            "value" : "Downloading from iCloud"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "正在从 iCloud 下载 %@"
+            "value" : "正在从 iCloud 下载"
           }
         }
       }
@@ -363,19 +431,19 @@
         }
       }
     },
-    "chat.receiving %@ %@" : {
+    "chat.receiving %@" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Receiving %1$@ of %2$@"
+            "value" : "Receiving · %@"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "正在接收 %1$@ · 共 %2$@"
+            "value" : "正在接收 · 共 %@"
           }
         }
       }
@@ -414,19 +482,19 @@
         }
       }
     },
-    "chat.sending %@ %@" : {
+    "chat.sending %@" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Sending %1$@ of %2$@"
+            "value" : "Sending · %@"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "正在发送 %1$@ · 共 %2$@"
+            "value" : "正在发送 · 共 %@"
           }
         }
       }
@@ -827,19 +895,19 @@
         }
       }
     },
-    "devices.removeTitle" : {
+    "devices.removeTitle %@" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Remove this device?"
+            "value" : "Remove “%@”?"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "移除这台设备?"
+            "value" : "移除“%@”？"
           }
         }
       }
@@ -1405,13 +1473,47 @@
         }
       }
     },
-    "incoming.message %@ %lld %@ %@" : {
+    "incoming.more %lld" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%1$@ wants to send %#@files@ (%3$@):\n%4$@"
+            "value" : "and %lld more"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "还有 %lld 个"
+          }
+        }
+      }
+    },
+    "incoming.size %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ in total"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "共 %@"
+          }
+        }
+      }
+    },
+    "incoming.title %@ %lld" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“%1$@” wants to send %#@files@"
           },
           "substitutions" : {
             "files" : {
@@ -1439,24 +1541,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "“%1$@”想发送 %2$lld 个文件(%3$@):\n%4$@"
-          }
-        }
-      }
-    },
-    "incoming.title" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Accept files?"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "接收文件?"
+            "value" : "“%1$@”想发送 %2$lld 个文件"
           }
         }
       }
@@ -1613,30 +1698,30 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "When this is off, you are asked before each transfer. Text messages are always accepted."
+            "value" : "When this is off, you are asked before each transfer"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "关闭时,每次收文件前都会先问你。文本消息始终自动接收。"
+            "value" : "关闭时，每次收文件前都会先问你"
           }
         }
       }
     },
-    "settings.foregroundHelp" : {
+    "settings.filesApp" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "This phone can receive only while Transfer is open. A transfer that has begun goes on when you switch to another app."
+            "value" : "Files app"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "只有打开 Transfer 时才能接收。已经开始的传输,切到其他 App 后会继续。"
+            "value" : "“文件”App"
           }
         }
       }
@@ -1675,19 +1760,36 @@
         }
       }
     },
-    "settings.openFiles" : {
+    "settings.receivedFiles" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Show received files in the Files app"
+            "value" : "Received files"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "在“文件”App 中查看已接收的文件"
+            "value" : "已接收的文件"
+          }
+        }
+      }
+    },
+    "settings.receivingHelp" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Text messages are always accepted. This phone can receive only while Transfer is open. A transfer that has begun goes on when you switch to another app."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "文本消息始终自动接收。只有打开 Transfer 时才能接收，已经开始的传输，切到其他 App 后会继续。"
           }
         }
       }

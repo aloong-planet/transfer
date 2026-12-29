@@ -25,7 +25,7 @@ export function isAppUrl(url: string, devServerUrl?: string): boolean {
   return parsed.protocol === 'app:' && parsed.host === APP_HOST
 }
 
-/** The one permission Transfer's pages use: the overlay copies a picked colour to the clipboard. Everything else is refused */
+/** The one permission Transfer's pages use: the overlay copies a picked colour, and the chat a text message, to the clipboard. Everything else is refused */
 const GRANTED_PERMISSION = 'clipboard-sanitized-write'
 
 export function permissionGranted(permission: string, requestingUrl: string, devServerUrl?: string): boolean {

@@ -51,7 +51,7 @@ extension OutgoingFiles {
         return try copied.get()
     }
 
-    /// Copies a file or picture from the clipboard.
+    /// Copies a file or picture from the clipboard, a picture in a format the desktop shows (ios-client::REQ-008/AC-07).
     static func copy(of provider: NSItemProvider) async throws -> URL {
         // A folder has no data, and the app sends files only
         let types = provider.registeredContentTypesForOpenInPlace + provider.registeredContentTypes
@@ -59,15 +59,20 @@ extension OutgoingFiles {
             throw CocoaError(.fileReadUnknown)
         }
         let isNameless = provider.suggestedName == nil
+        // What was copied in the Files app is a file, which always has a name, and goes as it is
+        let isPicture = type.conforms(to: .image) && (isNameless || provider.registeredContentTypesForOpenInPlace.isEmpty)
         return try await withCheckedThrowingContinuation { done in
             // The file is gone once the handler returns
             _ = provider.loadFileRepresentation(for: type, openInPlace: true) { url, inPlace, error in
                 done.resume(with: Result {
                     guard let url else { throw error ?? CocoaError(.fileReadUnknown) }
                     if inPlace { return try copyDocument(url) }
-                    guard isNameless, type.conforms(to: .image) else { return try copy(of: url) }
-                    let stamp = Int(Date().timeIntervalSince1970 * 1000)
-                    return try copy(of: url, named: "\(String(localized: "file.imagePrefix"))_\(stamp).\(url.pathExtension)")
+                    var name = url.lastPathComponent
+                    if isNameless, type.conforms(to: .image) {
+                        let stamp = Int(Date().timeIntervalSince1970 * 1000)
+                        name = "\(String(localized: "file.imagePrefix"))_\(stamp).\(url.pathExtension)"
+                    }
+                    return isPicture ? try LibraryMedia.copyPhoto(url, named: name) : try copy(of: url, named: name)
                 })
             }
         }
