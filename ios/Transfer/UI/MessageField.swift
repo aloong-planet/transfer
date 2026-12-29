@@ -4,7 +4,7 @@ import SwiftUI
 /// The text field of a conversation. SwiftUI's own pastes a copied file as nothing or as its text, and offers no way
 /// to handle the paste before iOS 27.
 struct MessageField: UIViewRepresentable {
-    static let insets = UIEdgeInsets(top: 12, left: 16, bottom: 12, right: 16)
+    static let insets = UIEdgeInsets(top: 12, left: 16, bottom: 12, right: 6)
     private static let maxLines: CGFloat = 6
 
     @Binding var text: String

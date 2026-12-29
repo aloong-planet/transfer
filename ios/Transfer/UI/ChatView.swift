@@ -110,23 +110,35 @@ struct ChatView: View {
                     withAnimation(.snappy) { showsTray = true }
                 }
                 .rotationEffect(.degrees(showsTray ? 45 : 0))
-                MessageField(text: $draft, onPasteFiles: sendPasted, onFocus: closeTray)
-                    .accessibilityLabel("chat.placeholder")
-                    .overlay(alignment: .topLeading) {
-                        if draft.isEmpty {
-                            Text("chat.placeholder")
-                                .foregroundStyle(.inkSecondary)
-                                .padding(.horizontal, MessageField.insets.left).padding(.vertical, MessageField.insets.top)
-                                .allowsHitTesting(false).accessibilityHidden(true)
+                HStack(alignment: .bottom, spacing: 0) {
+                    MessageField(text: $draft, onPasteFiles: sendPasted, onFocus: closeTray)
+                        .accessibilityLabel("chat.placeholder")
+                        .overlay(alignment: .topLeading) {
+                            if draft.isEmpty {
+                                Text("chat.placeholder")
+                                    .foregroundStyle(.inkSecondary)
+                                    .padding(.leading, MessageField.insets.left).padding(.vertical, MessageField.insets.top)
+                                    .allowsHitTesting(false).accessibilityHidden(true)
+                            }
                         }
-                    }
-                    .background(.bubble, in: .rect(cornerRadius: 22))
-                RoundButton("chat.send", icon: Image(.send), .pale, iconSize: 20, action: send).disabled(!canSend)
+                    Button(action: send) { IconView(.send, size: 20) }
+                        .buttonStyle(SendButtonStyle())
+                        .disabled(!canSend)
+                        .accessibilityLabel("chat.send")
+                        .accessibilityShowsLargeContentViewer { Label { Text("chat.send") } icon: { Image(.send) } }
+                        .padding(1)
+                }
+                .clearGlass(in: .rect(cornerRadius: 23))
             }
             .padding(.horizontal, 12).padding(.vertical, 8)
             if showsTray { tray.transition(.move(edge: .bottom).combined(with: .opacity)) }
         }
         .background(.plainPage)
+        // Messages fade out before they reach the field
+        .background(alignment: .top) {
+            LinearGradient(colors: [.plainPage.opacity(0), .plainPage], startPoint: .top, endPoint: .bottom)
+                .frame(height: 16).offset(y: -16).allowsHitTesting(false)
+        }
     }
 
     /// The system's own picker; with the shared library its items carry their identifiers, so that what the app may
@@ -217,6 +229,7 @@ private struct MessageRow: View {
     let progress: Double?
     @Binding var preview: URL?
     @Environment(AppModel.self) private var model
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     private var message: Message { row.message }
     private var isMine: Bool { message.direction == .sent }
@@ -263,42 +276,53 @@ private struct MessageRow: View {
     }
 
     private func fileCard(_ name: String, _ size: Int64?) -> some View {
-        let shownSize = (size ?? 0).fileSize
-        let isMoving = message.status == .transferring
-        // A waiting file keeps its bar where it stopped (transfer-chat::REQ-012/AC-01)
-        let isWaiting = message.status == .waiting
+        let state = cardState(size)
+        // Beside the name there is no room for it at the accessibility sizes
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 1)) : AnyLayout(HStackLayout(spacing: 11))
         return HStack(spacing: 11) {
-            FileTile(name: name, progress: isMoving || isWaiting ? downloaded ?? progress ?? 0 : nil)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(name).font(.subheadline).fontWeight(.semibold).foregroundStyle(.ink).lineLimit(2).truncationMode(.middle)
-                if isWaiting {
-                    Text("status.waiting").font(.footnote).foregroundStyle(.inkSecondary)
-                } else if case .downloading(let fraction) = model.taking[message.id] {
-                    // Only once the library stated the item is not on the phone (ios-client::REQ-002/AC-09)
-                    let percent = fraction.formatted(.percent.precision(.fractionLength(0)))
-                    Text("chat.downloading \(percent)").font(.footnote).foregroundStyle(.accent)
-                } else if model.taking[message.id] != nil {
-                    Text("status.preparing").font(.footnote).foregroundStyle(.inkSecondary)
-                } else if isMoving && model.preparing.contains(message.id) && message.libraryItem != nil {
-                    // Taken from the library, its size is known from here (ios-client::REQ-002/AC-08)
-                    Text("status.preparingSize \(shownSize)").font(.footnote).foregroundStyle(.inkSecondary)
-                } else if isMoving && model.preparing.contains(message.id) {
-                    // Read for its hash before its request goes out (transfer-chat::REQ-017/AC-01)
-                    Text("status.preparing").font(.footnote).foregroundStyle(.inkSecondary)
-                } else if isMoving {
-                    let percent = (progress ?? 0).formatted(.percent.precision(.fractionLength(0)))
-                    Text(isMine ? "chat.sending \(percent) \(shownSize)" : "chat.receiving \(percent) \(shownSize)")
-                        .font(.footnote).foregroundStyle(.accent)
-                } else if size != nil {
-                    Text(shownSize).font(.footnote).foregroundStyle(.inkSecondary)
+            FileTile(name: name, ring: state.ring)
+            layout {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(name).font(.subheadline).fontWeight(.semibold).foregroundStyle(.ink).lineLimit(2).truncationMode(.middle)
+                    if let line = state.line { line.font(.footnote).foregroundStyle(state.done == nil ? .inkSecondary : .accent) }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                if let done = state.done {
+                    Text(done, format: .percent.precision(.fractionLength(0)))
+                        .font(.footnote.weight(.semibold).monospacedDigit()).foregroundStyle(.accent).fixedSize()
                 }
             }
-            Spacer(minLength: 0)
         }
         // Room for the ring around the tile
         .padding(.horizontal, 14).padding(.vertical, 12)
         .frame(width: 262)
         .modifier(Bubble(isMine: isMine))
+    }
+
+    /// What a file's card says under the name, how far the file has come, and the ring around its icon
+    private func cardState(_ size: Int64?) -> (line: Text?, done: Double?, ring: FileTile.Ring?) {
+        let shownSize = (size ?? 0).fileSize
+        if message.status == .waiting {
+            // A waiting file keeps its bar where it stopped (transfer-chat::REQ-012/AC-01)
+            return (Text("status.waiting"), nil, .waiting(downloaded ?? progress ?? 0))
+        }
+        if case .downloading(let fraction) = model.taking[message.id] {
+            // Only once the library stated the item is not on the phone (ios-client::REQ-002/AC-09)
+            return (Text("chat.downloading"), fraction, .moving(fraction))
+        }
+        let isMoving = message.status == .transferring
+        if model.taking[message.id] != nil { return (Text("status.preparing"), nil, isMoving ? .busy : nil) }
+        if isMoving && model.preparing.contains(message.id) {
+            // Read for its hash before its request goes out (transfer-chat::REQ-017/AC-01). Taken from the library, its
+            // size is known from here (ios-client::REQ-002/AC-08)
+            return (message.libraryItem == nil ? Text("status.preparing") : Text("status.preparingSize \(shownSize)"), nil, .busy)
+        }
+        if isMoving {
+            let done = progress ?? 0
+            return (Text(isMine ? "chat.sending \(shownSize)" : "chat.receiving \(shownSize)"), done, .moving(done))
+        }
+        return (size == nil ? nil : Text(shownSize), nil, nil)
     }
 
     @ViewBuilder
@@ -332,6 +356,24 @@ private struct MessageRow: View {
             .font(.caption).foregroundStyle(message.hasFailed ? .danger : .inkSecondary)
             .padding(.horizontal, 4)
         }
+    }
+}
+
+/// The send button inside the message field: a circle of 36 points to the eye, 44 to the finger
+private struct SendButtonStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .foregroundStyle(isEnabled ? .accent : .inkFaint)
+            .frame(width: 36, height: 36)
+            .background {
+                if isEnabled { Color.clear.paleGlass(in: Circle()) } else { Circle().fill(.inkFaint.opacity(0.25)) }
+            }
+            .scaleEffect(configuration.isPressed ? 1.07 : 1)
+            .animation(.snappy, value: configuration.isPressed)
+            .frame(width: 44, height: 44)
+            .contentShape(.rect)
     }
 }
 

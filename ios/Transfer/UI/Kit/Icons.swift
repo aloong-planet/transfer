@@ -4,7 +4,7 @@ import SwiftUI
 /// Lucide's (ISC), like the desktop's (src/renderer/src/icons.tsx), but for the ones marked as Tabler's (MIT):
 /// the brands, which Lucide does not draw, and the filled ones, which Lucide does not have.
 enum Icon: String {
-    case send, paperclip, settings, plus, monitor, smartphone, radar, image, copy, inbox, check, pencil, download
+    case send, paperclip, settings, plus, x, monitor, smartphone, radar, image, copy, inbox, check, pencil, download
     case file
     case fileText = "file-text"
     case fileImage = "file-image"

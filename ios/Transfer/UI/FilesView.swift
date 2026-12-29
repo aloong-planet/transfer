@@ -107,18 +107,21 @@ struct FilesView: View {
                 FileTile(name: file.name)
             }
             VStack(alignment: .leading, spacing: 2) {
-                Text(file.name).fontWeight(.medium).foregroundStyle(.ink).lineLimit(1).truncationMode(.middle)
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    Text(file.name).fontWeight(.medium).foregroundStyle(.ink).lineLimit(1).truncationMode(.middle)
+                    Spacer(minLength: 0)
+                    Text(DayText.time(file.date)).font(.footnote).foregroundStyle(.inkSecondary).fixedSize()
+                }
                 HStack(spacing: 5) {
                     if peer == nil, let sender = file.peer.flatMap({ model.device($0) }) {
                         Circle().fill(sender.tone.bottom).frame(width: 8, height: 8)
                         Text(verbatim: sender.name).lineLimit(1)
                         Text(verbatim: "·")
                     }
-                    Text(verbatim: file.size.fileSize + " · " + DayText.time(file.date)).fixedSize()
+                    Text(verbatim: file.size.fileSize).fixedSize()
                 }
                 .font(.footnote).foregroundStyle(.inkSecondary)
             }
-            Spacer(minLength: 0)
         }
         .padding(.vertical, 11).padding(.trailing, 20)
         // From under the picture to the edge of the screen
