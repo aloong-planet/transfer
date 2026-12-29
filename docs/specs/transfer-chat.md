@@ -104,9 +104,9 @@ The thumbnail's tooltip reads 点击查看原图 · 右键或长按可复制、�
 - transfer-chat::REQ-008/AC-03: Settings has the checkbox 启用自动接收(文本消息始终自动接收) / Enable auto-accept (text messages always auto-accepted) and the number input 自动接收文件大小上限: / Auto-accept file size limit:, in MB, greyed out while the checkbox is off; a negative number counts as 0. They apply when the user presses 保存 / Save, and 取消 / Cancel discards them.
 - transfer-chat::REQ-008/AC-04: The settings are stored in `settings.json` as `autoAccept`, with `enabled` and `maxBytes` (in bytes).
 
-### transfer-chat::REQ-009 No cap on file size or count
+### transfer-chat::REQ-009 No cap on file size or count beyond the request's size
 
-- transfer-chat::REQ-009/AC-01: No limit applies to the size of a file or to the number of files in a request. What bounds a transfer is the free disk space of the receiver, not the speed of the network.
+- transfer-chat::REQ-009/AC-01: No limit applies to the size of a file, nor to the number of files in a request beyond the size of the request itself ([discovery::REQ-005/AC-01](discovery.md)). What bounds a transfer is the free disk space of the receiver, not the speed of the network.
 
 ### transfer-chat::REQ-010 The empty chat area's icon follows whether a device has been found
 
@@ -196,7 +196,7 @@ An image here is a file message that has been received or delivered, whose file 
 - transfer-chat::REQ-019/AC-03: Of an animated image the thumbnail is the first frame, standing still, and 复制图片 / Copy Image copies that frame. The full-size view plays the animation. An animated SVG or HEIC, or an animation of more pixels than [electron-security::CON-007/AC-05](electron-security.md) says, stands still there too.
 - transfer-chat::REQ-019/AC-04: An image that cannot be read or decoded, or whose thumbnail goes over a limit of [electron-security::CON-007](electron-security.md), shows its file row, the icon, the name and the size, and below it the text buttons 打开 / Open, 复制文件 / Copy File and 打开所在文件夹 / Show in Folder. Open hands the file to the system, which opens it in its app for such files. Right-clicking the icon, the name or the size, or holding it as in transfer-chat::US-001/AC-06, opens the menu of transfer-chat::US-001/AC-01 with 复制文件 / Copy File in place of 复制图片 / Copy Image.
 - transfer-chat::REQ-019/AC-05: 复制文件 / Copy File puts the file itself on the system clipboard, as copying it in Finder or Explorer does: pasting into a folder, or into an app that takes files, gives the file under its own name. After a click on the button, its label reads 已复制 / Copied for 1.5 seconds from when the file is on the clipboard; the menu gives no feedback. When that fails, the label does not change; when it fails because the file is gone, the clipboard also keeps its content.
-- transfer-chat::REQ-019/AC-06: A HEIC is turned upright by the orientation stored in it. The pixels of a GIF, a WebP, a BMP or an SVG are not turned, also when a WebP carries an EXIF orientation. The thumbnail, the full-size view and a copy agree in this, and all three keep the image's transparency (a copy as group I says). A copy and the full-size view have the image's own size, except as electron-security::CON-007/AC-05 and electron-security::CON-007/AC-06 say and that an SVG longer than 8192 px on a side is 8192 px long on that side. An SVG whose `width` and `height` name no size has the size of its `viewBox`; when that is smaller than 300 by 150 px, it is enlarged until it is 300 px wide or 150 px high. Without a `viewBox` it is 300 by 150 px.
+- transfer-chat::REQ-019/AC-06: A HEIC is turned upright by the orientation stored in it. The pixels of a GIF, a WebP, a BMP or an SVG are not turned, also when a WebP carries an EXIF orientation. The thumbnail, the full-size view and a copy agree in this, and all three keep the image's transparency (a copy as group I says). A copy and the full-size view have the image's own size, except as electron-security::CON-007/AC-05 and electron-security::CON-007/AC-06 say and that an SVG longer than 8192 px on a side is at most 8192 px long on that side. An SVG whose `width` and `height` name no size has the size of its `viewBox`; when that is smaller than 300 by 150 px, it is enlarged until it is 300 px wide or 150 px high. Without a `viewBox` it is 300 by 150 px.
 
 ## 失败模式与边界穷举
 
@@ -340,8 +340,8 @@ An image here is a file message that has been received or delivered, whose file 
 | EXIF orientation 2–8 (mirror, 180°, 90° either way, transpose, transverse) | transfer-chat::US-001/AC-05, transfer-chat::REQ-001/AC-01 |
 | No EXIF, orientation 1, 0 or above 8, truncated or malformed EXIF | Treated as stored; never an error |
 | Orientation of a JPEG recorded in XMP only, or of a PNG in an `eXIf` chunk | Not honoured: copied and thumbnailed as stored, also where the full-size view honours it |
-| PNG or JPEG whose end is missing | Shown and copied with the part that is there. When nothing of the picture itself is, transfer-chat::REQ-019/AC-04 |
-| Very large photo (tens of megapixels) | Copies completely, at the size of electron-security::CON-007/AC-06. The window may not answer for some seconds while it is put on the clipboard |
+| PNG or JPEG whose end is missing | Shown and copied with the part that is there; a PNG may then be turned by an `eXIf` chunk. When nothing of the picture itself is there, transfer-chat::REQ-019/AC-04 |
+| Very large photo (tens of megapixels) | Copies completely, scaled down only as electron-security::CON-007/AC-06 says. The window may not answer for some seconds while it is put on the clipboard |
 | Upright portrait taller than 4:3 (e.g. 9:16) | The thumbnail is generated 180 wide, or 1080 high when that is narrower, and shown at most 240 high, scaled down narrower |
 | Image still waiting, transferring, rejected or failed | The ordinary file row, without the buttons and the menu of transfer-chat::REQ-019/AC-04 |
 | Right-click before the thumbnail has loaded | The loading placeholder has no menu |

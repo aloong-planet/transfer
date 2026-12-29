@@ -271,6 +271,7 @@ test.describe.serial('picture limits', () => {
 
   // electron-security::CON-007/AC-05
   test('the full-size view gets a smaller picture in place of one that is too large for the window', async () => {
+    test.setTimeout(120_000) // each is drawn twice, which takes one of GitHub's Macs up to six seconds
     for (const [name, mime, ratio, colours] of [
       ['photo.jpg', 'image/jpeg', 5 / 6, ['red', 'blue', 'red']],
       ['scan.png', 'image/png', 6 / 5, ['red', 'blue', 'blue']],
@@ -281,7 +282,7 @@ test.describe.serial('picture limits', () => {
       expect(given, name).toBe(mime)
       await image(name).dispatchEvent('click')
       const large = page.getByTestId('image-viewer').locator('img')
-      await expect.poll(() => large.evaluate((img: HTMLImageElement) => img.naturalWidth), name).toBeGreaterThan(0)
+      await expect.poll(() => large.evaluate((img: HTMLImageElement) => img.naturalWidth), { message: name, timeout: 30_000 }).toBeGreaterThan(0)
       const shown = await large.evaluate(look)
       expect(shown.colours, name).toEqual(colours)
       expect(shown.w / shown.h, name).toBeCloseTo(ratio, 2)
