@@ -12,8 +12,6 @@
 // - That a *failed* copy shows nothing either (US-001/AC-03) is not asserted: the failing cases await the
 //   copy command directly (see below), so the menu's handling of a failure is not driven. Closable only
 //   if the menu's copy gave the test something to wait on.
-// - Windows: whether nativeImage ignores the EXIF orientation there is not measured; this file runs on
-//   macOS locally and Linux in CI. Closable by a Windows run of this file.
 //
 // Cost accepted by the user (2026-10-22): run on a developer's machine, this file overwrites the real
 // system clipboard.

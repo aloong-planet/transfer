@@ -48,9 +48,15 @@ Applies to: every window. Their renderers run sandboxed (the dimming windows alr
 
 `docs/ops/electron-security.md` lists every item of electron-scaffold's security checklist with Transfer's status, the evidence or test that holds it, and, for an item not done, why. It is updated whenever the conditions the checklist names for a new pass occur (window, session, protocol or IPC configuration, a new launch input, an Electron major upgrade, a new packaging platform, new content rendered from elsewhere).
 
-### electron-security::CON-007 Images are decoded apart from the windows (direct acceptance)
+### electron-security::CON-007 Images are decoded apart from the windows
 
-Applies to: every GIF, WebP, BMP and SVG image shown in a conversation or copied from one. It is decoded in a page that belongs to no window, runs in a process of its own and has no access to Transfer's API. Its session is kept in memory and refuses every permission. It loads the image and nothing else: nothing an SVG refers to is fetched, and no script in one runs. When decoding takes longer than 10 seconds, the page's process is ended. An SVG file itself is never loaded in a window, only the picture drawn from it.
+Applies to: the thumbnail and the copy of every GIF, WebP, BMP, SVG and HEIC image in a conversation, and the full-size view of an SVG or a HEIC.
+
+- electron-security::CON-007/AC-01: A GIF, a WebP, a BMP or an SVG is decoded in a page that belongs to no window and has no access to Transfer's API. Its session is kept in memory and refuses every permission. It loads the image and nothing else: nothing an SVG refers to is fetched, and no script in one runs. An SVG file itself is never loaded in a window, only the picture drawn from it.
+- electron-security::CON-007/AC-02: The work is done in a process that no window needs. The page draws in its own process and not in the GPU process, where work goes on after the page has been ended and keeps every window from painting. A HEIC is converted by the system's `sips`, in a process of its own.
+- electron-security::CON-007/AC-03: The process is ended when a thumbnail takes longer than 10 seconds or more than 2 GB of memory, or the full size, which the user asked for by a click or a copy, longer than 30 seconds or more than 3 GB.
+- electron-security::CON-007/AC-04: Quitting Transfer ends the conversion of a HEIC and removes what it has written.
+- electron-security::CON-007/AC-05: The full-size view of a GIF, a WebP or a BMP is given the file itself, so that an animation plays. It opens only from a thumbnail, which was made within the limits of electron-security::CON-007/AC-03.
 
 ### electron-security::CON-008 What another device named is never read as a command (direct acceptance)
 
@@ -62,8 +68,7 @@ Applies to: every program of the operating system that Transfer starts. A path, 
 
 - A text message, a file name or a device alias that looks like HTML, a script or a URL: shown as text; nothing in it becomes clickable or runs.
 - An image: shown in an `<img>`; it runs nothing and loads nothing. An SVG: electron-security::CON-007.
-- An image made to keep its decoder busy or to break it: the message shows its file row ([transfer-chat::REQ-019/AC-04](transfer-chat.md)), and the window stays usable (electron-security::CON-007).
-- A HEIC on macOS: converted by the system's `sips`, in a process of its own that is ended after 10 seconds.
+- An image made to keep its decoder busy or to break it: the message shows its file row ([transfer-chat::REQ-019/AC-04](transfer-chat.md)), and the window and the computer stay usable (electron-security::CON-007).
 - A received HTML file dropped anywhere outside the message list, or a link dropped anywhere outside a text field: nothing happens (electron-security::CON-002); were a navigation to start anyway, it is cancelled (electron-security::CON-001).
 - Text or a link dragged into a text field: inserted as text; a file dragged onto a text field: ignored like any other stray drop (electron-security::CON-002).
 - A received app, script or disk image opened later: macOS's first-launch check applies (electron-security::REQ-001/AC-02).
