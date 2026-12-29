@@ -43,6 +43,8 @@ interface Session {
   uploads: Map<string, () => void>
   /** When the transfer stopped and no byte has flowed since; its 24 hours count from here (transfer-chat::REQ-012/AC-05) */
   stoppedAt: number | null
+  /** `resendKey` → the requested files it stands for; made when a resend first looks for one (takeOverWaiting) */
+  byResendKey?: Map<string, string[]>
 }
 
 /** The files of a transfer that stopped before all of them arrived */
@@ -162,6 +164,13 @@ export class SessionManager {
   /** 当前会话快照(测试/调试用) */
   get current(): { phase: SessionPhase; sessionId: string } | null {
     return this.session ? { phase: this.session.phase, sessionId: this.session.sessionId } : null
+  }
+
+  /** The files of the requests whose transfers wait: all that a request named is held until its transfer is over */
+  get waitingFiles(): number {
+    let count = 0
+    for (const w of this.waiting.values()) count += w.requested.size
+    return count
   }
 
   /**
@@ -500,16 +509,14 @@ export class SessionManager {
     if (typeof meta.resumeKey !== 'string' || typeof meta.sha256 !== 'string') return null
     for (const w of this.waiting.values()) {
       if (w.fingerprint !== fingerprint) continue
-      for (const fileId of w.pending) {
-        const m = w.requested.get(fileId)
-        if (!m || m.resumeKey !== meta.resumeKey || m.size !== meta.size || m.sha256 !== meta.sha256) continue
-        const partial = w.partials.get(fileId)
-        w.pending.delete(fileId)
-        w.accepted.delete(fileId)
-        w.partials.delete(fileId)
-        if (w.pending.size === 0) this.waiting.delete(w.sessionId)
-        return { fileId, partial }
-      }
+      const fileId = filesByResendKey(w).get(resendKey(meta))?.find((id) => w.pending.has(id))
+      if (fileId === undefined) continue
+      const partial = w.partials.get(fileId)
+      w.pending.delete(fileId)
+      w.accepted.delete(fileId)
+      w.partials.delete(fileId)
+      if (w.pending.size === 0) this.waiting.delete(w.sessionId)
+      return { fileId, partial }
     }
     return null
   }
@@ -656,6 +663,25 @@ export class SessionManager {
     this.transferId = null
     if (s) this.endReceipts(s.sessionId, this.now())
   }
+}
+
+/** The same for a file and its resend (transfer-chat::REQ-014/AC-04) */
+function resendKey({ resumeKey, size, sha256 }: FileMeta): string {
+  return JSON.stringify([resumeKey, size, sha256])
+}
+
+/** A resend looks for each of its files, and there may be 30,000 on either side */
+function filesByResendKey(s: Session): Map<string, string[]> {
+  if (!s.byResendKey) {
+    s.byResendKey = new Map()
+    for (const [fileId, meta] of s.requested) {
+      const key = resendKey(meta)
+      const same = s.byResendKey.get(key)
+      if (same) same.push(fileId)
+      else s.byResendKey.set(key, [fileId])
+    }
+  }
+  return s.byResendKey
 }
 
 function uploadKey(sessionId: string, fileId: string): string {

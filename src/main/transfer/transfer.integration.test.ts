@@ -85,6 +85,10 @@ describe('文件收发(集成)', () => {
   // Called when an upload request reaches the receiver
   let onUpload: () => void
   let autoAcceptImpl: (files: PrepareUploadRequest['files']) => boolean
+  // Called for each file of an accepted request whose sender resumes
+  let onClaim: () => void
+  // How far the receiver's clock runs ahead, in ms
+  let ahead: number
   // 控制接收方"弹框"决策
   let askImpl: (req: PrepareUploadRequest) => Promise<string[] | false>
   // The received files the receiver reported as failed, with the reason
@@ -93,12 +97,14 @@ describe('文件收发(集成)', () => {
   beforeEach(async () => {
     recvDir = mkdtempSync(join(tmpdir(), 'transfer-recv-'))
     sendDir = mkdtempSync(join(tmpdir(), 'transfer-send-'))
-    sessions = new SessionManager({ now: () => Date.now() })
+    ahead = 0
+    sessions = new SessionManager({ now: () => Date.now() + ahead })
     receivedTexts = []
     registered = []
     told = []
     reached = []
     autoAcceptImpl = () => false // 默认不自动接收
+    onClaim = () => {}
     askImpl = async (req) => Object.keys(req.files) // 默认全接受
     failures = []
 
@@ -119,6 +125,10 @@ describe('文件收发(集成)', () => {
         told.push(info)
       },
       shouldAutoAcceptFiles: (files) => autoAcceptImpl(files),
+      claimKept: async () => {
+        onClaim()
+        return null
+      },
       onAutoAccept: (_files, info) => {
         reached.push(['auto', info.fingerprint])
         told.push(info)
@@ -697,17 +707,54 @@ describe('文件收发(集成)', () => {
     ['a name of more than 4,096 characters', { fileName: 'x'.repeat(4097) }],
     ['no size', { size: undefined }],
     ['a size that is no number', { size: '1' }],
-    ['a size below zero', { size: -1 }]
+    ['a size below zero', { size: -1 }],
+    ['a size that is no whole number', { size: 0.5 }],
+    // The store takes it and then throws whenever the message is read, at every start too
+    ['a size the store cannot give back', { size: 2 ** 53 }]
   ])('a request with a file that has %s is refused, and does not keep the receiver', async (_, odd) => {
     const url = `https://${HOST}:${target.port}/api/localsend/v2/prepare-upload`
     const info = selfInfo('Sender', 'c'.repeat(64))
     const file = { id: 'f', fileName: 'x'.repeat(4096), size: 0, fileType: 'x' }
-    for (const files of [{ f: file, g: { ...file, ...odd } }, { f: file, g: null }]) {
+    for (const files of [{ g: { ...file, ...odd } }, { f: file, g: { ...file, ...odd } }, { g: null }, { f: file, g: null }]) {
       expect((await httpsPostJson(url, { info, files })).status).toBe(400)
     }
     expect(reached).toEqual([])
     askImpl = async () => false
     expect((await httpsPostJson(url, { info: selfInfo('Other', 'd'.repeat(64)), files: { f: file } })).status).toBe(403)
+  })
+
+  const resumable = (count: number, prefix: string): PrepareUploadRequest['files'] =>
+    Object.fromEntries(
+      Array.from({ length: count }, (_, i) => {
+        const id = `${prefix}${i}`
+        return [id, { id, fileName: id, size: 1, fileType: 'x', sha256: 'a'.repeat(64), resumeKey: id }]
+      })
+    )
+
+  // discovery::REQ-006/AC-07
+  test('files are accepted without asking only while no more than 30,000 wait to continue, these included', async () => {
+    const url = `https://${HOST}:${target.port}/api/localsend/v2/prepare-upload`
+    const info = selfInfo('Sender', 'c'.repeat(64))
+    autoAcceptImpl = () => true
+    expect((await httpsPostJson(url, { info, files: resumable(20_000, 'a') })).status).toBe(200)
+    ahead = 60_000
+    expect(sessions.sweep().waiting?.fileIds).toHaveLength(20_000)
+    askImpl = async () => false
+    expect((await httpsPostJson(url, { info, files: resumable(10_001, 'b') })).status).toBe(403)
+    expect((await httpsPostJson(url, { info, files: resumable(10_000, 'b') })).status).toBe(200)
+    expect(reached.map(([path]) => path)).toEqual(['auto', 'ask', 'auto'])
+  })
+
+  test('while what is kept for the files of a request is looked for, the app goes on with other things', async () => {
+    const url = `https://${HOST}:${target.port}/api/localsend/v2/prepare-upload`
+    let [claims, turns] = [0, 0]
+    onClaim = () => {
+      if (claims++ === turns) setImmediate(() => turns++)
+    }
+    const answer = await httpsPostJson(url, { info: selfInfo('Sender', 'c'.repeat(64)), files: resumable(100, 'a') })
+    expect(answer.status).toBe(200)
+    expect(claims).toBe(100)
+    expect(turns).toBeGreaterThan(90)
   })
 
   // discovery::REQ-005/AC-05

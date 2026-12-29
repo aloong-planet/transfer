@@ -53,6 +53,16 @@ describe('a request for many files', () => {
     expect(store.get(shown[count - 1].id)?.status).toBe(status)
   }
 
+  // First, as memory that another case took and freed would hide what this one takes. It took 450 MB with a statement prepared
+  // for each use, and takes some 60
+  test('it takes little memory beside the messages', () => {
+    const req = request(30_000)
+    const before = process.memoryUsage().rss
+    void chat.askUser('t', req, '')
+    chat.respond('t', false)
+    expect((process.memoryUsage().rss - before) / 1e6).toBeLessThan(200)
+  }, 60_000)
+
   test('each step of it is over at once, whichever way it goes', () => {
     const count = 30_000
     const req = request(count)
@@ -81,6 +91,17 @@ describe('a request for many files', () => {
     expect(next.get(asked)?.status).toBe('expired')
     next.close()
   }, 300_000)
+
+  // transfer-chat::REQ-014/AC-04: each file of a resend is looked for by itself
+  test('the bytes kept for each file of a resend are found without reading every message', () => {
+    chat.handleAutoAccept(request(30_000).files, { alias: 'Peer', version: '2.0', fingerprint: 'P' })
+    store.setPartialPath(shown[0].id, '/received/f0.part')
+    store.updateStatus(shown[0].id, 'failed')
+    const started = performance.now()
+    for (let i = 1; i < 3000; i++) expect(store.findKept('P', `f${i}`, 'a', 1)).toBeNull()
+    expect(performance.now() - started).toBeLessThan(LIMIT_MS)
+    expect(store.findKept('P', 'f0', 'a', 1)?.id).toBe(shown[0].id)
+  }, 60_000)
 
   test('a request that cannot be stored whole leaves nothing behind', () => {
     const req = request(3)

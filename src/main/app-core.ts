@@ -20,14 +20,15 @@ import { isDirWritable } from './receive-dir'
 import { sourceError } from './source-error'
 import type { MessageStore } from './db/messages'
 import type { SettingsStore } from './settings'
+import { atMostEvery } from '@shared/at-most-every'
 import type { Message } from '@shared/message'
 import type { PreparingPayload } from '@shared/ipc'
 
 /**
- * How often a second the window gets the device list when devices change it (discovery::REQ-006/AC-03): each time it gets all
- * of it and draws it anew, and any device can make a change with one datagram
+ * The time between two pushes of the device list when devices change it (discovery::REQ-006/AC-03): each time the window gets
+ * all of it and draws it anew, and any device can make a change with one datagram
  */
-const DEVICE_PUSHES = 10
+const DEVICES_PUSH_MS = 100
 /** How many announcements are being answered at once (discovery::REQ-006/AC-04). One left out is announced again in 5 seconds */
 const MOST_REPLIES = 128
 /** How often kept bytes past their 24 hours are looked for while the app runs */
@@ -82,8 +83,7 @@ export class AppCore {
   private pruneTimer: NodeJS.Timeout | null = null
   private sweepTimer: NodeJS.Timeout | null = null
   private keptTimer: NodeJS.Timeout | null = null
-  /** The pushes of the device list in the second that began at `since`, and the one that waits for its end */
-  private readonly pushes = { since: 0, count: 0, next: null as NodeJS.Timeout | null }
+  private readonly devicesChanged = atMostEvery(DEVICES_PUSH_MS, () => this.emitDevices())
   private replies = 0
   /** The bytes kept for received files that no transfer holds (transfer-chat::REQ-013/AC-01) */
   private readonly kept: KeptPartials
@@ -242,25 +242,7 @@ export class AppCore {
       info.port ?? DEFAULT_PORT,
       info.protocol ?? 'https'
     )
-    if (changed) this.devicesChanged()
-  }
-
-  /** Pushes the device list now, or once the second is over that has had its pushes */
-  private devicesChanged(): void {
-    const { pushes } = this
-    if (pushes.next) return
-    const now = Date.now()
-    // Also when the clock was set back
-    if (Math.abs(now - pushes.since) >= 1000) Object.assign(pushes, { since: now, count: 0 })
-    if (pushes.count < DEVICE_PUSHES) {
-      pushes.count++
-      this.emitDevices()
-      return
-    }
-    pushes.next = setTimeout(() => {
-      pushes.next = null
-      this.devicesChanged()
-    }, 1000 - Math.abs(now - pushes.since))
+    if (changed) this.devicesChanged.run()
   }
 
   async start(): Promise<void> {
@@ -427,10 +409,7 @@ export class AppCore {
       clearInterval(this.keptTimer)
       this.keptTimer = null
     }
-    if (this.pushes.next) {
-      clearTimeout(this.pushes.next)
-      this.pushes.next = null
-    }
+    this.devicesChanged.stop()
     this.chat.shutdown() // 挂起 resolver 全部 reject + pending 标 expired(DESIGN §11.2.2)
     this.discovery.stop()
     if (this.server) {

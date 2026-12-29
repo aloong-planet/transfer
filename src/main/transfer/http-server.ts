@@ -18,6 +18,7 @@ import {
   type PartialFile
 } from './receive-file'
 import { stat } from 'node:fs/promises'
+import { setImmediate as nextTurn } from 'node:timers/promises'
 import { extractText } from './text-message'
 import { FILE_LIST_BYTES, requestBodies, SMALL_BODY_BYTES } from './body'
 
@@ -26,7 +27,10 @@ import { FILE_LIST_BYTES, requestBodies, SMALL_BODY_BYTES } from './body'
  * may open one for every file it sends
  */
 const MOST_CONNECTIONS = 2048
-/** Each is a message of its own (discovery::REQ-006/AC-05) */
+/**
+ * Each file of a request is a message of its own (discovery::REQ-006/AC-05). Also how many files may wait to continue and
+ * still be joined by files nobody is asked about (AC-07): they are held for a day
+ */
 const MOST_FILES = 30_000
 /** In UTF-16 code units; no system takes a longer path */
 const LONGEST_FILE_NAME = 4096
@@ -112,6 +116,8 @@ async function takeUpKept(
   // fileIds are the peer's strings: the answer is built from pairs, never by assigning keys of a plain object
   const held: Array<[string, number]> = []
   for (const fileId of accepted) {
+    // There may be thousands, and the app has other things to do meanwhile
+    await nextTurn()
     const meta = Object.hasOwn(files, fileId) ? files[fileId] : undefined
     let partial: PartialFile | null | undefined = null
     if (meta) {
@@ -187,11 +193,14 @@ export interface ReceivedCancel {
   stoppedAt: number
 }
 
-/** Whether it tells what a file's message is made of (discovery::REQ-006/AC-06) */
+/**
+ * Whether it tells what a file's message is made of (discovery::REQ-006/AC-06). The size is a safe integer because node:sqlite
+ * stores a larger one and then throws at each reading of the message, so that the app shows no messages any more
+ */
 function isFileMeta(value: unknown): boolean {
   if (typeof value !== 'object' || value === null) return false
   const { fileName, size } = value as Partial<Record<keyof FileMeta, unknown>>
-  return typeof fileName === 'string' && fileName.length <= LONGEST_FILE_NAME && typeof size === 'number' && size >= 0
+  return typeof fileName === 'string' && fileName.length <= LONGEST_FILE_NAME && Number.isSafeInteger(size) && Number(size) >= 0
 }
 
 export function createHttpServer(deps: HttpServerDeps): FastifyInstance {
@@ -272,7 +281,7 @@ export function createHttpServer(deps: HttpServerDeps): FastifyInstance {
 
     // ── 自动接收(DESIGN §11.2):文件全部满足阈值 → 跳过询问,直接 accept 全部 ──
     let accepted: string[] | false
-    if (deps.shouldAutoAcceptFiles?.(body.files)) {
+    if (deps.sessions.waitingFiles + metas.length <= MOST_FILES && deps.shouldAutoAcceptFiles?.(body.files)) {
       deps.onAutoAccept?.(body.files, body.info) // 入库 recv accepted 消息
       accepted = Object.keys(body.files)
     } else {

@@ -1,11 +1,14 @@
-import { useEffect, useLayoutEffect, useState, useRef, useCallback } from 'react'
+import { memo, useEffect, useLayoutEffect, useMemo, useReducer, useState, useRef, useCallback } from 'react'
 import { shouldStickToBottom, shouldAutoScrollOnNewMessage } from './scroll-stick'
+import { earlierDrawn, firstDrawn, MessageList } from './message-list'
+import { textParts } from './text-parts'
 import { placeMenu } from './menu-placement'
 import { useLongPress } from './long-press'
 import { isUnchangedCommit } from './alias-edit'
 import type { RemoteDevice } from '@shared/types'
 import { isImageFile } from '@shared/ipc'
 import { pickImageItemIndices } from '@shared/clipboard-image'
+import { atMostEvery } from '@shared/at-most-every'
 import { eventToAccelerator, acceleratorRejectReason } from '@shared/accelerator'
 import { addUnread, removeUnread, shouldCountUnread, totalUnread } from '@shared/unread'
 import { OFFLINE_KEEP_PRESETS } from '@shared/offline-keep'
@@ -59,6 +62,9 @@ import { fmtDuration, fmtSpeed, nextSpeed, type SpeedSample } from './transfer-s
 /** 传输进度快照:messageId → 已传/总字节 + 实时速度(不落库,仅内存)。bps 为 null = 还算不出 */
 type ProgressMap = Record<string, { sent: number; total: number; bps: number | null; elapsedMs: number | null }>
 
+/** The time between two drawings of messages that arrive or change (transfer-chat::REQ-018); the first is drawn at once */
+const REDRAW_MS = 100
+
 type ThemePref = 'system' | 'light' | 'dark'
 
 /**
@@ -94,7 +100,11 @@ export function App(): JSX.Element {
   const [identity, setIdentity] = useState<IdentityInfo | null>(null)
   const [devices, setDevices] = useState<RemoteDevice[]>([])
   const [peer, setPeer] = useState<string | null>(null) // 选中对端 fingerprint
-  const [messages, setMessages] = useState<UiMessage[]>([])
+  // Held outside the state: each change would copy it, and one request may bring thousands
+  const messages = useRef(new MessageList()).current
+  const [drawing, draw] = useReducer((n: number) => n + 1, 0)
+  // Drawing each of thousands of messages as it comes, only to take it away for the next, took more than a gigabyte
+  const redraw = useRef(atMostEvery(REDRAW_MS, draw)).current
   const [progress, setProgress] = useState<ProgressMap>({})
   /** Sent files being read for their hash before their request goes out (transfer-chat::REQ-017); not stored */
   const [preparing, setPreparing] = useState<ReadonlySet<string>>(() => new Set())
@@ -151,8 +161,6 @@ export function App(): JSX.Element {
   peerRef.current = peer
   viewRef.current = view
   focusedRef.current = focused
-  // 已见过的消息 id(幂等判定"是否新消息",用于未读累加;不受 StrictMode 双调影响)
-  const seenIdsRef = useRef<Set<string>>(new Set())
   // The messages now counted as unread, and their peer: one that leaves the conversation leaves the count
   const countedRef = useRef<Map<string, string>>(new Map())
 
@@ -160,10 +168,10 @@ export function App(): JSX.Element {
   useEffect(() => {
     window.transfer.getIdentity().then(setIdentity)
     window.transfer.listDevices().then(setDevices)
-    // 历史消息入列并登记 id,避免后续同 id upsert 被误判为"新消息"计未读
+    // 历史消息入列,避免后续同 id upsert 被误判为"新消息"计未读
     window.transfer.listMessages().then((ms) => {
-      ms.forEach((m) => seenIdsRef.current.add(m.id))
-      setMessages(ms)
+      messages.addStored(ms)
+      redraw.run()
     })
     window.transfer.getAutoAccept().then(setAuto)
 
@@ -172,39 +180,30 @@ export function App(): JSX.Element {
       window.transfer.onMessageUpserted((m) => {
         // 未读累加放在 updater **之外**:updater 必须是纯函数,React(尤其 StrictMode)会
         // 双调它 → 若在里面 setUnread 会累加两次("发 1 条显示 2"的 bug)。
-        // 用 seenIdsRef 幂等判定"是否首次见到该 id",不受调用次数影响。
-        const isNew = !seenIdsRef.current.has(m.id)
-        if (isNew) {
-          seenIdsRef.current.add(m.id)
-          if (
-            shouldCountUnread({
-              direction: m.direction,
-              isNew: true,
-              windowFocused: focusedRef.current,
-              view: viewRef.current,
-              currentPeer: peerRef.current,
-              msgPeer: m.peerFp
-            })
-          ) {
-            countedRef.current.set(m.id, m.peerFp)
-            setUnread((u) => addUnread(u, m.peerFp))
-          }
+        const { isNew, dropped } = messages.put(m)
+        if (
+          shouldCountUnread({
+            direction: m.direction,
+            isNew,
+            windowFocused: focusedRef.current,
+            view: viewRef.current,
+            currentPeer: peerRef.current,
+            msgPeer: m.peerFp
+          })
+        ) {
+          countedRef.current.set(m.id, m.peerFp)
+          setUnread((u) => addUnread(u, m.peerFp))
         }
-        setMessages((prev) => {
-          const i = prev.findIndex((x) => x.id === m.id)
-          if (i >= 0) {
-            const next = prev.slice()
-            next[i] = m
-            return next
-          }
-          return [...prev, m].sort((a, b) => a.createdAt - b.createdAt)
-        })
+        // They stay counted: a finished received message is never removed from its conversation
+        for (const id of dropped) countedRef.current.delete(id)
+        redraw.run()
         // 消息进入终态 → 清理残留状态(失败/拒绝/超时不会有完成进度帧)
         if (isTerminal(m.status)) clearTransferState(m.id)
       }),
       // A message left the list: a failed one sent again, or a waiting one its resend took over
       window.transfer.onMessageRemoved((id) => {
-        setMessages((prev) => prev.filter((x) => x.id !== id))
+        messages.remove(id)
+        redraw.run()
         clearTransferState(id)
         const counted = countedRef.current.get(id)
         if (counted !== undefined) {
@@ -244,10 +243,13 @@ export function App(): JSX.Element {
         setFocused(f) // 驱动清零 effect(聚焦到正在看的会话时清未读)
       })
     ]
-    return () => unsubs.forEach((u) => u())
+    return () => {
+      unsubs.forEach((u) => u())
+      redraw.stop()
+    }
     // clearTransferState 是 useCallback([]),引用恒定 —— 列进来只为依赖完整,不会让本 effect 重跑
-    // (重跑意味着退订再订阅一遍全部 IPC 监听)
-  }, [clearTransferState])
+    // (重跑意味着退订再订阅一遍全部 IPC 监听);messages、redraw 同理,是同一个对象
+  }, [clearTransferState, messages, redraw])
 
   // 同步"当前聊天对象"给 main(决定截图"发聊天"可用性,§4.3)。
   // 仅聊天视图下的选中 peer 才算活跃对象;下载页/未选设备时为 null。
@@ -272,7 +274,9 @@ export function App(): JSX.Element {
   }, [unread])
 
   // 选中对端的消息(按对端 fingerprint 过滤)
-  const peerMessages = peer ? messages.filter((m) => m.peerFp === peer) : []
+  // As of the last drawing: the window may draw for another reason in between
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const peerMessages = useMemo(() => (peer ? messages.of(peer) : []), [messages, peer, drawing])
 
   return (
     <div style={S.app}>
@@ -681,6 +685,11 @@ function Chat(props: {
   const stickRef = useRef(true)
   const [atBottom, setAtBottom] = useState(true)
   const [hasNewBelow, setHasNewBelow] = useState(false)
+  // The first message drawn while the user is scrolled up (firstDrawn); the scroll handler reads what is drawn now
+  const [from, setFrom] = useState<string | null>(null)
+  const first = firstDrawn(messages, from)
+  const drawnRef = useRef({ messages, first })
+  drawnRef.current = { messages, first }
 
   const jumpToBottom = useCallback(() => {
     const el = scrollRef.current
@@ -699,6 +708,11 @@ function Chat(props: {
       stickRef.current = stuck
       setAtBottom(stuck)
       if (stuck) setHasNewBelow(false) // 滚回底部即视为已看到
+      const { messages, first } = drawnRef.current
+      const earlier = !stuck && first > 0 && el.scrollTop < el.clientHeight
+      // Messages added above leave what the user sees in its place (scroll anchoring), except at the very top
+      if (earlier && el.scrollTop === 0) el.scrollTop = 1
+      setFrom(stuck ? null : (messages[earlier ? earlierDrawn(messages, first) : first]?.id ?? null))
     }
     const repin = (): void => {
       if (stickRef.current) el.scrollTo({ top: el.scrollHeight })
@@ -718,7 +732,8 @@ function Chat(props: {
 
   // 新消息到达:自己发的无条件滚;收到的只在已贴底时滚,否则只亮"有新消息"圆点,
   // 不打断正在翻历史的用户(判据见 shouldAutoScrollOnNewMessage)。
-  const lastDirection = messages.length ? messages[messages.length - 1].direction : null
+  const last = messages.at(-1)
+  const lastDirection = last?.direction ?? null
   useEffect(() => {
     const el = scrollRef.current
     if (!el || !lastDirection) return
@@ -730,9 +745,10 @@ function Chat(props: {
     } else {
       setHasNewBelow(true)
     }
-    // 依赖只取条数:同一条消息的状态更新(pending→done)不该再次触发滚动
+    // 依赖只取最后一条的 id:同一条消息的状态更新(pending→done)不该再次触发滚动;
+    // 取条数的话,窗口丢掉旧消息(MessageList)也会触发,把正在翻历史的用户拉到底部
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [messages.length])
+  }, [last?.id])
 
   const sendText = useCallback(async () => {
     const trimmed = text.trim()
@@ -810,7 +826,7 @@ function Chat(props: {
         onDrop={onDrop}
       >
         {messages.length === 0 && <div style={S.hint}>{t('chat.noMessages')}</div>}
-        {messages.map((m) => (
+        {messages.slice(first).map((m) => (
           <Bubble key={m.id} msg={m} prog={progress[m.id]} preparing={preparing.has(m.id)} />
         ))}
         {dragging && <div style={S.dropHint}>{t('chat.dropHint')}</div>}
@@ -920,7 +936,8 @@ function Downloads(): JSX.Element {
   )
 }
 
-function Bubble({
+/** Drawn anew only when its own message changes: the window draws for each unread message, hundreds a second when flooded */
+const Bubble = memo(function Bubble({
   msg,
   prog,
   preparing
@@ -939,7 +956,7 @@ function Bubble({
         data-testid="message"
       >
         {msg.type === 'text' ? (
-          <div style={S.text}>{msg.content}</div>
+          <div style={S.text}>{textParts(msg.content ?? '')}</div>
         ) : (
           <FileBubble msg={msg} prog={prog} own={own} />
         )}
@@ -964,7 +981,7 @@ function Bubble({
       </div>
     </div>
   )
-}
+})
 
 /** transfer-chat::US-002: copies a text message's whole text; when it shows is theme.css's .tf-copy-btn */
 function CopyTextButton({ text }: { text: string }): JSX.Element {

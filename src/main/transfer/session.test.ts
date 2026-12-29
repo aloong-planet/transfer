@@ -610,6 +610,17 @@ describe('SessionManager — waiting transfers', () => {
     expect(sm.sweep().waitExpired.map((w) => w.fileIds)).toEqual([['f2']])
   })
 
+  test('files that are alike are taken over one after the other, a cancelled one never', () => {
+    const alike = { resumeKey: 'same', sha256: 'same', size: 5 }
+    accept('1.1.1.1', 'A', { f1: resent('f1', alike), f2: resent('f2', alike), f3: resent('f3', alike) })
+    clock += IDLE
+    sm.sweep()
+    expect(sm.cancelWaiting('f2').kind).toBe('cancelled')
+    expect(sm.takeOverWaiting('A', resent('n1', alike))?.fileId).toBe('f1')
+    expect(sm.takeOverWaiting('A', resent('n2', alike))?.fileId).toBe('f3')
+    expect(sm.takeOverWaiting('A', resent('n3', alike))).toBeNull()
+  })
+
   test('the last waiting file taken over ends its transfer, also when no byte of it was held', () => {
     const r = accept('1.1.1.1', 'A', { f1: resent('f1') })
     clock += IDLE

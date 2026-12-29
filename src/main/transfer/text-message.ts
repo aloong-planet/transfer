@@ -19,7 +19,8 @@ export const MAX_RECV_PREVIEW_BYTES = 64 * 1024
 export function isTextMessage(files: Record<string, FileMeta>): boolean {
   const values = Object.values(files)
   if (values.length !== 1) return false
-  const { fileType, preview } = values[0]
+  // A peer may name anything as a file, null included
+  const { fileType, preview }: Partial<FileMeta> = values[0] ?? {}
   return (fileType === 'text' || fileType === 'text/plain') && typeof preview === 'string'
 }
 

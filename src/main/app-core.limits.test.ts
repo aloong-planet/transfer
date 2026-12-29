@@ -46,17 +46,21 @@ describe('AppCore, flooded', () => {
   const device = (i: number, port = 53317): DeviceInfo => ({ alias: `d${i}`, version: '2.0', fingerprint: `fp-${i}`, port, protocol: 'https' })
 
   // discovery::REQ-006/AC-03
-  test('the window gets the device list at most ten times a second, and the last change within that second', () => {
+  test('the window gets the device list at most ten times a second, and the last change with the next one', () => {
     vi.useFakeTimers()
     for (let i = 0; i < 300; i++) heard.handleDevice(device(i), '192.168.1.5')
-    expect(pushes).toHaveLength(10)
-    vi.advanceTimersByTime(1000)
-    expect(pushes).toHaveLength(11)
-    expect(pushes[10]).toHaveLength(300)
+    // The first is not kept waiting
+    expect(pushes.map((list) => list.length)).toEqual([1])
+    vi.advanceTimersByTime(100)
+    expect(pushes.map((list) => list.length)).toEqual([1, 300])
     vi.advanceTimersByTime(60_000)
-    expect(pushes).toHaveLength(11)
+    expect(pushes).toHaveLength(2)
+    for (let i = 0; i < 1000; i++) {
+      heard.handleDevice(device(i % 300, i), '192.168.1.5')
+      vi.advanceTimersByTime(1)
+    }
+    expect(pushes.length - 2).toBeLessThanOrEqual(11)
     // The user's own change does not wait
-    for (let i = 300; i < 400; i++) heard.handleDevice(device(i), '192.168.1.5')
     const before = pushes.length
     core.setRemoteAlias('fp-0', 'Study')
     expect(pushes).toHaveLength(before + 1)
@@ -68,7 +72,7 @@ describe('AppCore, flooded', () => {
     for (let i = 0; i < 20; i++) heard.handleDevice(device(i), '192.168.1.5')
     await core.stop()
     vi.advanceTimersByTime(5000)
-    expect(pushes).toHaveLength(10)
+    expect(pushes).toHaveLength(1)
   })
 
   // discovery::REQ-006/AC-04
