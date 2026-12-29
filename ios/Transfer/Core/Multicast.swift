@@ -2,10 +2,9 @@ import Foundation
 
 /// UDP announcements, sent and heard like the desktop's: multicast plus each LAN interface's subnet broadcast (ADR-0006).
 ///
-/// Apple requires the com.apple.developer.networking.multicast entitlement for both on an iPhone and grants it on request.
-/// The app does not have it. On iOS 27.2 its subnet broadcasts go out all the same, which is enough for computers to
-/// answer with a register request, while its multicasts do not (ADR-0026). That is nothing to rely on, so the app also
-/// registers directly with the devices it has saved. The simulator has no such limit and proves nothing about an iPhone.
+/// On an iPhone Apple requires the com.apple.developer.networking.multicast entitlement for both, which the app is signed
+/// with (Config/Transfer.entitlements). A network can still filter them, so the app also registers directly with the
+/// devices it has saved (ADR-0026). The simulator has no such limit and proves nothing about an iPhone.
 final class MulticastDiscovery: @unchecked Sendable {
     private let queue = DispatchQueue(label: "transfer.multicast")
     private var fd: Int32 = -1
