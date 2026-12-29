@@ -161,6 +161,9 @@ export function App(): JSX.Element {
   peerRef.current = peer
   viewRef.current = view
   focusedRef.current = focused
+  // The last message sent to each peer since the window opened, by fingerprint. Told as it comes: which one is the last in the
+  // conversation changes too when a message leaves it
+  const lastSentRef = useRef(new Map<string, string>())
   // The messages now counted as unread, and their peer: one that leaves the conversation leaves the count
   const countedRef = useRef<Map<string, string>>(new Map())
 
@@ -181,6 +184,7 @@ export function App(): JSX.Element {
         // 未读累加放在 updater **之外**:updater 必须是纯函数,React(尤其 StrictMode)会
         // 双调它 → 若在里面 setUnread 会累加两次("发 1 条显示 2"的 bug)。
         const { isNew, dropped } = messages.put(m)
+        if (isNew && m.direction === 'sent') lastSentRef.current.set(m.peerFp, m.id)
         if (
           shouldCountUnread({
             direction: m.direction,
@@ -310,6 +314,7 @@ export function App(): JSX.Element {
               peerAlias={peerAliasOf(devices, peer)}
               online={devices.find((d) => d.info.fingerprint === peer)?.status !== 'offline'}
               messages={peerMessages}
+              lastSentId={lastSentRef.current.get(peer)}
               progress={progress}
               preparing={preparing}
             />
@@ -664,10 +669,12 @@ function Chat(props: {
   peerAlias: string
   online: boolean
   messages: UiMessage[]
+  /** The message sent last from here; undefined when none was since the window opened */
+  lastSentId: string | undefined
   progress: ProgressMap
   preparing: ReadonlySet<string>
 }): JSX.Element {
-  const { peer, peerAlias, online, messages, progress, preparing } = props
+  const { peer, peerAlias, online, messages, lastSentId, progress, preparing } = props
   const { t } = useI18n()
   const [text, setText] = useState('')
   const [dragging, setDragging] = useState(false)
@@ -733,16 +740,13 @@ function Chat(props: {
   // 新消息到达:自己发的无条件滚;收到的只在已贴底时滚,否则只亮"有新消息"圆点,
   // 不打断正在翻历史的用户(判据见 shouldAutoScrollOnNewMessage)。
   const last = messages.at(-1)
-  const lastSent = messages.filter((m) => m.direction === 'sent').at(-1)
-  const seenSentRef = useRef(lastSent)
+  const seenSentRef = useRef(lastSentId)
   useEffect(() => {
     const el = scrollRef.current
-    // Messages are drawn several at a time, so a received one may be the last although the user has just sent one before it.
-    // An older one that is now the last sent, as the one after it was removed, is not new
-    const before = seenSentRef.current
-    const sentNow = lastSent !== undefined && lastSent.id !== before?.id && lastSent.createdAt >= (before?.createdAt ?? 0)
-    seenSentRef.current = lastSent
     if (!el || !last) return
+    // Messages are drawn several at a time, so a received one may be the last although the user has just sent one before it
+    const sentNow = lastSentId !== seenSentRef.current
+    seenSentRef.current = lastSentId
     if (shouldAutoScrollOnNewMessage(sentNow ? 'sent' : 'recv', stickRef.current)) {
       stickRef.current = true
       setAtBottom(true)

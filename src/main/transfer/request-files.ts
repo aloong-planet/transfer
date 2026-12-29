@@ -31,7 +31,7 @@ function readFile(id: string, value: unknown): FileMeta | null {
   if (typeof value !== 'object' || value === null) return null
   const { fileName, size, sha256, resumeKey, fileType } = value as Partial<Record<keyof FileMeta, unknown>>
   if (id.length > LONGEST.id || typeof fileName !== 'string' || fileName.length > LONGEST.fileName || !isSize(size)) return null
-  // LocalSend tells a SHA-256 it has not computed as null
+  // LocalSend's protocol allows null for a SHA-256
   const told = (text: unknown): string | undefined => (typeof text === 'string' ? text : undefined)
   const file = { id, fileName, size, sha256: told(sha256), resumeKey: told(resumeKey) }
   if ((file.sha256?.length ?? 0) > LONGEST.sha256 || (file.resumeKey?.length ?? 0) > LONGEST.resumeKey) return null

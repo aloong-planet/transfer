@@ -131,6 +131,32 @@ test('a message the user sends scrolls to the bottom also when others arrive wit
   await expect(message(301)).toBeInViewport()
 })
 
+// Files sent together are often stored in the same millisecond
+test('once a sent message left the conversation, a received one does not scroll to the one sent with it', async () => {
+  await arrive(1, 150)
+  await arriveTogether([{ direction: 'sent', content: 'one', createdAt: 200 }])
+  await app.evaluate(({ BrowserWindow }, { upserted, own }) => {
+    const main = BrowserWindow.getAllWindows().find((w) => !w.webContents.getURL().includes('overlay'))!
+    main.webContents.send(upserted, {
+      id: 'twin', type: 'text', direction: 'sent', content: 'two', createdAt: 200, fileName: null, fileSize: null, filePath: null,
+      status: 'failed', errorReason: 'network', transferId: null, durationMs: null, ...own
+    })
+  }, { upserted: EVT.messageUpserted, own: { peerFp: PEER.fingerprint, peerAlias: PEER.alias } })
+  await expect(page.getByText('two', { exact: true })).toBeInViewport()
+  await scrollToTop()
+  await expect(message(1)).toBeInViewport()
+
+  // As when it is sent again and the new one still waits for its turn
+  await app.evaluate(({ BrowserWindow }, removed) => {
+    BrowserWindow.getAllWindows().find((w) => !w.webContents.getURL().includes('overlay'))!.webContents.send(removed, 'twin')
+  }, EVT.messageRemoved)
+  await expect(page.getByText('two', { exact: true })).not.toBeAttached()
+  await arriveTogether([{ direction: 'recv', content: 'message 300', createdAt: 300 }])
+  await expect(message(300)).toBeAttached()
+  await expect(message(1)).toBeInViewport()
+  await expect(message(300)).not.toBeInViewport()
+})
+
 test('the messages another device sends do not move what is read, though earlier ones leave the window for them', async () => {
   await arrive(1, 1499)
   await arrive(1500, 1500, { direction: 'sent' })

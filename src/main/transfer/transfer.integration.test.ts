@@ -761,7 +761,7 @@ describe('文件收发(集成)', () => {
     const more = { id: long, preview: long, metadata: { modified: long }, padding: [[], [], long] }
     const files = {
       a: { ...more, fileName: 'a.bin', size: 1, fileType: 'x', sha256: 'a'.repeat(64), resumeKey: 'k' },
-      // LocalSend tells of what it does not know as null
+      // LocalSend's protocol allows null for a SHA-256
       b: { ...more, fileName: 'b.bin', size: 2, fileType: long, sha256: null, resumeKey: 5 }
     }
     const answer = await httpsPostJson(`https://${HOST}:${target.port}/api/localsend/v2/prepare-upload`, { info: selfInfo('Sender', 'c'.repeat(64)), files })

@@ -80,7 +80,7 @@ Applies to: the desktop app.
 - discovery::REQ-006/AC-05: A file request that names more than 30,000 files is answered 413; one of exactly 30,000 is taken.
 - discovery::REQ-006/AC-06: A file request is answered 400 when, of one of its files, the `fileName` is not a string, the `size` is not a whole number from 0 to 9,007,199,254,740,991, or a text is too long: more than 4,096 characters for the `fileName`, 1,024 for the id and 128 for the `sha256` and the `resumeKey` ([transfer-chat, Implementation Decisions](transfer-chat.md)), counted in UTF-16 code units. A request refused under this or discovery::REQ-006/AC-05 shows nothing and opens no session.
 - discovery::REQ-006/AC-07: A file request is asked about, even where [transfer-chat::REQ-008/AC-02](transfer-chat.md) receives it without asking, when its files and those of the requests whose transfers wait for their connection ([transfer-chat::REQ-012](transfer-chat.md)) are more than 30,000 together. A request that waits counts with all its files, also those that have arrived.
-- discovery::REQ-006/AC-08: Of what a file request tells of a file, only its id, `fileName`, `size`, `fileType`, `sha256` and `resumeKey` are kept while its transfer goes on or waits. A `sha256` or `resumeKey` that is not a string reads as missing.
+- discovery::REQ-006/AC-08: Of what a file request tells of a file, only its id, `fileName`, `size`, `fileType`, `sha256` and `resumeKey` are kept while its transfer goes on or waits. A `sha256` or `resumeKey` that is not a string reads as missing, as does a `fileType` that is not a string or is longer than 128 characters.
 
 ## 失败模式与边界穷举
 
