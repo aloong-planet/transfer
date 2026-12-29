@@ -26,10 +26,20 @@ Also found: two negative checks slept a fixed 200 ms and then asserted that noth
 - Negative checks wait for a **witness**: a datagram that must be handled (sent after the one under test from the same socket, or the reply itself reaching `onDevice`) before asserting that something did not happen.
 - Throttles in tests are **paced against the clock** (release each chunk when the bytes so far are due), never by summing per-chunk delays.
 
+## Later: three more causes, seen on GitHub's Linux runners
+
+| Test | What happened | What was done |
+|---|---|---|
+| app-core end-to-end (`ECONNREFUSED 127.0.0.1:56336` or `:56340`; `expected 57319 to be 57318`) | The fixed test ports lay in the range from which the system hands ports to outgoing connections (Linux from 32768, macOS and Windows from 49152). Where one of those held a test's port, AppCore fell back to the next port, as it should, and the test's requests to the port it had asked for were refused. | Fixed test ports lie below 32768. |
+| upload-idle slow transfer (`upload timeout`, about 2 s in, when the whole body had been handed over) | The kernel's socket buffers grow by themselves, on Linux to several MB (inferred from when it failed, not measured). Everything in them is already sent as far as the sender can see; at 8 MB/s more than 4 MB of it takes the receiver longer than the 500 ms threshold. | Sender and receiver are joined in memory, with no kernel buffers between them. |
+| resume, slow resumed upload (the file shown waiting a second time) | The receiver judged idleness by the wall clock with a 300 ms threshold. The gaps between bytes measure at most 50 ms, so only a stall of the machine explains it; the stall itself was not observed. | In the slow phase the receiver's clock moves only with the bytes let through. |
+
+The thresholds are unchanged. With the sender's or the receiver's activity mark removed from the code, the test for it still fails.
+
 ## How to measure it next time
 
 - Repeat the full suite (`vitest run --reporter=json --outputFile=…`) ten times and compare per-test durations with the budgets; one green run says nothing.
 - Widen the test timeout temporarily to see true durations instead of the cut-off.
 - Inside a wait, record both the elapsed time and `perf_hooks.monitorEventLoopDelay().max`: a long wait with a small loop delay means the event is late, not the process.
 - For multicast, compare a long-lived socket with freshly created ones on the same machine at the same time.
-- Two suites on one machine collide on the fixed test ports (multicast 55317; app-core 56000, 56317–56321 and 57317); exclude those files from the second suite when generating load.
+- Two suites on one machine collide on the fixed test ports (multicast 25317; app-core 26000, 26317–26342 and 27317); exclude those files from the second suite when generating load.

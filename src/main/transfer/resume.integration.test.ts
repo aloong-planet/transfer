@@ -128,9 +128,10 @@ async function startReceiver(
 }
 
 /** A TCP proxy from 127.0.0.1 to the receiver that can cut every connection and refuse new ones */
-async function startProxy(toPort: number): Promise<{ port: number; cut: () => void; restore: () => void; slow: (ms: number) => void }> {
+async function startProxy(toPort: number): Promise<{ port: number; cut: () => void; restore: () => void; slow: (ms: number, onChunk?: () => void) => void }> {
   let refusing = false
   let delayMs = 0
+  let onSlowChunk = (): void => {}
   const sockets = new Set<net.Socket>()
   const server = net.createServer((client) => {
     if (refusing) return void client.destroy()
@@ -148,6 +149,7 @@ async function startProxy(toPort: number): Promise<{ port: number; cut: () => vo
       if (delayMs === 0) return void upstream.write(chunk)
       client.pause()
       setTimeout(() => {
+        onSlowChunk()
         upstream.write(chunk)
         client.resume()
       }, delayMs)
@@ -168,8 +170,9 @@ async function startProxy(toPort: number): Promise<{ port: number; cut: () => vo
     restore: () => {
       refusing = false
     },
-    slow: (ms) => {
+    slow: (ms, onChunk = () => {}) => {
       delayMs = ms
+      onSlowChunk = onChunk
     }
   }
 }
@@ -224,13 +227,14 @@ function uploadPath(sessionId: string, fileId: string, token: string): string {
  * Sends `big` (and `small`, when given, which arrives first) through a proxy that cuts once the receiver
  * holds 300 KB of `big`; resolves once the receiver shows `big` waiting.
  */
-async function sendAndBreak(opts: { waitMaxMs?: number; small?: boolean; ask?: boolean } = {}) {
+async function sendAndBreak(opts: { waitMaxMs?: number; small?: boolean; ask?: boolean; sessions?: SessionManager } = {}) {
   const big = randomBytes(8 * 1024 * 1024)
   const bigPath = writeTemp('big.bin', big)
   let proxy: Awaited<ReturnType<typeof startProxy>> | null = null
   let cut = false
   const r = await startReceiver({
     waitMaxMs: opts.waitMaxMs,
+    sessions: opts.sessions,
     ask: opts.ask,
     onProgress: (id, received) => {
       if (cut || id !== 'big' || received < 300_000 || (opts.small && !r.done.has('small'))) return
@@ -381,17 +385,23 @@ describe('a broken transfer waits and continues (transfer-chat::REQ-012)', () =>
   })
 
   test('a slow resumed upload longer than the idle timeout is not stopped (ADR-0020)', async () => {
-    const { r, proxy, big, bigPath, sessionId, token } = await sendAndBreak()
+    // From the slow phase on, the receiver's clock moves only with the bytes: 50 ms for each chunk the proxy lets
+    // through. A machine that stalls for IDLE_MS cannot make a flowing upload look idle, and one whose bytes do not
+    // count as activity still passes IDLE_MS within a few chunks.
+    let slowClock: number | null = null
+    const sessions = new SessionManager({ now: () => slowClock ?? Date.now(), idleTimeoutMs: IDLE_MS, waitMaxMs: 60_000 })
+    const { r, proxy, big, bigPath, sessionId, token } = await sendAndBreak({ sessions })
     proxy.restore()
-    proxy.slow(40)
+    slowClock = Date.now()
+    proxy.slow(10, () => (slowClock! += 50))
     const t = target('127.0.0.1', proxy.port, r.fingerprint)
     const held = await queryOffset(t, sessionId, 'big', token)
     if (held.kind !== 'held') throw new Error('expected held')
     // the rest of the file through the slowed proxy, at least IDLE_MS several times over
     writeFileSync(bigPath, big)
-    const started = Date.now()
+    const started = slowClock
     expect(await uploadFrom(t, sessionId, 'big', token, bigPath, held.offset)).toEqual({ kind: 'done' })
-    expect(Date.now() - started).toBeGreaterThan(IDLE_MS * 3)
+    expect(slowClock - started).toBeGreaterThan(IDLE_MS * 3)
     expect(r.waiting).toEqual(['big'])
     expect(sha256(readFileSync(r.done.get('big')!))).toBe(sha256(big))
   }, 30_000)
