@@ -7,10 +7,10 @@
 // - That a GIF moves in the full-size view is not watched: the case checks that the view is given the file as it is.
 // - That another app gets the file Copy File put on the clipboard is not driven here: on macOS it was checked once with a
 //   sandboxed reader, on Windows clipboard-file.test.ts pastes it with the shell.
-// - That a picture made to be slow does not keep the window from painting can fail only on a computer whose GPU Chromium
-//   uses, which CI's Linux is not: there every canvas is drawn in its own page anyway. On one of GitHub's Macs, with the
-//   canvas on the GPU, the window took 10 seconds to paint; as it is, 0.1. Not looked at on Windows, where a screenshot of a hidden
-//   window may never be taken, whatever is decoded.
+// - That a picture made to be slow does not keep the window from painting is looked at on macOS only. On Linux and Windows
+//   a screenshot of a hidden window may never be taken, whatever is decoded (tried on GitHub's machines); nor can it fail
+//   on a computer without a GPU, where every canvas is drawn in its own page anyway. On one of GitHub's Macs, with the
+//   canvas on the GPU, the window took 10 seconds to paint; as it is, 0.1.
 // - That a full size over a limit leaves the thumbnail and the clipboard alone (group I) is held in two halves: the queue
 //   remembers a stopped picture for its size only (decode-queue.test.ts), and a copy that gets no picture writes nothing
 //   (image-copy.spec.ts). Showing both at once needs a picture that takes 3 GB.
@@ -404,7 +404,7 @@ test.describe.serial('image formats', () => {
     await app.evaluate(async ({ webContents }) => {
       const own = webContents.getAllWebContents().find((contents) => contents.getURL() === 'app://picture/')!
       const gone = new Promise((resolve) => own.once('render-process-gone', resolve))
-      own.forcefullyCrashRenderer()
+      process.kill(own.getOSProcessId(), 'SIGKILL')
       await gone
     })
     await setSentinel('after the page has died')
@@ -490,7 +490,7 @@ test.describe.serial('image formats', () => {
     await openChatWith(app, page, HOSTILE)
     await expect(page.getByText('slow.svg')).toBeVisible()
     // Well inside the time the picture is given, the window still paints at once
-    for (let i = 0; i < 5 && process.platform !== 'win32'; i++) {
+    for (let i = 0; i < 5 && MAC; i++) {
       const asked = Date.now()
       await page.screenshot()
       expect(Date.now() - asked, 'the window is not held up').toBeLessThan(2_000)

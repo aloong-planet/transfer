@@ -9,7 +9,7 @@
 // Everything a picture costs has to be spent in that process. A canvas is drawn by the GPU process by default, which every
 // window shares: work queued there goes on after the page has been ended, and no window can paint meanwhile.
 // `willReadFrequently` keeps the canvas in the page.
-import { app, session, WebContentsView, type Session } from 'electron'
+import { app, session, WebContentsView, type Session, type WebContents } from 'electron'
 import { readFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { decodeQueue, DecoderStopped, MEMORY_LIMIT_BYTES, TIME_LIMIT_MS, WATCH_MS, type PictureSize } from './decode-queue'
@@ -137,8 +137,15 @@ function endPage(busy = false): void {
   const contents = page?.view.webContents
   page = null
   if (!contents || contents.isDestroyed()) return
-  if (busy) contents.forcefullyCrashRenderer()
+  if (busy) kill(contents)
   contents.close()
+}
+
+function kill(contents: WebContents): void {
+  if (process.platform !== 'linux') return contents.forcefullyCrashRenderer()
+  // There it is a real crash: the system may write the process's memory to the disk, and the process lasts until then
+  const pid = contents.getOSProcessId()
+  if (pid) process.kill(pid, 'SIGKILL') // 0, when it has just ended, would be Transfer itself
 }
 
 /** What the page's process holds. Electron tells it on macOS and Windows; from source Transfer also runs on Linux */
