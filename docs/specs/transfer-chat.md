@@ -201,6 +201,7 @@ On the desktop:
 - transfer-chat::REQ-020/AC-01: The stream shows the newest messages of a chat, as many as come to no more than 200 messages and 200,000 characters of texts and file names, in UTF-16 code units, and always the newest one. When the user scrolls up to within a view's height of the first, as many earlier ones again are added above it, and what the user sees stays in its place. This ends at 2,000 messages or 2,000,000 characters, counted from the newest. At the bottom (transfer-chat::REQ-004/AC-01) only the newest are left again.
 - transfer-chat::REQ-020/AC-02: Of all chats together, the window holds 2,000 messages, and drops any only when there are 200 more. A message that is pending, being transferred or waiting is not counted and never dropped. The oldest of the longest chats go first. What the window drops stays stored.
 - transfer-chat::REQ-020/AC-03: Of messages that arrive or change, the first is shown at once and those that follow together, at most every 0.1 seconds. The window goes on answering the user while thousands arrive, and with any text section E allows, one with no place to break a line included.
+- transfer-chat::REQ-020/AC-04: A window that opens takes only the newest 200 messages of all chats together from the store; scrolling up (transfer-chat::REQ-020/AC-01) reads no older ones from it.
 
 ## 失败模式与边界穷举
 
@@ -329,6 +330,7 @@ On the desktop:
 | 状态是无约束文本列 | 读到**联合类型之外**的值(用户装过新版本写了库、再降级回旧版)必须优雅降级:集合归属写成覆盖每个成员的查表并收敛成布尔,映射查表要带兜底 | 〔测〕 |
 | 应用退出 | 挂起中的确认全部拒绝 + 库里待定消息标记过期,否则发送方要等到协议默认超时(以天计) | 〔测〕 |
 | Files dropped anywhere on the window but the message list, or a link or text dropped anywhere but a text field | Nothing happens: nothing is sent and the window stays where it is; the message list still receives a drop, and text or a link dropped into a text field is inserted (electron-security::CON-002) | 〔测〕 with drops made in the page; a real drop from the desktop is not measured (electron-security, Testing Decisions) |
+| 时间相同(同一毫秒)的几条消息 | 会话里按存入的先后排,重启前后一样 | 〔测〕 |
 
 ### I. Image context menu and copy
 
@@ -340,7 +342,7 @@ On the desktop:
 | Sent image whose original the user later moved or deleted | Sent files point at the user's own path, so this is the deleted case above. Sent screenshots and pasted images point at the app's internal copy, which is kept, so they still copy — a sent image copies through the menu like a received one |
 | An image made to take all the time or the memory there is, such as an SVG whose elements repeat each other without limit | transfer-chat::REQ-019/AC-04. The window stays usable meanwhile. Other images, and a copy, wait until it has been stopped. It is not decoded again until the app is restarted or the file changes |
 | An image whose thumbnail shows but whose full size goes over a limit of [electron-security::CON-007](electron-security.md) | The thumbnail stays, and 复制图片 leaves the clipboard as it was. A click opens nothing, unless the view is given the file itself (electron-security::CON-007/AC-05) |
-| Many images | Those that wait for their turn are decoded from the newest to the oldest. An image the user clicks or copies, and those of a conversation opened meanwhile, come before them |
+| Many images | Those that wait for their turn are decoded from the newest to the oldest. An image the user clicks or copies, and those of a conversation opened meanwhile, come before them. So do those of the earlier messages that scrolling up adds (transfer-chat::REQ-020/AC-01) |
 | The file is moved or deleted after 复制文件 | Pasting gives no file: the clipboard refers to the file and does not hold it |
 | EXIF orientation 2–8 (mirror, 180°, 90° either way, transpose, transverse) | transfer-chat::US-001/AC-05, transfer-chat::REQ-001/AC-01 |
 | No EXIF, orientation 1, 0 or above 8, truncated or malformed EXIF | Treated as stored; never an error |
