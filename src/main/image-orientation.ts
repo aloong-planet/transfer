@@ -1,5 +1,5 @@
-// EXIF orientation for images copied from the chat and for their thumbnails (spec transfer-chat,
-// US-001/AC-05 and REQ-001).
+// EXIF orientation for images copied from the chat and for their thumbnails (transfer-chat::US-001/AC-05 and
+// transfer-chat::REQ-001).
 //
 // Electron's nativeImage decodes JPEG pixels as stored and ignores the EXIF orientation tag, while the
 // renderer's <img> (the full-size view) applies it — measured 2026-10-22 on Electron 35: a 200x100 JPEG
@@ -32,6 +32,23 @@ export function readJpegOrientation(bytes: Uint8Array): Orientation {
     const end = Math.min(p + 2 + len, bytes.length)
     if (marker === 0xe1 && isExifHeader(bytes, start, end)) return readTiffOrientation(bytes, start + 6, end)
     p += 2 + len
+  }
+  return 1
+}
+
+/**
+ * The orientation in a PNG's `eXIf` chunk, or 1. Read only from the PNGs that heif.ts gets from the system, which leaves a
+ * picture's turn to this tag; a PNG in the chat is shown as stored (spec boundary group I).
+ */
+export function readPngOrientation(bytes: Uint8Array): Orientation {
+  if (bytes.length < 8 || bytes[0] !== 0x89 || bytes[1] !== 0x50) return 1
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+  for (let p = 8; p + 8 <= bytes.length; ) {
+    const length = view.getUint32(p)
+    const type = String.fromCharCode(...bytes.subarray(p + 4, p + 8))
+    if (type === 'IDAT') return 1 // sips writes the tag before the picture data
+    if (type === 'eXIf') return readTiffOrientation(bytes, p + 8, Math.min(p + 8 + length, bytes.length))
+    p += 12 + length
   }
   return 1
 }

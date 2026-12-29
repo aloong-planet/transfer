@@ -78,12 +78,14 @@ export const CMD = {
   showInFolder: 'message:showInFolder',
   /** Whether "Show in Folder" is offered for a sent message that ended without arriving because it is a text sent as a file (its .txt is then the only copy of the text) */
   canShowUnfinishedTextFile: 'message:canShowUnfinishedTextFile',
-  /** 取图片消息缩略图 dataURL(png/jpg 可生成;拿不到返回 null → UI 回退文件图标) */
+  /** 取图片消息缩略图 dataURL(解不开返回 null → UI 回退文件行) */
   getThumbnail: 'message:getThumbnail',
   /** 图片"另存为":弹系统对话框把原图复制到用户选定位置,返回保存路径或 null(取消) */
   saveImageAs: 'message:saveImageAs',
   /** Copy an image message to the clipboard as an image (turned upright by its EXIF orientation); leaves the clipboard alone when the file can't be read or decoded */
   copyImage: 'message:copyImage',
+  /** Copy a message's file itself to the clipboard, for an image that cannot be decoded; false when it is not there now */
+  copyFile: 'message:copyFile',
   /** 取图片原图 dataURL(app 内居中弹层看大图用);拿不到返回 null */
   getImageDataUrl: 'message:getImageDataUrl',
   getAutoAccept: 'settings:getAutoAccept',

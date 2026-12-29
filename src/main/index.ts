@@ -1,7 +1,7 @@
 // First, before anything of Transfer loads: a packaged build refuses launch inputs here (ADR-0024)
 import './launch-guard'
-import { join, basename, extname } from 'node:path'
-import { copyFile, readFile } from 'node:fs/promises'
+import { join, basename } from 'node:path'
+import { copyFile } from 'node:fs/promises'
 import { existsSync, mkdirSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import {
@@ -12,10 +12,8 @@ import {
   Menu,
   shell,
   clipboard,
-  nativeImage,
   nativeTheme,
-  protocol,
-  type NativeImage
+  protocol
 } from 'electron'
 import {
   CMD,
@@ -56,7 +54,8 @@ import { createUpdates, type Updates } from './updates'
 import { APP_HOST, registerAppProtocol } from './app-protocol'
 import { t, setMainLang, getMainLang, resolveSystemEffective } from './i18n'
 import { systemLocale } from './system-locale'
-import { orientBitmap, readJpegOrientation, thumbnailFit } from './image-orientation'
+import { fullSizeDataUrl, fullSizeImage, thumbnailDataUrl } from './chat-image'
+import { copyFileToClipboard } from './clipboard-file'
 import {
   resolveReceiveDir,
   chooseDir,
@@ -115,47 +114,6 @@ protocol.registerSchemesAsPrivileged([
     }
   }
 ])
-
-// 聊天缩略图宽度(px):够清晰又小(几十KB)
-const THUMB_WIDTH = 180
-
-/** 按扩展名给图片 mime(拼原图 dataURL 用) */
-function imageMime(path: string): string {
-  const ext = extname(path).toLowerCase()
-  const map: Record<string, string> = {
-    '.png': 'image/png',
-    '.jpg': 'image/jpeg',
-    '.jpeg': 'image/jpeg',
-    '.gif': 'image/gif',
-    '.webp': 'image/webp',
-    '.bmp': 'image/bmp',
-    '.svg': 'image/svg+xml'
-  }
-  return map[ext] ?? 'image/png'
-}
-
-/**
- * Decodes an image file the way the full-size view shows it: a JPEG is turned by its EXIF orientation,
- * which nativeImage ignores (see image-orientation.ts). Null when the file can't be read or decoded —
- * nativeImage reads PNG and JPEG only.
- * With `fitWidth`, the result is downscaled to that width — before turning, which keeps it cheap.
- */
-async function decodeUpright(path: string, fitWidth?: number): Promise<NativeImage | null> {
-  let bytes: Buffer
-  try {
-    bytes = await readFile(path)
-  } catch {
-    return null
-  }
-  let img = nativeImage.createFromBuffer(bytes)
-  if (img.isEmpty()) return null
-  const orientation = readJpegOrientation(bytes)
-  if (fitWidth) img = img.resize(thumbnailFit(orientation, fitWidth))
-  if (orientation === 1) return img
-  const { width, height } = img.getSize()
-  const out = orientBitmap(img.toBitmap(), width, height, orientation)
-  return nativeImage.createFromBitmap(out.data, { width: out.width, height: out.height })
-}
 
 // 单实例锁:一次只运行一个实例,第二个实例聚焦已有窗后退出。
 // 锁基于 userData 目录(Electron 源码级),故必须排在上面 setPath 之后——
@@ -462,17 +420,10 @@ function registerIpc(): void {
     const msg = store?.get(messageId)
     return msg ? canShowUnfinishedTextFile(msg, sentTextsDir()) : false
   })
-  // 图片缩略图:nativeImage 生成小图 dataURL(仅 PNG/JPEG 可靠;GIF/WEBP/非图片返回 null → UI 回退图标)
+  // Null when the picture cannot be read or decoded: the message then shows its file row (transfer-chat::REQ-019)
   handle(CMD.getThumbnail, async (_e, messageId: string): Promise<string | null> => {
     const msg = store?.get(messageId)
-    if (!msg?.filePath) return null
-    try {
-      // upright like the full-size view (spec REQ-001); null = unsupported format or unreadable
-      const img = await decodeUpright(msg.filePath, THUMB_WIDTH)
-      return img ? img.toDataURL() : null
-    } catch {
-      return null
-    }
+    return msg?.filePath ? thumbnailDataUrl(msg.filePath) : null
   })
   // 图片另存为:弹系统对话框,把原图(filePath)复制到用户选定位置。
   handle(CMD.saveImageAs, async (_e, messageId: string): Promise<string | null> => {
@@ -484,23 +435,21 @@ function registerIpc(): void {
     return r.filePath
   })
   // Copy an image to the clipboard as pixels only (no file reference), upright. A file that is gone or
-  // no longer decodes leaves the clipboard as it was; there is no feedback either way (spec US-001).
+  // no longer decodes leaves the clipboard as it was; there is no feedback either way (transfer-chat::US-001).
   handle(CMD.copyImage, async (_e, messageId: string): Promise<void> => {
     const msg = store?.get(messageId)
-    if (!msg?.filePath) return
-    const img = await decodeUpright(msg.filePath)
+    const img = msg?.filePath ? await fullSizeImage(msg.filePath) : null
     if (img) clipboard.writeImage(img)
   })
-  // 取原图 dataURL(app 内居中弹层看大图):fs 读原文件按扩展名拼 mime,支持所有图片格式。
+  // Copy the file itself, for an image that cannot be decoded and so has no pixels to copy (transfer-chat::REQ-019/AC-05)
+  handle(CMD.copyFile, async (_e, messageId: string): Promise<boolean> => {
+    const msg = store?.get(messageId)
+    return msg?.filePath ? copyFileToClipboard(msg.filePath) : false
+  })
+  // 取原图 dataURL(app 内居中弹层看大图)
   handle(CMD.getImageDataUrl, async (_e, messageId: string): Promise<string | null> => {
     const msg = store?.get(messageId)
-    if (!msg?.filePath) return null
-    try {
-      const buf = await readFile(msg.filePath)
-      return `data:${imageMime(msg.filePath)};base64,${buf.toString('base64')}`
-    } catch {
-      return null
-    }
+    return msg?.filePath ? fullSizeDataUrl(msg.filePath) : null
   })
   handle(CMD.getAutoAccept, (): AutoAcceptSettings => {
     return settings!.getAutoAccept()

@@ -65,6 +65,8 @@ const api = {
     ipcRenderer.invoke(CMD.saveImageAs, messageId),
   /** Copy the image to the clipboard (upright, pixels only); no result — copying gives no feedback */
   copyImage: (messageId: string): Promise<void> => ipcRenderer.invoke(CMD.copyImage, messageId),
+  /** Copy the message's file itself to the clipboard; whether it is there now */
+  copyFile: (messageId: string): Promise<boolean> => ipcRenderer.invoke(CMD.copyFile, messageId),
   /** 取原图 dataURL(居中弹层看大图);拿不到返回 null */
   getImageDataUrl: (messageId: string): Promise<string | null> =>
     ipcRenderer.invoke(CMD.getImageDataUrl, messageId),
