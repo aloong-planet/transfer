@@ -622,7 +622,8 @@ describe('文件收发(集成)', () => {
     }
   })
 
-  // discovery::REQ-005: the limit is not for files, nor is one ever read as JSON. LocalSend up to 1.17 names the file's type
+  // discovery::REQ-005: the limit is not for files, nor is one ever read as JSON. LocalSend up to 1.17 names the file's type.
+  // Each is alone in its request, as a text message is: a text file without its text is no message (transfer-chat section E)
   test.each([
     ['data.json', 'application/json', '{"rows":[1,2,3]}'],
     ['broken.json', 'application/json', '{"rows": // a comment'],
@@ -632,11 +633,20 @@ describe('文件收发(集成)', () => {
     const base = `https://${HOST}:${target.port}/api/localsend/v2`
     const body = Buffer.from(text)
     const meta = { id: 'f', fileName, size: body.length, fileType, sha256: sha256(body) }
-    const other = { id: 'other', fileName: 'other.bin', size: 1, fileType: 'application/octet-stream' }
-    const answer = await httpsPostJson(`${base}/prepare-upload`, { info: selfInfo('LocalSend', 'c'.repeat(64)), files: { f: meta, other } })
+    const answer = await httpsPostJson(`${base}/prepare-upload`, { info: selfInfo('LocalSend', 'c'.repeat(64)), files: { f: meta } })
+    expect(answer.status).toBe(200)
     const { sessionId, files } = (await answer.json()) as { sessionId: string; files: Record<string, string> }
     expect(await httpsPostBytes(`${base}/upload?sessionId=${sessionId}&fileId=f&token=${files.f}`, body, fileType)).toBe(200)
     expect(readFileSync(join(recvDir, fileName)).equals(body)).toBe(true)
+    expect(reached).toEqual([['ask', 'c'.repeat(64)]])
+  })
+
+  // transfer-chat section E: as LocalSend sends one
+  test.each(['Hello', ''])('a text/plain file with its text, "%s", is a text message', async (preview) => {
+    const files = { f: { id: 'f', fileName: 'f.txt', size: preview.length, fileType: 'text/plain', preview } }
+    const url = `https://${HOST}:${target.port}/api/localsend/v2/prepare-upload`
+    expect((await httpsPostJson(url, { info: selfInfo('LocalSend', 'c'.repeat(64)), files })).status).toBe(204)
+    expect(reached).toEqual([['text', 'c'.repeat(64)]])
   })
 
   // discovery::REQ-005: the answer of a device that merely announced itself is read too

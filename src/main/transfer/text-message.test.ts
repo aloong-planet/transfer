@@ -20,18 +20,23 @@ function fm(partial: Partial<FileMeta>): Record<string, FileMeta> {
 }
 
 describe('isTextMessage', () => {
-  test('单个 fileType=text → 是', () => {
-    expect(isTextMessage(fm({ fileType: 'text' }))).toBe(true)
-    expect(isTextMessage(fm({ fileType: 'text/plain' }))).toBe(true)
+  test('单个 fileType=text,带正文 → 是', () => {
+    expect(isTextMessage(fm({ fileType: 'text', preview: 'x' }))).toBe(true)
+    expect(isTextMessage(fm({ fileType: 'text/plain', preview: 'x' }))).toBe(true)
+  })
+  // transfer-chat section E: a .txt file from LocalSend
+  test('a text file without its text is a file', () => {
+    expect(isTextMessage(fm({ fileType: 'text/plain' }))).toBe(false)
+    expect(isTextMessage(fm({ fileType: 'text/plain', preview: null as unknown as undefined }))).toBe(false)
   })
   test('非 text 类型 → 否', () => {
-    expect(isTextMessage(fm({ fileType: 'image/png' }))).toBe(false)
-    expect(isTextMessage(fm({ fileType: 'application/octet-stream' }))).toBe(false)
+    expect(isTextMessage(fm({ fileType: 'image/png', preview: 'x' }))).toBe(false)
+    expect(isTextMessage(fm({ fileType: 'application/octet-stream', preview: 'x' }))).toBe(false)
   })
   test('多文件 → 否(即便都是 text)', () => {
     const files = {
-      a: { id: 'a', fileName: 'a.txt', size: 1, fileType: 'text' as const },
-      b: { id: 'b', fileName: 'b.txt', size: 1, fileType: 'text' as const }
+      a: { id: 'a', fileName: 'a.txt', size: 1, fileType: 'text' as const, preview: 'a' },
+      b: { id: 'b', fileName: 'b.txt', size: 1, fileType: 'text' as const, preview: 'b' }
     }
     expect(isTextMessage(files)).toBe(false)
   })
@@ -43,6 +48,9 @@ describe('isTextMessage', () => {
 describe('extractText', () => {
   test('取 preview 正文', () => {
     expect(extractText(fm({ preview: '你好世界' }))).toBe('你好世界')
+  })
+  test('an empty text is a text', () => {
+    expect(extractText(fm({ preview: '' }))).toBe('')
   })
   test('非文本消息 → null', () => {
     expect(extractText(fm({ fileType: 'image/png', preview: 'x' }))).toBeNull()

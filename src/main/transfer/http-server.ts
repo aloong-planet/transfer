@@ -17,7 +17,7 @@ import {
   type PartialFile
 } from './receive-file'
 import { stat } from 'node:fs/promises'
-import { isTextMessage, extractText } from './text-message'
+import { extractText } from './text-message'
 import { FILE_LIST_BYTES, requestBodies, SMALL_BODY_BYTES } from './body'
 
 export interface HttpServerDeps {
@@ -233,9 +233,9 @@ export function createHttpServer(deps: HttpServerDeps): FastifyInstance {
     // Checked before the single session (transfer-chat::REQ-016/AC-03): a text never touches it, so it
     // is taken while a request is asked about or files are received, and a pending request from the
     // text's own device is not replaced by it.
-    if (isTextMessage(body.files)) {
-      const text = extractText(body.files)
-      if (text !== null) deps.onTextMessage?.(text, body.info)
+    const text = extractText(body.files)
+    if (text !== null) {
+      deps.onTextMessage?.(text, body.info)
       return reply.code(204).send()
     }
 

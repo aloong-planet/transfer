@@ -131,6 +131,29 @@ final class LoopbackTests: PeerServerDelegate {
         }
     }
 
+    // transfer-chat section E: LocalSend offers a .txt file under the type of a text message, without its text
+    @Test func aTextFileWithoutItsTextIsAFile() async throws {
+        try await withServer { address, _ in
+            let sender = sender(address), data = Data("Some notes".utf8)
+            let answer = try await sender.prepare(data, resumes: false, type: "text/plain")
+            #expect(try await sender.send(sender.request(answer, "POST"), data).statusCode == 200)
+            #expect(try Data(contentsOf: #require(received["f"])) == data)
+            #expect(texts.isEmpty)
+        }
+    }
+
+    // transfer-chat section E: as LocalSend sends one; over 64 KiB it is cut
+    @Test(arguments: [(5, 5), (0, 0), (65_537, 65_536)])
+    func aPlainTextFileWithItsTextIsAText(sent: Int, kept: Int) async throws {
+        try await withServer { address, _ in
+            let text = String(repeating: "a", count: sent)
+            let meta = FileMeta(id: "f", fileName: "f.txt", size: Int64(sent), fileType: "text/plain", preview: text)
+            let answer = try await sender(address).offer(meta)
+            #expect(answer.status == 204)
+            #expect(texts.map(\.utf8.count) == [kept])
+        }
+    }
+
     @Test func refusesAnotherCertificateAndADecline() async throws {
         try await withServer { address, fingerprint in
             await #expect(throws: SendFailure.certificate) {
