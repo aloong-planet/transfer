@@ -340,7 +340,7 @@ An image here is a file with an extension of transfer-chat::REQ-006/AC-01, recei
 | EXIF orientation 2–8 (mirror, 180°, 90° either way, transpose, transverse) | transfer-chat::US-001/AC-05, transfer-chat::REQ-001/AC-01 |
 | No EXIF, orientation 1, 0 or above 8, truncated or malformed EXIF | Treated as stored; never an error |
 | Orientation of a JPEG recorded in XMP only, or of a PNG in an `eXIf` chunk | Not honoured: copied and thumbnailed as stored, also where the full-size view honours it |
-| Very large photo (tens of megapixels) | Copies completely, at full resolution |
+| Very large photo (tens of megapixels) | Copies completely, at full resolution. The window may not answer for some seconds while it is put on the clipboard |
 | Upright portrait taller than 4:3 (e.g. 9:16) | The thumbnail is generated 180 wide, or 1080 high when that is narrower, and shown at most 240 high, scaled down narrower |
 | Image still waiting, transferring, rejected or failed | No thumbnail yet (the file row shows), so no image menu |
 | Right-click before the thumbnail has loaded | The loading placeholder has no menu |

@@ -10,6 +10,7 @@
 // window shares: work queued there goes on after the page has been ended, and no window can paint meanwhile.
 // `willReadFrequently` keeps the canvas in the page.
 import { app, session, WebContentsView, type Session } from 'electron'
+import { readFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { decodeQueue, DecoderStopped, MEMORY_LIMIT_BYTES, TIME_LIMIT_MS, WATCH_MS, type PictureSize } from './decode-queue'
 import { IMAGE_MIME, type ImageKind } from './image-kind'
@@ -22,6 +23,8 @@ const PICTURE = `${PAGE}file`
 const PNG_URL = 'data:image/png;base64,'
 /** How long the page is kept for the next picture */
 const IDLE_MS = 30_000
+/** A page that holds more than this when a picture is done is not kept: what a large one leaves would count for the next */
+const KEEP_BYTES = 512 * 1024 ** 2
 /** The longest side a canvas can have */
 const CANVAS_SIDE = 65_535
 /** The longest side an SVG is drawn at: it may name any size, and has no pixels to lose */
@@ -126,9 +129,20 @@ function endPage(busy = false): void {
   contents.close()
 }
 
+/** What the page's process holds. Electron tells it on macOS and Windows; from source Transfer also runs on Linux */
 function memoryInUse(): number {
   const pid = page?.view.webContents.getOSProcessId()
-  return (app.getAppMetrics().find((process) => process.pid === pid)?.memory.workingSetSize ?? 0) * 1024
+  if (!pid) return 0
+  if (process.platform === 'linux') {
+    try {
+      return Number(/^VmRSS:\s+(\d+) kB/m.exec(readFileSync(`/proc/${pid}/status`, 'utf8'))?.[1] ?? 0) * 1024
+    } catch {
+      return 0 // it has just ended
+    }
+  }
+  const memory = app.getAppMetrics().find((metric) => metric.pid === pid)?.memory
+  // On Windows the working set shrinks when memory runs short; the private bytes do not
+  return Math.max(memory?.workingSetSize ?? 0, memory?.privateBytes ?? 0) * 1024
 }
 
 async function draw(kind: PagePicture, size: PictureSize): Promise<string | null> {
@@ -163,6 +177,7 @@ export function drawInPage(path: string, kind: PagePicture, size: PictureSize): 
       const drawing = draw(kind, size)
       drawing.catch(() => {}) // it fails when its page is ended under it
       const url = await Promise.race([drawing, overLimit])
+      if (memoryInUse() > KEEP_BYTES) endPage()
       return url?.startsWith(PNG_URL) ? Buffer.from(url.slice(PNG_URL.length), 'base64') : null
     } catch (error) {
       endPage(true)
@@ -170,8 +185,7 @@ export function drawInPage(path: string, kind: PagePicture, size: PictureSize): 
     } finally {
       clearInterval(watch)
       served = null
-      idle = setTimeout(endPage, IDLE_MS)
-      idle.unref()
+      if (page) idle = setTimeout(endPage, IDLE_MS).unref()
     }
   })
 }

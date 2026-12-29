@@ -54,7 +54,7 @@ Applies to: the thumbnail and the copy of every GIF, WebP, BMP, SVG and HEIC ima
 
 - electron-security::CON-007/AC-01: A GIF, a WebP, a BMP or an SVG is decoded in a page that belongs to no window and has no access to Transfer's API. Its session is kept in memory and refuses every permission. It loads the image and nothing else: nothing an SVG refers to is fetched, and no script in one runs. An SVG file itself is never loaded in a window, only the picture drawn from it.
 - electron-security::CON-007/AC-02: The work is done in a process that no window needs. The page draws in its own process and not in the GPU process, where work goes on after the page has been ended and keeps every window from painting. A HEIC is converted by the system's `sips`, in a process of its own.
-- electron-security::CON-007/AC-03: The process is ended when a thumbnail takes longer than 10 seconds or more than 2 GB of memory, or the full size, which the user asked for by a click or a copy, longer than 30 seconds or more than 3 GB.
+- electron-security::CON-007/AC-03: The process is ended when a thumbnail takes longer than 10 seconds or more than 2 GB of memory, or the full size, which the user asked for by a click or a copy, longer than 30 seconds or more than 3 GB. A HEIC of more than 200 million pixels is not converted.
 - electron-security::CON-007/AC-04: Quitting Transfer ends the conversion of a HEIC and removes what it has written.
 - electron-security::CON-007/AC-05: The full-size view of a GIF, a WebP or a BMP is given the file itself, so that an animation plays. It opens only from a thumbnail, which was made within the limits of electron-security::CON-007/AC-03.
 

@@ -8,7 +8,12 @@
 // - That another app gets the file Copy File put on the clipboard is not driven here: on macOS it was checked once with a
 //   sandboxed reader, on Windows clipboard-file.test.ts pastes it with the shell.
 // - That a picture made to be slow does not keep the window from painting can fail only on a computer whose GPU Chromium
-//   uses, which CI's Linux is not: there every canvas is drawn in its own page anyway.
+//   uses, which CI's Linux is not: there every canvas is drawn in its own page anyway. On a Mac in CI, with the canvas on
+//   the GPU, the window took 10 seconds to paint; as it is, 0.1. Not looked at on Windows, where a screenshot of a hidden
+//   window may never be taken, whatever is decoded.
+// - That a full size over a limit leaves the thumbnail and the clipboard alone (group I) is held in two halves: the queue
+//   remembers a stopped picture for its size only (decode-queue.test.ts), and a copy that gets no picture writes nothing
+//   (image-copy.spec.ts). A picture that shows the whole of it takes 3 GB.
 //
 // Run on a developer's machine, this file overwrites the real system clipboard, as image-copy.spec.ts does.
 import { execFileSync } from 'node:child_process'
@@ -117,9 +122,11 @@ function slowSvg(): string {
   )
 }
 
-/** A GIF of one colour, 23000 px a side: 360 KB that take over 4 GB to decode, measured with the limit taken away */
-function hugeGif(): Buffer {
-  const side = 23_000
+/**
+ * A square GIF of one colour. With 23000 px a side it is 360 KB that take over 4 GB to decode, measured with the limit
+ * taken away; with 10000 it is 70 KB and takes 0.9 GB.
+ */
+function plainGif(side: number): Buffer {
   const bytes: number[] = []
   let held = 0
   let bits = 0
@@ -228,8 +235,8 @@ const message = (name: string, i: number, peer = { fingerprint: PEER, alias: ALI
 const HOSTILE = { fingerprint: 'e2e-hostile-peer-fingerprint', alias: 'E2E Hostile Peer' }
 
 const SHOWN = ['anim.gif', 'photo.webp', 'turned.webp', 'paint.bmp', 'drawing.svg', 'labels.svg', 'misnamed.heic']
-/** Far from the shape of a thumbnail: five pixels wide, and wider than a canvas gets */
-const ODD = ['tall.svg', 'wide.svg']
+/** Far from the shape or the size of a thumbnail: five pixels wide, wider than a canvas gets, and of 100 megapixels */
+const ODD = ['tall.svg', 'wide.svg', 'big.gif']
 const HEIC = MAC ? ['phone.heic', 'clear.heic'] : []
 const UNSHOWN = ['broken.heic', 'cut.gif', 'gone.webp']
 
@@ -260,6 +267,7 @@ test.describe.serial('image formats', () => {
       `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}"><rect width="100%" height="100%" fill="#f00"/></svg>`)
     writeFileSync(join(files, 'tall.svg'), tall!)
     writeFileSync(join(files, 'wide.svg'), wide!)
+    writeFileSync(join(files, 'big.gif'), plainGif(10_000))
     // The pictures left are encoded by the app's own page
     const encode = (type: string, clear: boolean): Promise<string> =>
       page.evaluate(([mime, w, h, hole]) => {
@@ -351,7 +359,7 @@ test.describe.serial('image formats', () => {
   })
 
   // electron-security::CON-007
-  test('the page that decodes the pictures reaches nothing but the picture, and a new one is opened when it has died', async () => {
+  test('the page that decodes the pictures reaches nothing but the picture; a new one is opened when it has died or holds too much', async () => {
     const inPicturePage = (script: string): Promise<unknown> =>
       app.evaluate(({ webContents }, code) => {
         const own = webContents.getAllWebContents().find((contents) => contents.getURL() === 'app://picture/')!
@@ -379,6 +387,15 @@ test.describe.serial('image formats', () => {
     await setSentinel('after the page has died')
     await copyFromMenu('photo.webp')
     await expect.poll(async () => (await readClipboardOf(app)).width).toBe(W)
+
+    // What a large picture leaves behind would count for the next one
+    const processes = (): Promise<number[]> => app.evaluate(({ webContents }) =>
+      webContents.getAllWebContents().filter((contents) => contents.getURL() === 'app://picture/').map((contents) => contents.getOSProcessId()))
+    const [before] = await processes()
+    expect(before).toBeGreaterThan(0)
+    const big = await page.evaluate((id) => (window as unknown as { transfer: TransferApi }).transfer.getThumbnail(id), 'e2e-format-big.gif')
+    expect(big).toMatch(/^data:image\/png/)
+    expect(await processes()).not.toContain(before)
   })
 
   // transfer-chat::REQ-019/AC-02
@@ -445,12 +462,12 @@ test.describe.serial('image formats', () => {
   test('a picture made to take all the time or the memory there is ends as a file row; the window paints meanwhile, and an ordinary one after it shows', async () => {
     test.setTimeout(90_000)
     writeFileSync(join(files, 'slow.svg'), slowSvg())
-    writeFileSync(join(files, 'huge.gif'), hugeGif())
+    writeFileSync(join(files, 'huge.gif'), plainGif(23_000))
     writeFileSync(join(files, 'after.svg'), svg(''))
     await openChatWith(app, page, HOSTILE)
     await expect(page.getByText('slow.svg')).toBeVisible()
     // Well inside the time the picture is given, the window still paints at once
-    for (let i = 0; i < 5; i++) {
+    for (let i = 0; i < 5 && process.platform !== 'win32'; i++) {
       const asked = Date.now()
       await page.screenshot()
       expect(Date.now() - asked, 'the window is not held up').toBeLessThan(2_000)

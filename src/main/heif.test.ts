@@ -17,12 +17,16 @@ beforeAll(() => {
 })
 afterAll(() => rmSync(folder, { recursive: true, force: true }))
 
-function standIn(alpha: boolean, write: (target: string) => void = (target) => writeFileSync(target, 'converted')) {
+function standIn(
+  alpha: boolean,
+  write: (target: string) => void = (target) => writeFileSync(target, 'converted'),
+  [width, height] = ['4000', '3000']
+) {
   const calls: Array<{ file: string; args: string[] }> = []
   const targets: string[] = []
   const run = async (file: string, args: string[]): Promise<string> => {
     calls.push({ file, args })
-    if (args[0] === '-g') return `${args[2]}\n  hasAlpha: ${alpha ? 'yes' : 'no'}\n`
+    if (args[0] === '-g') return `${args.at(-1)}\n  hasAlpha: ${alpha ? 'yes' : 'no'}\n  pixelWidth: ${width}\n  pixelHeight: ${height}\n`
     targets.push(args.at(-1)!)
     write(args.at(-1)!)
     return ''
@@ -45,7 +49,7 @@ describe('convertHeif', () => {
     expect((await convertHeif(received, 'full', { platform: 'darwin', run: clear.run }))!.mime).toBe('image/png')
     const small = standIn(false)
     expect((await convertHeif(received, 'thumbnail', { platform: 'darwin', run: small.run }))!.mime).toBe('image/png')
-    expect(small.calls.map(({ args }) => args)).toEqual([['-s', 'format', 'png', '-Z', '1080', received, '--out', small.targets[0]]])
+    expect(small.calls[1]!.args).toEqual(['-s', 'format', 'png', '-Z', '1080', received, '--out', small.targets[0]])
   })
 
   it('gives null when the tool fails or writes nothing, and leaves no file of its own behind', async () => {
@@ -60,6 +64,18 @@ describe('convertHeif', () => {
     await convertHeif(received, 'full', { platform: 'darwin', run: working.run })
     for (const target of [failing.targets[0]!, silent.targets[0]!, working.targets[0]!]) {
       expect(existsSync(dirname(target))).toBe(false)
+    }
+  })
+
+  // electron-security::CON-007/AC-03
+  it('converts no picture of more than 200 megapixels, and nothing that names no size', async () => {
+    for (const [sides, converts] of [[['16320', '12240'], true], [['20001', '10000'], false], [['<nil>', '<nil>'], false]] as const) {
+      for (const size of ['thumbnail', 'full'] as const) {
+        const tool = standIn(false, undefined, [...sides])
+        writeFileSync(received, `a picture of ${sides.join(' by ')}, ${size}`)
+        expect((await convertHeif(received, size, { platform: 'darwin', run: tool.run })) !== null, `${sides}, ${size}`).toBe(converts)
+        expect(tool.targets.length, `${sides}, ${size}`).toBe(converts ? 1 : 0)
+      }
     }
   })
 

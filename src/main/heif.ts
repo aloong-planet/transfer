@@ -3,7 +3,8 @@
 //
 // The file is another device's: its path is one argument of the tool, never part of a command line, and it is absolute,
 // so it cannot be read as an option. The tool runs outside the app's process and is ended when it takes too much time or
-// memory: it unpacks the whole picture, 8 bytes a pixel, and a plain picture of 100 megapixels is a file of 50 KB.
+// memory: it unpacks the whole picture, 8 bytes a pixel, and a plain picture of 100 megapixels is a file of 50 KB. The Mac
+// App Store build may not start `ps`, which tells the memory, so what the file says of its size is looked at as well.
 import { execFile } from 'node:child_process'
 import { rmSync } from 'node:fs'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
@@ -13,6 +14,8 @@ import { decodeQueue, DecoderStopped, MEMORY_LIMIT_BYTES, TIME_LIMIT_MS, WATCH_M
 import { THUMB } from './image-orientation'
 
 const SIPS = '/usr/bin/sips'
+/** The largest photo a phone takes, 16320 by 12240. The picture made of a larger one is not worth what it costs */
+const MAX_PIXELS = 200_000_000
 /** Quality of the JPEG an opaque picture becomes at full size; as a PNG a phone photo takes seconds and tens of megabytes */
 const JPEG_QUALITY = '95'
 
@@ -72,7 +75,12 @@ export async function convertHeif(
     try {
       const limits = { timeMs: TIME_LIMIT_MS[size], memoryBytes: MEMORY_LIMIT_BYTES[size] }
       const target = join(folder, 'picture')
-      const png = size === 'thumbnail' || /hasAlpha: yes/.test(await run(SIPS, ['-g', 'hasAlpha', path], limits))
+      const about = await run(SIPS, ['-g', 'hasAlpha', '-g', 'pixelWidth', '-g', 'pixelHeight', path], limits)
+      const side = (name: string): number => Number(new RegExp(`^ *${name}: (\\d+)$`, 'm').exec(about)?.[1])
+      const pixels = side('pixelWidth') * side('pixelHeight')
+      if (Number.isNaN(pixels)) return null // no picture
+      if (pixels > MAX_PIXELS) throw new DecoderStopped()
+      const png = size === 'thumbnail' || /^ *hasAlpha: yes$/m.test(about)
       const format = png ? ['-s', 'format', 'png'] : ['-s', 'format', 'jpeg', '-s', 'formatOptions', JPEG_QUALITY]
       const scale = size === 'thumbnail' ? ['-Z', String(THUMB.height)] : []
       await run(SIPS, [...format, ...scale, path, '--out', target], limits)
