@@ -28,11 +28,13 @@ export const REST_BYTES = MEMORY_BYTES - KEPT_BYTES
 export const MAX_PIXELS = Math.floor(REST_BYTES / 8.4)
 
 /**
- * The most pixels a picture is copied with, by whichever process; with the whole gigabyte, 85 million on macOS and 53 million
- * on Windows. It is set by what a copy takes in Transfer's own process, measured with photos of 30, 48 and 108 megapixels:
- * Electron holds a picture twice while it writes it to the clipboard, and makes a PNG of it and, on Windows, a bitmap besides.
+ * The most pixels a picture is copied with, by whichever process; with the whole gigabyte, 55 million on macOS and 50.5
+ * million on Windows, enough for the photos of a phone's 48 and 50 megapixel cameras. It is set by what a copy takes in
+ * Transfer's own process: Electron holds a picture twice while it writes it to the clipboard, and makes a PNG of it and, on
+ * Windows, a bitmap besides. Of noise, whose PNG is as large as one gets, that was at most 15.6 bytes a pixel on macOS, 14.9
+ * on Linux and 18.5 on Windows (30 to 55 megapixels, 2026-12-30).
  */
-export const COPY_PIXELS = Math.floor(REST_BYTES / ({ darwin: 11, win32: 17.5 }[process.platform as string] ?? 13.5))
+export const COPY_PIXELS = Math.floor(REST_BYTES / (process.platform === 'win32' ? 18.6 : 17))
 
 /**
  * The size of a thumbnail: every one is this wide, clear enough on a dense screen and still a small file. One more than six
@@ -49,6 +51,8 @@ export const VIEW_PIXELS = 25_000_000
 
 /** Files larger than this are not read: a decoder is given the whole file, which counts too */
 export const MAX_FILE_BYTES = MEMORY_BYTES / 8
+/** How often Transfer's own process may hold the file while the page draws it: as read, and as Chromium's Blob */
+export const FILE_COPIES = 2
 
 export const WATCH_MS = 100
 

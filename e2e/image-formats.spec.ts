@@ -175,7 +175,9 @@ const message = (name: string, i: number): Parameters<MessageStore['insert']>[0]
   createdAt: 1_760_000_000_000 + i * 1000
 })
 
-const SHOWN = ['anim.gif', 'photo.webp', 'turned.webp', 'paint.bmp', 'drawing.svg', 'labels.svg', 'misnamed.heic']
+/** Without the last two bytes, as a download that broke off leaves them */
+const SHORT = ['short.png', 'short.jpg']
+const SHOWN = ['anim.gif', 'photo.webp', 'turned.webp', 'paint.bmp', 'drawing.svg', 'labels.svg', 'misnamed.heic', ...SHORT]
 /** Far from the shape of a thumbnail: five pixels wide, and wider than a canvas gets */
 const ODD = ['tall.svg', 'wide.svg']
 /** SVGs whose width and height name no size: what the root says, and the size of the copy */
@@ -234,6 +236,10 @@ test.describe.serial('image formats', () => {
     const webp = Buffer.from(await encode('image/webp', false), 'base64')
     writeFileSync(join(files, 'photo.webp'), webp)
     writeFileSync(join(files, 'turned.webp'), webpAskingToBeTurned(webp))
+    for (const name of SHORT) {
+      const type = name.endsWith('png') ? 'image/png' : 'image/jpeg'
+      writeFileSync(join(files, name), Buffer.from(await encode(type, false), 'base64').subarray(0, -2))
+    }
     if (MAC) {
       // Red left, blue right as stored, tagged to be turned a quarter clockwise: red on top, blue at the bottom
       const jpeg = injectMetadata(Buffer.from(await encode('image/jpeg', false), 'base64'), phoneMetadata(6))
@@ -259,7 +265,7 @@ test.describe.serial('image formats', () => {
   })
 
   // transfer-chat::REQ-019/AC-01, transfer-chat::REQ-019/AC-03, transfer-chat::REQ-019/AC-06
-  test('GIF, WebP, BMP and SVG show as pictures, a GIF as its first frame, whatever the file is called', async () => {
+  test('GIF, WebP, BMP and SVG show as pictures, a GIF as its first frame, whatever the file is called; so do a PNG and a JPEG cut short', async () => {
     for (const name of SHOWN) {
       expect(await drawn(name), name).toEqual({ w: 180, h: 120, colours: ['red', 'blue', expect.any(String)] })
     }

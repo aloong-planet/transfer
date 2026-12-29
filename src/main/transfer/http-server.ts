@@ -1,9 +1,9 @@
 // 接收方 HTTP server(Fastify,见 docs/DESIGN §1.1、§5)
 //
 // 事实层(DESIGN §1.4):upload 是裸二进制,用 addContentTypeParser 交出 request.raw
-// pipe 落盘,不用 @fastify/multipart;该路由绕过 bodyLimit。
+// pipe 落盘,不用 @fastify/multipart。其他请求的 JSON 由 body.ts 读,有上限(discovery::REQ-005)。
 
-import Fastify, { type FastifyInstance } from 'fastify'
+import Fastify, { type FastifyContentTypeParser, type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify'
 import { EP, isPeerFingerprint } from '@shared/protocol'
 import type { DeviceInfo, FileMeta, PrepareUploadRequest } from '@shared/types'
 import { SessionManager, type StoppedFiles, type SweepResult } from './session'
@@ -18,6 +18,7 @@ import {
 } from './receive-file'
 import { stat } from 'node:fs/promises'
 import { isTextMessage, extractText } from './text-message'
+import { FILE_LIST_BYTES, requestBodies, SMALL_BODY_BYTES } from './body'
 
 export interface HttpServerDeps {
   sessions: SessionManager
@@ -175,19 +176,19 @@ export interface ReceivedCancel {
   stoppedAt: number
 }
 
-/** The longest text is 32 KB, and ten thousand files with long names are 5 MB (discovery::REQ-005) */
-const MAX_JSON_BYTES = 8 * 1024 * 1024
-
 export function createHttpServer(deps: HttpServerDeps): FastifyInstance {
   // HTTPS:自签名证书(PEM 字符串直传,免写盘)。https 字段透传给 Node tls.createServer。
-  const app = Fastify({
-    https: { key: deps.tls.key, cert: deps.tls.cert },
-    // A JSON body is held in memory whole before a route sees it, so before anyone is asked. An upload is not: it is streamed
-    bodyLimit: MAX_JSON_BYTES
-  })
+  const app = Fastify({ https: { key: deps.tls.key, cert: deps.tls.cert }, bodyLimit: SMALL_BODY_BYTES })
 
-  // upload 是裸二进制:注册一个不解析的 parser,交出 request.raw(DESIGN §1.4)
-  app.addContentTypeParser('*', (_req, _payload, done) => done(null, undefined))
+  // Only JSON is read, by body.ts and not by Fastify; a body of any other type is left alone
+  const readRequest = requestBodies()
+  const parseJson = app.getDefaultJsonParser('error', 'error')
+  const leaveAlone: FastifyContentTypeParser = (_req, _payload, done) => done(null, undefined)
+  app.removeAllContentTypeParsers()
+  app.addContentTypeParser('*', leaveAlone)
+  app.addContentTypeParser('application/json', (req, payload, done) => {
+    readRequest(payload, req.routeOptions.bodyLimit).then((text) => parseJson(req, text, done), done)
+  })
 
   // GET /info — 调试/发现
   app.get(EP.info, async () => deps.selfInfo())
@@ -215,7 +216,7 @@ export function createHttpServer(deps: HttpServerDeps): FastifyInstance {
   })
 
   // POST /prepare-upload — 元数据 + 意图协商(挂起等弹框)
-  app.post(EP.prepareUpload, async (req, reply) => {
+  app.post(EP.prepareUpload, { bodyLimit: FILE_LIST_BYTES }, async (req, reply) => {
     const body = req.body as PrepareUploadRequest
     // discovery::REQ-004/AC-03
     if (
@@ -297,7 +298,7 @@ export function createHttpServer(deps: HttpServerDeps): FastifyInstance {
   })
 
   // POST /upload?sessionId=&fileId=&token= — 裸二进制;with `Upload-Offset`, the file from that byte on (ADR-0028)
-  app.post(EP.upload, async (req, reply) => {
+  const receiveUpload = async (req: FastifyRequest, reply: FastifyReply): Promise<FastifyReply> => {
     const q = uploadQuery(req.query as Record<string, string | undefined>)
     if (!q) {
       return reply.code(400).send({ message: 'Missing query params' })
@@ -394,6 +395,12 @@ export function createHttpServer(deps: HttpServerDeps): FastifyInstance {
     } finally {
       done()
     }
+  }
+  // A file is never read as JSON, whatever type the sender gives it: LocalSend up to 1.17 gives the file's own
+  app.register(async (uploads) => {
+    uploads.removeAllContentTypeParsers()
+    uploads.addContentTypeParser('*', leaveAlone)
+    uploads.post(EP.upload, receiveUpload)
   })
 
   // HEAD /upload?sessionId=&fileId=&token= — how many bytes are held for a file (ADR-0028)

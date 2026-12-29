@@ -81,7 +81,7 @@ describe('decodeQueue', () => {
   })
 
   // electron-security::CON-007/AC-03, electron-security::CON-007/AC-06, electron-security::CON-007/AC-07. The figures are for a computer with 4 GB of memory or more
-  it('has limits that keep one picture within 1 GB, and let a photo of 48 megapixels be copied', () => {
+  it('has limits that keep one picture within 1 GB, and let a photo of 50 megapixels be copied', () => {
     const memory = Math.min(1024 ** 3, totalmem() / 4)
     expect(MEMORY_BYTES).toBe(memory)
     expect(REST_BYTES + KEPT_BYTES).toBe(memory)
@@ -89,7 +89,7 @@ describe('decodeQueue', () => {
     if (memory < 1024 ** 3) return
     expect(MAX_PIXELS).toBeGreaterThan(108_600_000)
     expect(MAX_PIXELS).toBeLessThan(112_000_000)
-    expect(COPY_PIXELS).toBeGreaterThan(50_000_000)
+    expect(COPY_PIXELS).toBeGreaterThan(8192 * 6144)
   })
 
   it('gives null for a file that is gone, without decoding', async () => {

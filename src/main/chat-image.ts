@@ -11,20 +11,22 @@ import { readFile } from 'node:fs/promises'
 import { setFlagsFromString } from 'node:v8'
 import { runInNewContext } from 'node:vm'
 import type { FullSizeImage } from '@shared/ipc'
-import { COPY_PIXELS, decodeQueue, fileKey, VIEW_PIXELS } from './decode-queue'
+import { COPY_PIXELS, decodeQueue, FILE_COPIES, fileKey, VIEW_PIXELS } from './decode-queue'
 import { convertHeif, type ConvertedPicture } from './heif'
 import { IMAGE_MIME, imageKind, type ImageKind } from './image-kind'
+import { storedPixels, type StoredPixels } from './image-size'
 import { orientBitmap, readJpegOrientation, readPngOrientation, thumbnailFit, type Orientation } from './image-orientation'
 import { drawInPage } from './picture-page'
 
 const inTurn = decodeQueue()
 
 /** How many pixels each picture has, by its file: learnt when its thumbnail was made */
-const pixelsOf = new Map<string, number>()
+const pixelsOf = new Map<string, StoredPixels>()
 
 /** The picture's thumbnail as a PNG data URL, an animation as its first frame; null when it cannot be read or decoded */
 export function thumbnailDataUrl(path: string): Promise<string | null> {
   return inTurn(path, 'thumbnail', async (end) => {
+    collect()
     const file = await readPicture(path)
     if (!file) return null
     if (file.kind === 'heif') {
@@ -32,7 +34,7 @@ export function thumbnailDataUrl(path: string): Promise<string | null> {
       return converted && (upright(converted.bytes, tagOf(converted), 'thumbnail')?.toDataURL() ?? null)
     }
     const drawn = await drawInPage(file, 'thumbnail', end)
-    if (drawn && file.kind !== 'svg') pixelsOf.set(file.key, drawn.pixels)
+    if (drawn && file.kind !== 'svg') pixelsOf.set(file.key, { own: drawn.pixels, all: file.pixels?.all ?? drawn.pixels })
     return drawn && dataUrl(drawn)
   })
 }
@@ -44,11 +46,15 @@ export function thumbnailDataUrl(path: string): Promise<string | null> {
  */
 export async function fullSizePicture(path: string): Promise<FullSizeImage | null> {
   const key = await fileKey(path).catch(() => null)
-  if (key && (pixelsOf.get(key) ?? Infinity) <= VIEW_PIXELS) return forWindow(await readPicture(path))
+  if (key && (pixelsOf.get(key)?.all ?? Infinity) <= VIEW_PIXELS) return forWindow(await readPicture(path))
   return inTurn(path, 'view', async (end) => {
+    collect()
     const file = await readPicture(path)
-    if (file?.kind === 'heif') return forWindow(await convertHeif(path, 'view', end))
-    return forWindow(file && (await drawInPage(file, 'view', end)))
+    if (file?.kind !== 'heif') return forWindow(file && (await drawInPage(file, 'view', end)))
+    const converted = await convertHeif(path, 'view', end)
+    if (converted?.mime !== 'image/jpeg') return forWindow(converted)
+    const pixels = storedPixels(converted.bytes, 'jpeg')
+    return forWindow(pixels.all <= VIEW_PIXELS ? converted : await drawInPage({ ...converted, pixels }, 'view', end))
   })
 }
 
@@ -58,36 +64,39 @@ const forWindow = (picture: FullSizeImage | null): FullSizeImage | null =>
 /** Puts the picture on the clipboard, upright. One that cannot be read or decoded leaves the clipboard as it was */
 export async function copyPicture(path: string): Promise<void> {
   await inTurn(path, 'full', async (end) => {
-    const written = await copy(path, end)
-    if (written) freeDecoded(written)
+    collect()
+    await copy(path, end)
+    collect()
     return null
   })
 }
 
-/** Gives the size of the picture that was decoded here for it */
-async function copy(path: string, end: number): Promise<Size | null> {
+async function copy(path: string, end: number): Promise<void> {
+  const image = await decodeToCopy(path, end)
+  if (!image) return
+  collect() // the file, and what the picture was turned from
+  clipboard.writeImage(image)
+  leaves(sizeInMemory(image.getSize()))
+}
+
+/** The picture to put on the clipboard; null when there is none, or when it is there already */
+async function decodeToCopy(path: string, end: number): Promise<NativeImage | null> {
   const file = await readPicture(path)
   if (!file) return null
   if (file.kind === 'heif') {
     const converted = await convertHeif(path, 'full', end)
-    return converted && write(upright(converted.bytes, tagOf(converted), 'full'))
+    return converted && upright(converted.bytes, tagOf(converted), 'full')
   }
-  if ((file.kind === 'png' || file.kind === 'jpeg') && (pixelsOf.get(file.key) ?? Infinity) <= COPY_PIXELS) {
-    return write(upright(file.bytes, readJpegOrientation(file.bytes), 'full'))
+  if ((file.kind === 'png' || file.kind === 'jpeg') && (pixelsOf.get(file.key)?.own ?? Infinity) <= COPY_PIXELS) {
+    const image = upright(file.bytes, readJpegOrientation(file.bytes), 'full')
+    if (image) return image // there is none of a JPEG that is cut short, of which the page draws what is there
   }
   const drawn = await drawInPage(file, 'full', end)
   if (!drawn) return null
-  if (process.platform !== 'darwin') return write(nativeImage.createFromBuffer(drawn.bytes))
+  leaves(drawn.bytes.length)
+  if (process.platform !== 'darwin') return nativeImage.createFromBuffer(drawn.bytes)
   clipboard.writeBuffer('public.png', drawn.bytes) // writeImage would make a PNG of the picture there, and this is one
   return null
-}
-
-function write(image: NativeImage | null): Size | null {
-  if (!image) return null
-  const size = image.getSize()
-  freeDecoded(size) // what it was turned from
-  clipboard.writeImage(image)
-  return size
 }
 
 interface PictureFile {
@@ -95,6 +104,7 @@ interface PictureFile {
   kind: ImageKind
   mime: string
   bytes: Buffer<ArrayBuffer>
+  pixels?: StoredPixels
 }
 
 /** The file with what kind of picture it is; null when it is none that is shown, or cannot be read */
@@ -103,8 +113,10 @@ async function readPicture(path: string): Promise<PictureFile | null> {
     const key = await fileKey(path)
     if (!key) return null
     const bytes = await readFile(path)
+    leaves(FILE_COPIES * bytes.length)
     const kind = imageKind(bytes, path)
-    return kind && { key, kind, mime: IMAGE_MIME[kind], bytes }
+    const pixels = kind === 'png' || kind === 'jpeg' ? storedPixels(bytes, kind) : undefined
+    return kind && { key, kind, mime: IMAGE_MIME[kind], bytes, pixels }
   } catch {
     return null
   }
@@ -122,7 +134,9 @@ function upright(bytes: Buffer, orientation: Orientation, size: 'thumbnail' | 'f
   if (orientation === 1) return decodeStored(bytes, orientation, size)
   const turned = turn(bytes, orientation, size)
   if (!turned) return null
-  freeDecoded(turned)
+  leaves(turned.data.length) // the stored one
+  collect()
+  leaves(turned.data.length)
   return nativeImage.createFromBitmap(turned.data, turned)
 }
 
@@ -131,15 +145,10 @@ function turn(bytes: Buffer, orientation: Orientation, size: 'thumbnail' | 'full
   const image = decodeStored(bytes, orientation, size)
   if (!image) return null
   const { width, height } = image.getSize()
-  let left = 0
   const read = (top: number, count: number): Buffer => {
-    // The rows read before are garbage by now. V8 may keep all of them till the end, which is the picture once more
-    if (left > GARBAGE_PIXELS) {
-      freeDecoded({ width, height })
-      left = 0
-    }
-    left += width * count
-    return image.crop({ x: 0, y: top, width, height: count }).toBitmap()
+    const rows = image.crop({ x: 0, y: top, width, height: count }).toBitmap()
+    leaves(rows.length)
+    return rows
   }
   return orientBitmap(read, width, height, orientation)
 }
@@ -148,22 +157,30 @@ function turn(bytes: Buffer, orientation: Orientation, size: 'thumbnail' | 'full
 function decodeStored(bytes: Buffer, orientation: Orientation, size: 'thumbnail' | 'full'): NativeImage | null {
   const image = nativeImage.createFromBuffer(bytes)
   if (image.isEmpty()) return null
-  return size === 'thumbnail' ? image.resize(thumbnailFit(orientation, image.getSize())) : image
+  if (size === 'full') return image
+  leaves(sizeInMemory(image.getSize()))
+  return image.resize(thumbnailFit(orientation, image.getSize()))
 }
 
-/** A picture of fewer pixels takes less than 64 MB, and can wait until V8 collects its garbage */
-const LARGE_PIXELS = 16_000_000
-/** What may be left of a large one while it is turned: 32 MB */
-const GARBAGE_PIXELS = 8_000_000
+const sizeInMemory = ({ width, height }: Size): number => width * height * 4
+
+let garbage = 0
 let collectGarbage: (() => void) | undefined
 
+/** Counts what nothing needs any more, or not after this picture */
+function leaves(bytes: number): void {
+  garbage += bytes
+}
+
 /**
- * Frees a large picture of this size that nothing refers to any more, now: one of 48 megapixels takes 0.2 GB, copying one
- * that has to be turned makes four of it, and V8 frees them some time later. It can be asked by this flag only, which is
- * set for this process alone and when it is first needed.
+ * Frees what pictures have left behind, once that is 64 MB, and nothing refers to any more: V8 would do it some time later,
+ * and a photo of 48 megapixels that has to be turned leaves 0.8 GB. V8 can be asked by this flag only, which is set for this
+ * process alone and when it is first needed. The caller holds nothing of it: what a function that still runs has in a
+ * variable is not freed.
  */
-function freeDecoded({ width, height }: Size): void {
-  if (width * height < LARGE_PIXELS) return
+function collect(): void {
+  if (garbage < 64 * 1024 ** 2) return
+  garbage = 0
   if (!collectGarbage) {
     setFlagsFromString('--expose-gc')
     collectGarbage = runInNewContext('gc') as () => void

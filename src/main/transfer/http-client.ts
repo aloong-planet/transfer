@@ -15,6 +15,7 @@ import tls from 'node:tls'
 import { Transform } from 'node:stream'
 import { EP, T_SENDER_MS, T_UPLOAD_IDLE_MS, T_CONNECT_MS } from '@shared/protocol'
 import { createIdleTimer } from './idle-timer'
+import { FILE_LIST_BYTES, readBody, SMALL_BODY_BYTES } from './body'
 import type { DeviceInfo, FileMeta, PrepareUploadResponse } from '@shared/types'
 import { encodeTextMessage } from './text-message'
 
@@ -140,7 +141,9 @@ function httpsJson(
   path: string,
   method: string,
   jsonBody: unknown,
-  timeoutMs: number
+  timeoutMs: number,
+  /** The most the answer may be */
+  most = SMALL_BODY_BYTES
 ): Promise<HttpsResponse> {
   return new Promise((resolve, reject) => {
     const payload = jsonBody === undefined ? undefined : Buffer.from(JSON.stringify(jsonBody))
@@ -156,10 +159,12 @@ function httpsJson(
           : {}
       },
       (res) => {
-        const chunks: Buffer[] = []
-        res.on('data', (c) => chunks.push(c as Buffer))
-        res.on('end', () =>
-          resolve({ status: res.statusCode ?? 0, body: Buffer.concat(chunks).toString('utf8') })
+        readBody(res, most).then(
+          (body) => resolve({ status: res.statusCode ?? 0, body }),
+          (err) => {
+            reject(err)
+            req.destroy()
+          }
         )
       }
     )
@@ -220,12 +225,17 @@ export function httpsUpload(
     const idle = createIdleTimer(idleMs, () => req.destroy(new Error('upload timeout')))
 
     req.on('response', (res) => {
-      const chunks: Buffer[] = []
-      res.on('data', (c) => chunks.push(c as Buffer))
-      res.on('end', () => {
-        idle.clear()
-        resolve({ status: res.statusCode ?? 0, body: Buffer.concat(chunks).toString('utf8') })
-      })
+      readBody(res, SMALL_BODY_BYTES).then(
+        (body) => {
+          idle.clear()
+          resolve({ status: res.statusCode ?? 0, body })
+        },
+        (err) => {
+          idle.clear()
+          reject(err)
+          req.destroy()
+        }
+      )
     })
     req.on('error', (err) => {
       idle.clear()
@@ -307,7 +317,7 @@ export async function sendFiles(
   try {
     const fileMap = await buildFileMap(files)
     onPrepared?.()
-    prepareRes = await httpsJson(agent, target, EP.prepareUpload, 'POST', { info: selfInfo, files: fileMap }, T_SENDER_MS)
+    prepareRes = await httpsJson(agent, target, EP.prepareUpload, 'POST', { info: selfInfo, files: fileMap }, T_SENDER_MS, FILE_LIST_BYTES)
   } catch (err) {
     return { kind: 'error', message: `prepare-upload failed: ${(err as Error).message}`, code: (err as NodeJS.ErrnoException).code }
   }

@@ -4,7 +4,7 @@ import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { COPY_PIXELS, DecoderStopped, MAX_PIXELS, VIEW_PIXELS } from './decode-queue'
+import { COPY_PIXELS, DecoderStopped, MAX_PIXELS, REST_BYTES, VIEW_PIXELS } from './decode-queue'
 import { convertHeif, runTool } from './heif'
 
 let folder: string
@@ -100,10 +100,12 @@ describe('convertHeif', () => {
     }
   })
 
-  it('gives both runs of the tool one time limit together', async () => {
+  // electron-security::CON-007/AC-03
+  it('gives both runs of the tool one time limit together, and each the memory that is left of the whole', async () => {
     const tool = standIn(false)
     const given: number[] = []
-    const run: typeof runTool = async (file, args, { timeMs }) => {
+    const run: typeof runTool = async (file, args, { timeMs, memoryBytes }) => {
+      expect(memoryBytes).toBe(REST_BYTES)
       given.push(timeMs)
       await new Promise((done) => setTimeout(done, 60))
       return tool.run(file, args)

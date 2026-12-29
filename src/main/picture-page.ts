@@ -11,11 +11,14 @@
 // `willReadFrequently` keeps the canvas in the page.
 import { app, session, WebContentsView, type Session, type WebContents } from 'electron'
 import { readFileSync } from 'node:fs'
-import { COPY_PIXELS, DecoderStopped, KEPT_BYTES, MAX_PIXELS, MEMORY_BYTES, THUMB, VIEW_PIXELS, WATCH_MS, type PictureSize } from './decode-queue'
+import { COPY_PIXELS, DecoderStopped, FILE_COPIES, KEPT_BYTES, MAX_PIXELS, MEMORY_BYTES, THUMB, VIEW_PIXELS, WATCH_MS, type PictureSize } from './decode-queue'
+import type { StoredPixels } from './image-size'
 
 interface PictureFile {
   bytes: Buffer<ArrayBuffer>
   mime: string
+  /** Of a PNG and a JPEG, for which Chromium's answer is not to be relied on */
+  pixels?: StoredPixels
 }
 
 const PAGE = 'app://picture/'
@@ -38,9 +41,10 @@ const SVG_SIDE = 8192
  * given size and number of pixels, a thumbnail also up. An animation is drawn as the still picture its format names, its
  * first frame. A canvas over Chromium's limits throws.
  *
- * What a picture costs is known before its pixels are decoded, from the size the image element has read by then. The
- * element is not drawn itself: Chromium would keep what it decoded for it, picture after picture. A bitmap can be closed.
- * One made from the file is turned by a JPEG's EXIF orientation and not by a PNG's or a WebP's (Electron 35).
+ * What a picture costs is known before its pixels are decoded: given as `stored`, or from the size the image element has
+ * read by then. The element is drawn itself only when the file is cut short, of which no bitmap can be made: Chromium keeps
+ * what it decoded for an element, picture after picture. A bitmap can be closed. One made from the file is turned by a
+ * JPEG's EXIF orientation and not by a PNG's or a WebP's (Electron 35).
  *
  * `toBlob` waits until the page has nothing else to do, which in a page nobody sees may not be noticed, and then starts after
  * a second all the same. A data URL is made at once, but takes more memory: 0.25 GB more for a copy of the largest pictures,
@@ -50,7 +54,7 @@ const SVG_SIDE = 8192
  * data URL. One whose root element names no size, which is what tools write for a web page, is 300 by 150 pixels at most
  * to Chromium, too few to read a diagram: it gets the size of its `viewBox` when that is larger.
  */
-const DRAW = `async ({ url, isSvg, type, maxPixels, fileUpTo, maxWidth, maxHeight, maxDrawn, atOnceUpTo, enlarge }) => {
+const DRAW = `async ({ url, isSvg, type, stored, maxPixels, fileUpTo, maxWidth, maxHeight, maxDrawn, atOnceUpTo, enlarge }) => {
   try {
     const file = await (await fetch(url)).blob()
     const root = isSvg && new DOMParser().parseFromString(await file.text(), 'image/svg+xml').documentElement
@@ -67,7 +71,7 @@ const DRAW = `async ({ url, isSvg, type, maxPixels, fileUpTo, maxWidth, maxHeigh
     if (!isSvg) URL.revokeObjectURL(image.src)
     let { naturalWidth: width, naturalHeight: height } = image
     if (!width || !height) return null
-    const pixels = width * height
+    let pixels = stored ?? width * height
     if (!isSvg && pixels > maxPixels) return null
     if (!isSvg && pixels <= fileUpTo) return { pixels }
     const box = root && root.viewBox?.baseVal
@@ -77,8 +81,11 @@ const DRAW = `async ({ url, isSvg, type, maxPixels, fileUpTo, maxWidth, maxHeigh
       width = box.width
       height = box.height
     }
-    const picture = isSvg ? image : await createImageBitmap(file)
-    if (!isSvg) ({ width, height } = picture)
+    const picture = isSvg ? image : await createImageBitmap(file).catch(() => image)
+    if (picture !== image) {
+      ;({ width, height } = picture)
+      pixels = width * height
+    }
     const fit = Math.min(maxWidth / width, maxHeight / height, Math.sqrt(maxDrawn / (width * height)))
     const scale = enlarge ? fit : Math.min(fit, 1)
     const canvas = document.createElement('canvas')
@@ -112,6 +119,17 @@ let idle: NodeJS.Timeout | undefined
 let served: PictureFile | null = null
 let counter = 0
 
+/** The bytes as a stream that is read as fast as the page takes them: a Response copies what it is given whole */
+function inPieces(bytes: Buffer<ArrayBuffer>): ReadableStream<Uint8Array> {
+  let at = 0
+  return new ReadableStream({
+    pull(controller) {
+      if (at === bytes.length) return controller.close()
+      controller.enqueue(bytes.subarray(at, (at = Math.min(at + 1024 ** 2, bytes.length))))
+    }
+  })
+}
+
 let own: Session | null = null
 function pictureSession(): Session {
   if (own) return own
@@ -127,7 +145,7 @@ function pictureSession(): Session {
       })
     }
     if (request.url.startsWith(PICTURE) && served) {
-      return new Response(served.bytes, { headers: { 'content-type': served.mime, 'cache-control': 'no-store' } })
+      return new Response(inPieces(served.bytes), { headers: { 'content-type': served.mime, 'cache-control': 'no-store' } })
     }
     return new Response(null, { status: 404 })
   })
@@ -208,8 +226,9 @@ async function draw(picture: PictureFile, size: PictureSize): Promise<DrawnPictu
     url: `${PICTURE}/${++counter}`, // a new address each time, so that no picture is answered from an earlier one
     isSvg,
     type: mime,
+    stored: picture.pixels?.own,
     maxPixels: MAX_PIXELS,
-    fileUpTo: size === 'view' ? VIEW_PIXELS : 0,
+    fileUpTo: size === 'view' && (picture.pixels?.all ?? 0) <= VIEW_PIXELS ? VIEW_PIXELS : 0,
     maxWidth: size === 'thumbnail' ? THUMB.width : side,
     maxHeight: size === 'thumbnail' ? THUMB.height : side,
     maxDrawn: MOST_PIXELS[size],
@@ -230,19 +249,22 @@ async function draw(picture: PictureFile, size: PictureSize): Promise<DrawnPictu
  * performance.now(). One picture at a time: the caller has them wait.
  */
 export async function drawInPage(picture: PictureFile, size: PictureSize, end: number): Promise<DrawnPicture | null> {
+  if (picture.pixels && picture.pixels.own > MAX_PIXELS) return null
   clearTimeout(idle)
+  const limit = MEMORY_BYTES - FILE_COPIES * picture.bytes.length
   let watch: NodeJS.Timeout | undefined
   try {
     served = picture
     const overLimit = new Promise<never>((_resolve, reject) => {
       watch = setInterval(() => {
-        if (performance.now() > end || memoryInUse() > MEMORY_BYTES) reject(new DecoderStopped())
+        if (performance.now() > end || memoryInUse() > limit) reject(new DecoderStopped())
       }, WATCH_MS)
     })
     const drawing = draw(picture, size)
     drawing.catch(() => {}) // it fails when its page is ended under it
     const drawn = await Promise.race([drawing, overLimit])
-    if (memoryInUse() > KEPT_BYTES) endPage()
+    // Chromium keeps the file too until the page lets go of it, in Transfer's own process
+    if (memoryInUse() + picture.bytes.length > KEPT_BYTES) endPage()
     return drawn
   } catch (error) {
     endPage(true)

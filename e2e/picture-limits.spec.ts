@@ -1,6 +1,6 @@
 // e2e: what decoding the chat's pictures may take, and what becomes of a picture that asks for more
-// (electron-security::CON-007, transfer-chat::REQ-019). The files are made here: a few kilobytes each, of one or two plain
-// colours, and tens to hundreds of megapixels.
+// (electron-security::CON-007, transfer-chat::REQ-019). The files are made here: tens to hundreds of megapixels of one or two
+// plain colours in a few kilobytes, and a photo that is noise, of which the clipboard's PNG is as large as one gets.
 //
 // Gaps:
 // - That a picture made to be slow does not keep the window from painting is looked at on macOS only. On Linux and Windows
@@ -10,9 +10,6 @@
 // - That a full size over a limit leaves the thumbnail and the clipboard alone is held in two halves: the queue remembers a
 //   stopped picture for its size only (decode-queue.test.ts), and a copy that gets no picture writes nothing
 //   (image-copy.spec.ts).
-// - That what a picture was turned from is freed before it is written to the clipboard is held on macOS only: elsewhere a
-//   copy stays below its limit either way, with this photo. That the rows read meanwhile are freed as it goes is held on some
-//   Macs only: without it one went over the limit in four runs of five, one of GitHub's did not.
 // - That a page which keeps too much is replaced is looked at on macOS and Windows only: on Linux it keeps less than it may.
 // - The limit for `sips` is held in heif.test.ts with a stand-in; no HEIC that takes a gigabyte is decoded here.
 //
@@ -25,7 +22,7 @@ import { test, expect, type ElectronApplication, type Locator, type Page } from 
 import type { TransferApi } from '../src/preload'
 import { MessageStore } from '../src/main/db/messages'
 import { COPY_PIXELS, MAX_PIXELS, REST_BYTES, VIEW_PIXELS } from '../src/main/decode-queue'
-import { app1Exif, injectMetadata, phoneIfd0, phoneMetadata } from '../src/main/image-orientation.fixture'
+import { phoneMetadata } from '../src/main/image-orientation.fixture'
 import { readClipboardOf } from './helpers/images'
 import { openChatWith } from './helpers/open-chat'
 import { launchQuiet } from './helpers/quiet-launch'
@@ -36,8 +33,23 @@ type Pixel = readonly [r: number, g: number, b: number]
 const RED: Pixel = [255, 0, 0]
 const BLUE: Pixel = [0, 0, 255]
 
-/** A PNG of one bit a pixel, left half red, right half blue, with the EXIF orientation when one is given */
-function halvesPng(width: number, height: number, orientation?: number): Buffer {
+/** EXIF by which the picture is to be turned, and has so many dots an inch that its size is a hundredth of its pixels */
+function denseExif(orientation: number, width: number, height: number): Buffer {
+  const u16 = (n: number): number[] => [n >> 8, n & 0xff]
+  const u32 = (n: number): number[] => [...u16(n >>> 16), ...u16(n & 0xffff)]
+  const short = (tag: number, value: number): number[] => [...u16(tag), ...u16(3), ...u32(1), ...u16(value), 0, 0]
+  const long = (tag: number, type: number, value: number): number[] => [...u16(tag), ...u16(type), ...u32(1), ...u32(value)]
+  const after = 8 + 2 + 5 * 12 + 4 // two numbers for each direction's density, then the picture's own EXIF
+  return Buffer.from([
+    ...Buffer.from('MM'), ...u16(42), ...u32(8), ...u16(5),
+    ...short(0x0112, orientation), ...long(0x011a, 5, after), ...long(0x011b, 5, after + 8), ...short(0x0128, 2), ...long(0x8769, 4, after + 16),
+    ...u32(0), ...u32(7200), ...u32(1), ...u32(7200), ...u32(1),
+    ...u16(2), ...long(0xa002, 4, width / 100), ...long(0xa003, 4, height / 100), ...u32(0)
+  ])
+}
+
+/** A PNG of one bit a pixel, left half red, right half blue, with the EXIF given */
+function halvesPng(width: number, height: number, exif?: Buffer): Buffer {
   const chunk = (type: string, data: Uint8Array): Buffer => {
     const body = Buffer.concat([Buffer.from(type), data])
     const [length, check] = [Buffer.alloc(4), Buffer.alloc(4)]
@@ -51,12 +63,11 @@ function halvesPng(width: number, height: number, orientation?: number): Buffer 
   const row = Buffer.alloc(1 + width / 8)
   row.fill(0xff, 1 + width / 16)
   const rows = Buffer.alloc(row.length * height, row)
-  const exif = orientation ? [chunk('eXIf', Buffer.from(app1Exif('MM', phoneIfd0(orientation))).subarray(10))] : []
   return Buffer.concat([
     Buffer.from('\x89PNG\r\n\x1a\n', 'latin1'),
     chunk('IHDR', header),
     chunk('PLTE', Buffer.from([...RED, ...BLUE])),
-    ...exif,
+    ...(exif ? [chunk('eXIf', exif)] : []),
     chunk('IDAT', deflateSync(rows)),
     chunk('IEND', Buffer.alloc(0))
   ])
@@ -123,8 +134,8 @@ let files: string
 const LARGE = { fingerprint: 'e2e-large-peer-fingerprint', alias: 'E2E Large Peer' }
 /** Its chat holds pictures made to take all the time or all the memory there is and, after them, an ordinary one */
 const HOSTILE = { fingerprint: 'e2e-hostile-peer-fingerprint', alias: 'E2E Hostile Peer' }
-/** Of 30, 30, 100 and 120 megapixels */
-const IN_LARGE = ['photo.jpg', 'scan.png', 'big.gif', 'over.png']
+/** Of 30, 30, 100, 100, 0.1 and 120 megapixels */
+const IN_LARGE = ['photo.jpg', 'scan.png', 'big.gif', 'wide.png', 'hdr.jpg', 'over.png']
 const IN_HOSTILE = ['slow.svg', 'nested.svg', 'after.png']
 
 const image = (name: string): Locator => page.locator(`img[alt="${name}"]`)
@@ -141,6 +152,14 @@ interface Drawn {
   /** the colour near the top left and near the bottom right */
   colours: string[]
 }
+
+/** What Transfer's own process holds, and held at most */
+const own = (): Promise<{ now: number; most: number }> =>
+  app.evaluate(({ app: electron }) => {
+    const { memory } = electron.getAppMetrics().find((metric) => metric.type === 'Browser')!
+    return { now: memory.workingSetSize * 1024, most: memory.peakWorkingSetSize * 1024 }
+  })
+let atRest: number
 
 /** Runs in the page */
 function look(img: HTMLImageElement): Drawn {
@@ -183,26 +202,44 @@ test.describe.serial('picture limits', () => {
     store.close()
     ;({ app, page } = await launchQuiet(userData))
 
-    // Red left, blue right as stored, tagged to be turned a quarter clockwise: upright it is 5000 by 6000, red on top
-    const stored = await page.evaluate(async () => {
-      const c = new OffscreenCanvas(6000, 5000)
-      const g = c.getContext('2d')!
-      g.fillStyle = '#f00'
-      g.fillRect(0, 0, 3000, 5000)
-      g.fillStyle = '#00f'
-      g.fillRect(3000, 0, 3000, 5000)
-      const bytes = new Uint8Array(await (await c.convertToBlob({ type: 'image/jpeg', quality: 0.9 })).arrayBuffer())
-      let text = ''
-      for (let i = 0; i < bytes.length; i += 8192) text += String.fromCharCode(...bytes.subarray(i, i + 8192))
-      return btoa(text)
-    })
-    writeFileSync(join(files, 'photo.jpg'), injectMetadata(Buffer.from(stored, 'base64'), phoneMetadata(6)))
-    writeFileSync(join(files, 'scan.png'), halvesPng(6000, 5000, 6))
+    // Noise, of which no smaller file can be made, with red corners left and blue ones right as stored
+    const noise = (width: number, height: number): Promise<string> =>
+      page.evaluate(async ([w, h]) => {
+        const c = new OffscreenCanvas(w, h)
+        const g = c.getContext('2d')!
+        const rows = g.createImageData(w, 100)
+        const pixels = new Uint32Array(rows.data.buffer)
+        for (let y = 0; y < h; y += 100) {
+          for (let i = 0; i < pixels.length; i++) pixels[i] = (Math.random() * 2 ** 32) | 0xff000000
+          g.putImageData(rows, 0, y)
+        }
+        for (const [x, colour] of [[0, '#f00'], [w * 0.8, '#00f']] as const) {
+          g.fillStyle = colour
+          for (const y of [0, h * 0.8]) g.fillRect(x, y, w / 5, h / 5)
+        }
+        const bytes = new Uint8Array(await (await c.convertToBlob({ type: 'image/jpeg', quality: 0.6 })).arrayBuffer())
+        let text = ''
+        for (let i = 0; i < bytes.length; i += 8192) text += String.fromCharCode(...bytes.subarray(i, i + 8192))
+        return btoa(text)
+      }, [width, height] as const)
+    const jpeg = async (width: number, height: number, ...segments: Uint8Array[]): Promise<Buffer> => {
+      const stored = Buffer.from(await noise(width, height), 'base64')
+      return Buffer.concat([stored.subarray(0, 2), ...segments, stored.subarray(2)])
+    }
+    // Tagged to be turned a quarter clockwise: upright it is 5000 by 6000, red on top
+    writeFileSync(join(files, 'photo.jpg'), await jpeg(6000, 5000, Buffer.from(phoneMetadata(6))))
+    writeFileSync(join(files, 'scan.png'), halvesPng(6000, 5000, denseExif(6, 6000, 5000)))
     writeFileSync(join(files, 'big.gif'), plainGif(10_000))
-    writeFileSync(join(files, 'over.png'), halvesPng(12_000, 10_000))
+    writeFileSync(join(files, 'wide.png'), halvesPng(10_000, 10_000))
+    writeFileSync(join(files, 'over.png'), halvesPng(12_000, 10_000, denseExif(1, 12_000, 10_000)))
+    // A small photo with a segment that announces a second picture, which has 48 megapixels by its header
+    const photo = await jpeg(400, 300, Buffer.from([0xff, 0xe2, 0, 6]), Buffer.from('MPF\0'))
+    const second = Buffer.from([0xff, 0xd8, 0xff, 0xc0, 0, 11, 8, ...[6000, 8000].flatMap((n) => [n >> 8, n & 0xff]), 1, 1, 0x11, 0])
+    writeFileSync(join(files, 'hdr.jpg'), Buffer.concat([photo, second, Buffer.alloc(16)]))
     writeFileSync(join(files, 'slow.svg'), slowSvg())
     writeFileSync(join(files, 'nested.svg'), nestedSvg())
     writeFileSync(join(files, 'after.png'), halvesPng(160, 80))
+    atRest = (await own()).now
   })
 
   test.afterAll(async () => {
@@ -219,7 +256,7 @@ test.describe.serial('picture limits', () => {
       nativeImage.createFromBuffer = (...given) => (count.decoded!++, create(...given))
     })
     await openChatWith(app, page, LARGE)
-    for (const name of ['photo.jpg', 'scan.png', 'big.gif']) await expect(image(name), name).toBeVisible({ timeout: 15_000 })
+    for (const name of IN_LARGE.slice(0, -1)) await expect(image(name), name).toBeVisible({ timeout: 15_000 })
     expect(12_000 * 10_000).toBeGreaterThan(MAX_PIXELS)
     await expect(row('over.png')).toBeVisible({ timeout: 15_000 })
     expect(await app.evaluate(() => (globalThis as { decoded?: number }).decoded)).toBe(0)
@@ -248,18 +285,19 @@ test.describe.serial('picture limits', () => {
       await page.keyboard.press('Escape')
       await expect(page.getByTestId('image-viewer')).toHaveCount(0)
     }
+    // The window would decode the second picture too, for an HDR screen: it gets the photo alone
+    const hdr = await page.evaluate(async (message) => {
+      const { mime, bytes } = (await (window as unknown as { transfer: TransferApi }).transfer.getFullSizeImage(message))!
+      const { width, height } = await createImageBitmap(new Blob([bytes], { type: mime }))
+      return { width, height, whole: new TextDecoder('latin1').decode(bytes).includes('MPF\0') }
+    }, id('hdr.jpg'))
+    expect(hdr).toEqual({ width: 400, height: 300, whole: false })
   })
 
   // electron-security::CON-007/AC-06, transfer-chat::US-001/AC-05
   test('a large photo is copied upright at its own size, for no more memory than its pixels are counted at', async () => {
-    const own = (): Promise<{ now: number; most: number }> =>
-      app.evaluate(({ app: electron }) => {
-        const { memory } = electron.getAppMetrics().find((metric) => metric.type === 'Browser')!
-        return { now: memory.workingSetSize * 1024, most: memory.peakWorkingSetSize * 1024 }
-      })
-    const { now } = await own()
     await copy('photo.jpg')
-    const perPixel = ((await own()).most - now) / (5000 * 6000)
+    const perPixel = ((await own()).most - atRest) / (5000 * 6000)
     test.info().annotations.push({ type: 'bytes a pixel', description: String(perPixel) })
     expect(perPixel).toBeLessThan(REST_BYTES / COPY_PIXELS)
     const c = await readClipboardOf(app, [[100, 100], [4900, 5900], [4900, 100]])
@@ -272,8 +310,8 @@ test.describe.serial('picture limits', () => {
 
   // electron-security::CON-007/AC-06
   test('a picture of more pixels than a copy may have is copied smaller', async () => {
-    await setSentinel('before big.gif')
-    await copy('big.gif')
+    await setSentinel('before wide.png')
+    await copy('wide.png')
     const side = Math.round(Math.sqrt(COPY_PIXELS))
     expect(await app.evaluate(({ clipboard }) => clipboard.readImage().getSize())).toEqual({ width: side, height: side })
   })

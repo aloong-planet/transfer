@@ -340,6 +340,7 @@ An image here is a file message that has been received or delivered, whose file 
 | EXIF orientation 2–8 (mirror, 180°, 90° either way, transpose, transverse) | transfer-chat::US-001/AC-05, transfer-chat::REQ-001/AC-01 |
 | No EXIF, orientation 1, 0 or above 8, truncated or malformed EXIF | Treated as stored; never an error |
 | Orientation of a JPEG recorded in XMP only, or of a PNG in an `eXIf` chunk | Not honoured: copied and thumbnailed as stored, also where the full-size view honours it |
+| PNG or JPEG whose end is missing | Shown and copied with the part that is there. When nothing of the picture itself is, transfer-chat::REQ-019/AC-04 |
 | Very large photo (tens of megapixels) | Copies completely, at the size of electron-security::CON-007/AC-06. The window may not answer for some seconds while it is put on the clipboard |
 | Upright portrait taller than 4:3 (e.g. 9:16) | The thumbnail is generated 180 wide, or 1080 high when that is narrower, and shown at most 240 high, scaled down narrower |
 | Image still waiting, transferring, rejected or failed | The ordinary file row, without the buttons and the menu of transfer-chat::REQ-019/AC-04 |
