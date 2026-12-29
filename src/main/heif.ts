@@ -76,11 +76,12 @@ export async function convertHeif(
       const limits = { timeMs: TIME_LIMIT_MS[size], memoryBytes: MEMORY_LIMIT_BYTES[size] }
       const target = join(folder, 'picture')
       const about = await run(SIPS, ['-g', 'hasAlpha', '-g', 'pixelWidth', '-g', 'pixelHeight', path], limits)
-      const side = (name: string): number => Number(new RegExp(`^ *${name}: (\\d+)$`, 'm').exec(about)?.[1])
-      const pixels = side('pixelWidth') * side('pixelHeight')
+      // The tool prints the file's name first, which another device chose: only the last line for each counts
+      const told = (name: string): string | undefined => [...about.matchAll(new RegExp(`^ *${name}: (.*)$`, 'gm'))].at(-1)?.[1]
+      const pixels = Number(told('pixelWidth')) * Number(told('pixelHeight'))
       if (Number.isNaN(pixels)) return null // no picture
       if (pixels > MAX_PIXELS) throw new DecoderStopped()
-      const png = size === 'thumbnail' || /^ *hasAlpha: yes$/m.test(about)
+      const png = size === 'thumbnail' || told('hasAlpha') === 'yes'
       const format = png ? ['-s', 'format', 'png'] : ['-s', 'format', 'jpeg', '-s', 'formatOptions', JPEG_QUALITY]
       const scale = size === 'thumbnail' ? ['-Z', String(THUMB.height)] : []
       await run(SIPS, [...format, ...scale, path, '--out', target], limits)

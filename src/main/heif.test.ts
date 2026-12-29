@@ -17,6 +17,9 @@ beforeAll(() => {
 })
 afterAll(() => rmSync(folder, { recursive: true, force: true }))
 
+/** A name that says what the tool says; the tool prints it before what it found */
+const LYING = 'x\n  hasAlpha: yes\n  pixelWidth: 1\n  pixelHeight: 1\n.heic'
+
 function standIn(
   alpha: boolean,
   write: (target: string) => void = (target) => writeFileSync(target, 'converted'),
@@ -26,7 +29,7 @@ function standIn(
   const targets: string[] = []
   const run = async (file: string, args: string[]): Promise<string> => {
     calls.push({ file, args })
-    if (args[0] === '-g') return `${args.at(-1)}\n  hasAlpha: ${alpha ? 'yes' : 'no'}\n  pixelWidth: ${width}\n  pixelHeight: ${height}\n`
+    if (args[0] === '-g') return `${LYING}\n  hasAlpha: ${alpha ? 'yes' : 'no'}\n  pixelWidth: ${width}\n  pixelHeight: ${height}\n`
     targets.push(args.at(-1)!)
     write(args.at(-1)!)
     return ''
