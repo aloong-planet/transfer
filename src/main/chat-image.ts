@@ -1,9 +1,10 @@
 // The pictures of the chat as the window and the clipboard get them (transfer-chat::REQ-019): PNG and JPEG are decoded by
 // nativeImage, HEIC by macOS (heif.ts), the other kinds in a page of their own (picture-page.ts).
 //
-// Every path that shows or copies one turns the decoded bitmap by its EXIF orientation, which nativeImage ignores
-// (image-orientation.ts, docs/postmortems/exif-orientation-ignored.md). What the page draws is drawn as the full-size view
-// shows it: Chromium turns no WebP by its EXIF data (Electron 35), and the other kinds it draws carry none.
+// What nativeImage decodes is turned here by its EXIF orientation, which nativeImage ignores (image-orientation.ts,
+// docs/postmortems/exif-orientation-ignored.md); the full-size view gets the file with its tag and turns it itself. What
+// the page draws is drawn as the full-size view shows it: Chromium turns no WebP by its EXIF data (Electron 35), and the
+// other kinds it draws carry none.
 import { nativeImage, type NativeImage } from 'electron'
 import { open, readFile } from 'node:fs/promises'
 import type { PictureSize } from './decode-queue'

@@ -1,5 +1,5 @@
-// EXIF orientation for images copied from the chat and for their thumbnails (transfer-chat::US-001/AC-05 and
-// transfer-chat::REQ-001).
+// EXIF orientation for images copied from the chat and for their thumbnails (transfer-chat::US-001/AC-05,
+// transfer-chat::REQ-001), a HEIC's as heif.ts hands it on (transfer-chat::REQ-019/AC-06).
 //
 // Electron's nativeImage decodes JPEG pixels as stored and ignores the EXIF orientation tag, while the
 // renderer's <img> (the full-size view) applies it — measured 2026-10-22 on Electron 35: a 200x100 JPEG
