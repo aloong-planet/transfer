@@ -83,6 +83,41 @@ describe('DeviceRegistry', () => {
     expect(reg.list()).toHaveLength(0)
   })
 
+  // discovery::REQ-006/AC-02
+  describe('when the list is full', () => {
+    const fps = (): string[] => reg.list().map((d) => d.info.fingerprint)
+    const hear = (fp: string): boolean => reg.upsert(info(fp), '1.1.1.1', 53317, 'http')
+
+    beforeEach(() => {
+      reg = new DeviceRegistry({ now, ttlMs: 15_000, offlineKeepMs: Infinity })
+      for (let i = 0; i < 500; i++) hear(`d${i}`)
+    })
+
+    test('a new device is not listed while all are online, and the listed ones are heard as before', () => {
+      expect(hear('new')).toBe(false)
+      expect(reg.list()).toHaveLength(500)
+      expect(fps()).not.toContain('new')
+      clock += 10_000
+      expect(hear('d7')).toBe(false)
+      clock += 10_000
+      reg.prune()
+      expect(reg.list().filter((d) => d.status === 'online').map((d) => d.info.fingerprint)).toEqual(['d7'])
+    })
+
+    test('a new device takes the place of the offline one heard from longest ago', () => {
+      clock += 1000
+      for (let i = 0; i < 500; i++) if (i !== 3) hear(`d${i}`)
+      clock += 14_500
+      reg.prune() // only d3 is offline
+      clock += 1000
+      reg.prune() // now all are, d3 for longest
+      expect(hear('new')).toBe(true)
+      expect(fps()).not.toContain('d3')
+      expect(fps()).toContain('new')
+      expect(reg.list()).toHaveLength(500)
+    })
+  })
+
   describe('setOfflineKeep(运行时改保留时长)', () => {
     /** 让 fp 转成 offline(超 TTL 后 prune 一次)。返回转 offline 时的 clock。 */
     function makeOffline(fp: string): void {
