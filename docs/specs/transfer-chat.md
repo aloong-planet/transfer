@@ -87,7 +87,7 @@ The thumbnail's tooltip reads 点击查看原图 · 右键或长按可复制、�
 
 ### transfer-chat::REQ-006 Showing a finished file in its folder
 
-- transfer-chat::REQ-006/AC-01: A file message that has been received or delivered, and whose file is stored, has a text button 打开所在文件夹 / Show in Folder that shows the file, selected, in the system's file manager. A message whose file is an image (png, jpg, jpeg, gif, webp, bmp, heic or svg) has no such button in the chat, whether or not a thumbnail can be shown, and neither has a file that is pending, failed, rejected or expired, except as transfer-chat::REQ-006/AC-03 says.
+- transfer-chat::REQ-006/AC-01: A file message that has been received or delivered, and whose file is stored, has a text button 打开所在文件夹 / Show in Folder that shows the file, selected, in the system's file manager. A message whose file is an image (png, jpg, jpeg, gif, webp, bmp, heic or svg) has the button only when its thumbnail cannot be shown. A file that is pending, failed, rejected or expired has none, except as transfer-chat::REQ-006/AC-03 says.
 - transfer-chat::REQ-006/AC-02: Every received file listed on the 已接收文件 / Received Files page has the same button.
 - transfer-chat::REQ-006/AC-03: A message whose file the app wrote from a text sent as a file (section E) has the button of transfer-chat::REQ-006/AC-01 also when it failed, was rejected or expired, as long as that file is still in the app's own data folder.
 
