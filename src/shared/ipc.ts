@@ -86,8 +86,8 @@ export const CMD = {
   copyImage: 'message:copyImage',
   /** Copy a message's file itself to the clipboard, for an image that cannot be decoded; false when it is not there now */
   copyFile: 'message:copyFile',
-  /** 取图片的大图 dataURL(app 内居中弹层用);SVG、HEIC 给的是转换后的图;拿不到返回 null */
-  getImageDataUrl: 'message:getImageDataUrl',
+  /** The picture for the full-size view (FullSizeImage): the file itself, or a picture made from it; null when there is none */
+  getFullSizeImage: 'message:getFullSizeImage',
   getAutoAccept: 'settings:getAutoAccept',
   setAutoAccept: 'settings:setAutoAccept',
   /** 取接收文件夹的当前状态给设置页展示(展示路径已解符号链接 + 是否默认 + 有无未读告知) */
@@ -190,6 +190,12 @@ export function isImageFile(fileName: string | null): boolean {
   if (!fileName) return false
   const ext = fileName.split('.').pop()?.toLowerCase()
   return ext ? IMAGE_EXTS.has(ext) : false
+}
+
+/** A picture as the window shows it at full size, encoded in a format an <img> reads */
+export interface FullSizeImage {
+  mime: string
+  bytes: Uint8Array<ArrayBuffer>
 }
 
 export interface IdentityInfo {

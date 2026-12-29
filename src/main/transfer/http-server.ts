@@ -1,7 +1,7 @@
 // 接收方 HTTP server(Fastify,见 docs/DESIGN §1.1、§5)
 //
 // 事实层(DESIGN §1.4):upload 是裸二进制,用 addContentTypeParser 交出 request.raw
-// pipe 落盘,不用 @fastify/multipart;该路由绕过默认 bodyLimit。
+// pipe 落盘,不用 @fastify/multipart;该路由绕过 bodyLimit。
 
 import Fastify, { type FastifyInstance } from 'fastify'
 import { EP, isPeerFingerprint } from '@shared/protocol'
@@ -175,11 +175,15 @@ export interface ReceivedCancel {
   stoppedAt: number
 }
 
+/** The longest text is 32 KB, and ten thousand files with long names are 5 MB (discovery::REQ-005) */
+const MAX_JSON_BYTES = 8 * 1024 * 1024
+
 export function createHttpServer(deps: HttpServerDeps): FastifyInstance {
   // HTTPS:自签名证书(PEM 字符串直传,免写盘)。https 字段透传给 Node tls.createServer。
   const app = Fastify({
     https: { key: deps.tls.key, cert: deps.tls.cert },
-    bodyLimit: 1024 * 1024 * 1024 // 1GB 兜底,upload 路由实际走流
+    // A JSON body is held in memory whole before a route sees it, so before anyone is asked. An upload is not: it is streamed
+    bodyLimit: MAX_JSON_BYTES
   })
 
   // upload 是裸二进制:注册一个不解析的 parser,交出 request.raw(DESIGN §1.4)

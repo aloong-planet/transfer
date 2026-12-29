@@ -59,6 +59,10 @@
 - discovery::REQ-004/AC-02: A datagram whose `fingerprint` is not accepted is ignored: the device is not listed and gets no register reply.
 - discovery::REQ-004/AC-03: `POST /api/localsend/v2/register` with a body `fingerprint`, and `POST /api/localsend/v2/prepare-upload` with an `info.fingerprint`, that is not accepted are answered 400 with the body `{"message":"Invalid body"}`. The device is not registered, no message or file request is shown, and no session is opened.
 
+### discovery::REQ-005 The size of a peer's request (direct acceptance)
+
+The body of a peer's request other than a file upload is at most 8 MB (8,388,608 bytes), which is room for more than ten thousand files in one `prepare-upload`. A larger one is answered 413 before anything in it is looked at: no device is registered, no message or file request is shown, and no session is opened.
+
 ## 失败模式与边界穷举
 
 标注:**〔测〕**=有自动化用例驱动;**〔实〕**=靠实测/抓包坐实(非自动化);**〔缺〕**=已知未覆盖。

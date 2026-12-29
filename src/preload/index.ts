@@ -9,6 +9,7 @@ import {
   type RespondArgs,
   type ListMessagesArgs,
   type AutoAcceptSettings,
+  type FullSizeImage,
   type IdentityInfo,
   type UiMessage,
   type ProgressPayload,
@@ -67,9 +68,9 @@ const api = {
   copyImage: (messageId: string): Promise<void> => ipcRenderer.invoke(CMD.copyImage, messageId),
   /** Copy the message's file itself to the clipboard; whether it is there now */
   copyFile: (messageId: string): Promise<boolean> => ipcRenderer.invoke(CMD.copyFile, messageId),
-  /** 取大图 dataURL(居中弹层);SVG、HEIC 给的是转换后的图;拿不到返回 null */
-  getImageDataUrl: (messageId: string): Promise<string | null> =>
-    ipcRenderer.invoke(CMD.getImageDataUrl, messageId),
+  /** The picture for the full-size view: the file itself, or a picture made from it (SVG, HEIC, one too large for the window); null when there is none */
+  getFullSizeImage: (messageId: string): Promise<FullSizeImage | null> =>
+    ipcRenderer.invoke(CMD.getFullSizeImage, messageId),
   getAutoAccept: (): Promise<AutoAcceptSettings> => ipcRenderer.invoke(CMD.getAutoAccept),
   setAutoAccept: (s: Partial<AutoAcceptSettings>): Promise<AutoAcceptSettings> =>
     ipcRenderer.invoke(CMD.setAutoAccept, s),

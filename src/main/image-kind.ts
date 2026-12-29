@@ -3,13 +3,14 @@
 
 export type ImageKind = 'png' | 'jpeg' | 'gif' | 'webp' | 'bmp' | 'svg' | 'heif'
 
-export const IMAGE_MIME: Record<Exclude<ImageKind, 'heif'>, string> = {
+export const IMAGE_MIME: Record<ImageKind, string> = {
   png: 'image/png',
   jpeg: 'image/jpeg',
   gif: 'image/gif',
   webp: 'image/webp',
   bmp: 'image/bmp',
-  svg: 'image/svg+xml'
+  svg: 'image/svg+xml',
+  heif: 'image/heif'
 }
 
 /** The major brands of a HEIF file that holds HEVC pictures: HEIC itself, and the generic brand some Android phones write */

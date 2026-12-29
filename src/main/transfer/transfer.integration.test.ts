@@ -4,6 +4,7 @@ import { execFileSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { randomBytes } from 'node:crypto'
+import { request as httpsRequest } from 'node:https'
 import type { FastifyInstance } from 'fastify'
 import { createHttpServer } from './http-server'
 import { sendFiles, sendText, cancelSession, registerTo, type SendTarget } from './http-client'
@@ -560,6 +561,43 @@ describe('文件收发(集成)', () => {
       expect(readFileSync(join(recvDir, 'odd-id.bin')).equals(content)).toBe(true)
     }
   )
+
+  // discovery::REQ-005: a body is held in memory whole, before anything in it is looked at
+  test('a request of more than 8 MB is refused unread; one that names ten thousand files, and a larger file, are taken', async () => {
+    const base = `https://${HOST}:${target.port}/api/localsend/v2`
+    const MB = 1024 ** 2
+    const info = selfInfo('Sender', 'c'.repeat(64))
+    const empty = Buffer.byteLength(JSON.stringify({ ...info, padding: '' }))
+    expect((await httpsPostJson(`${base}/register`, { ...info, padding: 'x'.repeat(8 * MB - empty) })).status).toBe(200)
+    // Only the length is sent: the answer comes without a byte of the body
+    const answerToLength = (path: string): Promise<unknown> =>
+      new Promise((resolve) => {
+        const headers = { 'content-type': 'application/json', 'content-length': 8 * MB + 1 }
+        const req = httpsRequest(`${base}/${path}`, { method: 'POST', rejectUnauthorized: false, headers }, (res) => {
+          resolve(res.statusCode)
+          req.destroy()
+        })
+        req.on('error', resolve)
+        req.setTimeout(2000, () => req.destroy(new Error('no answer')))
+        req.flushHeaders()
+      })
+    expect(await answerToLength('register')).toBe(413)
+    expect(await answerToLength('prepare-upload')).toBe(413)
+    expect(registered).toHaveLength(1)
+
+    askImpl = async () => false
+    const files = Object.fromEntries(Array.from({ length: 10_000 }, (_, i) => {
+      const id = String(i).padStart(36, '0')
+      return [id, { id, fileName: `${'图'.repeat(80)}${i}.png`, size: 1, fileType: 'application/octet-stream', sha256: 'a'.repeat(64), resumeKey: id }]
+    }))
+    expect((await httpsPostJson(`${base}/prepare-upload`, { info, files })).status).toBe(403)
+    expect(reached).toEqual([['ask', info.fingerprint]])
+
+    askImpl = async (req) => Object.keys(req.files)
+    const large = makeFile('large.bin', 9 * MB)
+    expect((await sendFiles(target, info, [large])).kind).toBe('done')
+    expect(readFileSync(join(recvDir, 'large.bin')).equals(large.content)).toBe(true)
+  })
 
   test('registerTo:目标不可达 → 静默返 null,不抛', async () => {
     // 连一个没人监听的端口(afterEach 会关真 server;这里直接指一个死端口)

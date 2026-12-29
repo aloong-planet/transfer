@@ -4,7 +4,10 @@
 // Electron's nativeImage decodes JPEG pixels as stored and ignores the EXIF orientation tag, while the
 // renderer's <img> (the full-size view) applies it — measured 2026-10-22 on Electron 35: a 200x100 JPEG
 // tagged 6 decodes as 200x100 but displays as 100x200. So the main process reads the tag itself and
-// turns the decoded bitmap. Pure functions, no Electron import, so they are unit-tested directly.
+// turns the decoded bitmap. The thumbnail of a JPEG is drawn by a page (picture-page.ts), which turns it as <img> does.
+// No Electron import, so the functions are unit-tested directly.
+
+import { THUMB } from './decode-queue'
 
 /** EXIF orientation (tag 0x0112): 1 is "as stored"; 2–8 mirror and/or rotate, see orientBitmap */
 export type Orientation = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8
@@ -62,56 +65,50 @@ function isExifHeader(b: Uint8Array, start: number, end: number): boolean {
   )
 }
 
+/** Rows of a bitmap that are read at a time */
+const STRIP = 256
+
 /**
- * The bitmap as it should be displayed for the given orientation. `data` is 4 bytes per pixel, rows
- * top to bottom (nativeImage's toBitmap layout; the channel order does not matter, pixels move whole).
- * Orientations 5–8 swap width and height. Returns a new buffer; the source is not modified.
+ * The bitmap as it should be displayed for the given orientation. `read` gives whole rows of the stored one, `count` from
+ * row `top` on: a picture of a phone takes hundreds of megabytes, so it is turned without a copy of it beside the result.
+ * Both are 4 bytes per pixel, rows top to bottom (nativeImage's toBitmap layout; the channel order does not matter, pixels
+ * move whole). Orientations 5–8 swap width and height.
  *
  *   1 as stored          2 mirrored left-right    3 rotated 180°          4 mirrored top-bottom
  *   5 transposed         6 rotated 90° clockwise  7 transversed           8 rotated 90° counter-clockwise
  */
 export function orientBitmap(
-  data: Uint8Array,
+  read: (top: number, count: number) => Uint8Array,
   width: number,
   height: number,
   orientation: Orientation
 ): { data: Buffer; width: number; height: number } {
-  const swap = orientation >= 5
-  const w = swap ? height : width
-  const h = swap ? width : height
-  const out = Buffer.alloc(width * height * 4)
-  for (let y = 0; y < h; y++) {
-    for (let x = 0; x < w; x++) {
-      // The stored pixel that lands at (x, y) of the displayed image
-      let sx: number
-      let sy: number
-      switch (orientation) {
-        case 2: sx = width - 1 - x; sy = y; break
-        case 3: sx = width - 1 - x; sy = height - 1 - y; break
-        case 4: sx = x; sy = height - 1 - y; break
-        case 5: sx = y; sy = x; break
-        case 6: sx = y; sy = height - 1 - x; break
-        case 7: sx = width - 1 - y; sy = height - 1 - x; break
-        case 8: sx = width - 1 - y; sy = x; break
-        default: sx = x; sy = y
-      }
-      const from = (sy * width + sx) * 4
-      const to = (y * w + x) * 4
-      out[to] = data[from]
-      out[to + 1] = data[from + 1]
-      out[to + 2] = data[from + 2]
-      out[to + 3] = data[from + 3]
+  const [right, bottom] = [width - 1, height - 1]
+  // Where the stored pixel (0, 0) goes in the result, and how far one step to the right and one down move it
+  const places: Record<Orientation, [start: number, across: number, down: number]> = {
+    1: [0, 1, width],
+    2: [right, -1, width],
+    3: [bottom * width + right, -1, -width],
+    4: [bottom * width, 1, -width],
+    5: [0, height, 1],
+    6: [bottom, height, -1],
+    7: [right * height + bottom, -height, -1],
+    8: [right * height, -height, 1]
+  }
+  const [start, across, down] = places[orientation]
+  const data = Buffer.from(new ArrayBuffer(width * height * 4))
+  const out = new Uint32Array(data.buffer)
+  for (let top = 0; top < height; top += STRIP) {
+    const count = Math.min(STRIP, height - top)
+    const strip = read(top, count)
+    const pixels = new Uint32Array(strip.buffer, strip.byteOffset, width * count)
+    for (let x = 0; x < width; x++) {
+      let to = start + x * across + top * down
+      for (let from = x; from < pixels.length; from += width, to += down) out[to] = pixels[from]!
     }
   }
-  return { data: out, width: w, height: h }
+  return orientation >= 5 ? { data, width: height, height: width } : { data, width, height }
 }
-
-/**
- * The size of a thumbnail: every one is this wide, clear enough on a dense screen and still a small file. One more than six
- * times as high as wide is narrower: the chat shows it 240 px high at most, and at the full width a picture one pixel wide
- * would take gigabytes.
- */
-export const THUMB = { width: 180, height: 1080 }
 
 /**
  * The size to scale a stored image to, so that it has the size of a thumbnail once turned upright. Orientations 5–8 turn it
