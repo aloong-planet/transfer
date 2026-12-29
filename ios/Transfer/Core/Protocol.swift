@@ -102,16 +102,13 @@ struct PrepareUploadRequest: Codable, Sendable {
     var info: DeviceInfo
     var files: [String: FileMeta]
 
-    /// The text of a text message: one file of type text with its content in `preview`. Nil for real files.
+    /// The text of a text message: one file of type text with its content in `preview`. Nil for real files, among them a
+    /// .txt file from LocalSend, which has that type too and no `preview`.
     var textMessage: String? {
-        guard isTextMessage, let preview = files.first?.value.preview else { return nil }
+        guard files.count == 1, let file = files.first?.value, ["text", "text/plain"].contains(file.fileType),
+              let preview = file.preview else { return nil }
         guard preview.utf8.count > LocalSend.maxReceiveTextBytes else { return preview }
         return String(decoding: preview.utf8.prefix(LocalSend.maxReceiveTextBytes), as: UTF8.self)
-    }
-
-    var isTextMessage: Bool {
-        guard files.count == 1, let type = files.first?.value.fileType else { return false }
-        return type == "text" || type == "text/plain"
     }
 }
 

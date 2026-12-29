@@ -2,6 +2,7 @@
 //
 // LocalSend 源码确认:文本消息 = 单个 fileType='text' 的文件,正文放 preview 字段,
 // size = utf8 字节数,fileName = 随机 uuid.txt(仅占位)。只走 prepare-upload,不走 upload。
+// A .txt file from LocalSend has the type text/plain too, and no `preview`: it is a file, uploaded as any other.
 
 import { randomUUID } from 'node:crypto'
 import type { FileMeta } from '@shared/types'
@@ -13,20 +14,19 @@ export const MAX_RECV_PREVIEW_BYTES = 64 * 1024
 
 /**
  * 判定一个 prepare-upload 的 files 是否是"文本消息":
- * 单文件 + fileType 为 text(LocalSend 用 'text',也容忍 'text/plain')。
+ * 单文件 + fileType 为 text(LocalSend 用 'text',也容忍 'text/plain')+ 带正文(preview)。
  */
 export function isTextMessage(files: Record<string, FileMeta>): boolean {
   const values = Object.values(files)
   if (values.length !== 1) return false
-  const t = values[0].fileType
-  return t === 'text' || t === 'text/plain'
+  const { fileType, preview } = values[0]
+  return (fileType === 'text' || fileType === 'text/plain') && typeof preview === 'string'
 }
 
 /** 从文本消息的 files 里取正文(preview),接收方超限截断。返回 null 表示不是合法文本消息。 */
 export function extractText(files: Record<string, FileMeta>): string | null {
   if (!isTextMessage(files)) return null
-  const preview = Object.values(files)[0].preview
-  if (typeof preview !== 'string') return null
+  const preview = Object.values(files)[0].preview!
   // 按 utf8 字节截断(防超大)
   const buf = Buffer.from(preview, 'utf8')
   if (buf.length <= MAX_RECV_PREVIEW_BYTES) return preview

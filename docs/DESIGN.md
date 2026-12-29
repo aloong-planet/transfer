@@ -416,7 +416,7 @@ export const T_RESUME_RETRY_MS = 5_000             // 发送方隔多久再看�
 LocalSend `github.com/localsend/localsend` main 分支源码确认:
 - **发送方超时 = 30 天**(`http_provider.dart`:`longLiving = Duration(days:30)`)。故意为容忍慢确认 → "聊天流内异步确认、用户过很久才点"**协议兼容**,无需真挂起,只要最终按状态码回应。
 - **prepare-upload 需确认时同步挂起**(`receive_controller.dart` L345 `await streamController.stream.first`),accept→200+token map,decline→403,空选/消息已读→204。
-- **文本消息**:`selected_sending_files_provider.dart` 造 `name=uuid.txt, fileType=text, size=utf8 长度`;`send_provider.dart` L85 `preview = utf8.decode(bytes)`(正文进 preview);接收方识别 `files.length==1 && fileType==text` → 取 preview 为正文,accept 时 `acceptFileRequest({})` 空 map → 返回 **204,不发起 upload**。
+- **文本消息**:`selected_sending_files_provider.dart` 造 `name=uuid.txt, fileType=text, size=utf8 长度`;`send_provider.dart` L85 `preview = utf8.decode(bytes)`(正文进 preview);接收方识别 `files.length==1 && fileType==text` 且带 preview → 取 preview 为正文(发 `.txt` 文件时类型相同而没有 preview,按文件收),accept 时 `acceptFileRequest({})` 空 map → 返回 **204,不发起 upload**。
 - **quickSave 默认 false**,消息类永不 quickSave(`receive_controller.dart` L262 `quickSave && session.message==null`)。
 - **单会话 409**:一次只允许一个活跃 session,第二个 prepare-upload→409;真 LocalSend 发送方收 409 会放弃(`recipientBusy`)。排队等确认放应用层。
 

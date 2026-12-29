@@ -142,8 +142,8 @@ final class PeerServer {
 
         // A text needs no answer from the user and nothing to upload follows it, so it is taken whatever the session
         // is doing, and a pending request from its own device stays as it was (transfer-chat::REQ-016/AC-03)
-        if body.isTextMessage {
-            if let text = body.textMessage { delegate.textReceived(text, from: body.info) }
+        if let text = body.textMessage {
+            delegate.textReceived(text, from: body.info)
             return HTTPResponse(status: 204)
         }
 
