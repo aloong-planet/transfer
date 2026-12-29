@@ -40,13 +40,15 @@ struct Avatar: View {
 struct ProgressRing<S: Shape>: View {
     let shape: S
     let progress: Double
+    /// Gray while nothing moves
+    var isStill = false
     var width: CGFloat = 3
 
     var body: some View {
         ZStack {
             shape.stroke(.ringTrack, lineWidth: width)
             shape.trim(from: 0, to: min(max(progress, 0), 1))
-                .stroke(.ringDone, style: StrokeStyle(lineWidth: width, lineCap: .round))
+                .stroke(isStill ? .inkFaint : .ringDone, style: StrokeStyle(lineWidth: width, lineCap: .round))
                 .rotationEffect(.degrees(-90))
         }
         .animation(.snappy, value: progress)
