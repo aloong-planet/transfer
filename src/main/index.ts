@@ -103,7 +103,7 @@ const sentTextsDir = (): string => join(app.getPath('userData'), 'sent-texts')
 // 自定义 app:// scheme 注册为 privileged —— **必须在 app ready 之前**(此处模块顶层)调用,否则无效。
 // standard:true 让渲染页拿到真正的非 opaque origin(app://bundle),Web Storage 走快路径,
 // 根治 file:// 下 localStorage 首访卡数秒的坑(#24441,见 docs/adr/0007)。
-// dev 走 ELECTRON_RENDERER_URL(http://localhost),不加载 app://,注册也无副作用。
+// dev 的窗口走 ELECTRON_RENDERER_URL(http://localhost),不加载 app://;解码图片的页面(picture-page.ts)在 dev 也用它。
 protocol.registerSchemesAsPrivileged([
   {
     scheme: 'app',
@@ -447,7 +447,7 @@ function registerIpc(): void {
     const msg = store?.get(messageId)
     return msg?.filePath ? copyFileToClipboard(msg.filePath) : false
   })
-  // 取原图 dataURL(app 内居中弹层看大图)
+  // 取大图 dataURL(app 内居中弹层);SVG、HEIC 给的是转换后的图
   handle(CMD.getImageDataUrl, async (_e, messageId: string): Promise<string | null> => {
     const msg = store?.get(messageId)
     return msg?.filePath ? fullSizeDataUrl(msg.filePath) : null
@@ -589,7 +589,7 @@ app.whenReady().then(async () => {
   // Before the first window: keep every web contents on Transfer's own pages and set the permission handlers (ADR-0025)
   installWebGuards()
 
-  // app:// handler 必须在建窗(loadURL app://…)之前注册。dev 不加载 app://,注册也无害。
+  // app:// handler 必须在建窗(loadURL app://…)之前注册。dev 的窗口不加载它,注册也无害。
   // rendererRoot = out/renderer(__dirname = out/main),与原 loadFile 路径一致。
   registerAppProtocol(join(__dirname, '../renderer'))
 

@@ -82,6 +82,20 @@ describe('convertHeif', () => {
     }
   })
 
+  it('gives both runs of the tool one time limit together', async () => {
+    const tool = standIn(false)
+    const given: number[] = []
+    const run: typeof runTool = async (file, args, { timeMs }) => {
+      given.push(timeMs)
+      await new Promise((done) => setTimeout(done, 60))
+      return tool.run(file, args)
+    }
+    writeFileSync(received, 'a picture that takes a while')
+    await convertHeif(received, 'thumbnail', { platform: 'darwin', run })
+    expect(given[0]).toBeGreaterThan(9_000)
+    expect(given[1]).toBeLessThan(given[0]! - 30)
+  })
+
   it('starts nothing on a system without the tool', async () => {
     for (const platform of ['win32', 'linux']) {
       const tool = standIn(false)

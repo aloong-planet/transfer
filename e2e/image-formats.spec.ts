@@ -8,12 +8,12 @@
 // - That another app gets the file Copy File put on the clipboard is not driven here: on macOS it was checked once with a
 //   sandboxed reader, on Windows clipboard-file.test.ts pastes it with the shell.
 // - That a picture made to be slow does not keep the window from painting can fail only on a computer whose GPU Chromium
-//   uses, which CI's Linux is not: there every canvas is drawn in its own page anyway. On a Mac in CI, with the canvas on
-//   the GPU, the window took 10 seconds to paint; as it is, 0.1. Not looked at on Windows, where a screenshot of a hidden
+//   uses, which CI's Linux is not: there every canvas is drawn in its own page anyway. On one of GitHub's Macs, with the
+//   canvas on the GPU, the window took 10 seconds to paint; as it is, 0.1. Not looked at on Windows, where a screenshot of a hidden
 //   window may never be taken, whatever is decoded.
 // - That a full size over a limit leaves the thumbnail and the clipboard alone (group I) is held in two halves: the queue
 //   remembers a stopped picture for its size only (decode-queue.test.ts), and a copy that gets no picture writes nothing
-//   (image-copy.spec.ts). A picture that shows the whole of it takes 3 GB.
+//   (image-copy.spec.ts). Showing both at once needs a picture that takes 3 GB.
 //
 // Run on a developer's machine, this file overwrites the real system clipboard, as image-copy.spec.ts does.
 import { execFileSync } from 'node:child_process'
@@ -237,6 +237,13 @@ const HOSTILE = { fingerprint: 'e2e-hostile-peer-fingerprint', alias: 'E2E Hosti
 const SHOWN = ['anim.gif', 'photo.webp', 'turned.webp', 'paint.bmp', 'drawing.svg', 'labels.svg', 'misnamed.heic']
 /** Far from the shape or the size of a thumbnail: five pixels wide, wider than a canvas gets, and of 100 megapixels */
 const ODD = ['tall.svg', 'wide.svg', 'big.gif']
+/** SVGs whose width and height name no size: what the root says, and the size of the copy */
+const SIZELESS = {
+  'diagram.svg': { root: 'width="100%" viewBox="0 0 1200 800"', copy: [1200, 800] },
+  'glyph.svg': { root: 'viewBox="0 0 24 16"', copy: [225, 150] },
+  'half.svg': { root: 'width="600" viewBox="0 0 1200 800"', copy: [600, 400] }
+} as const
+const SIZELESS_NAMES = Object.keys(SIZELESS) as Array<keyof typeof SIZELESS>
 const HEIC = MAC ? ['phone.heic', 'clear.heic'] : []
 const UNSHOWN = ['broken.heic', 'cut.gif', 'gone.webp']
 
@@ -249,7 +256,7 @@ test.describe.serial('image formats', () => {
     mkdirSync(files)
     writeFileSync(join(userData, 'settings.json'), JSON.stringify({ language: 'zh' }))
     const store = new MessageStore(join(userData, 'messages.db'))
-    ;[...SHOWN, ...ODD, ...HEIC, ...UNSHOWN].forEach((name, i) => store.insert(message(name, i)))
+    ;[...SHOWN, ...ODD, ...SIZELESS_NAMES, ...HEIC, ...UNSHOWN].forEach((name, i) => store.insert(message(name, i)))
     ;['slow.svg', 'huge.gif', 'after.svg'].forEach((name, i) => store.insert(message(name, i, HOSTILE)))
     store.close()
     ;({ app, page } = await launchQuiet(userData))
@@ -267,6 +274,10 @@ test.describe.serial('image formats', () => {
       `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}"><rect width="100%" height="100%" fill="#f00"/></svg>`)
     writeFileSync(join(files, 'tall.svg'), tall!)
     writeFileSync(join(files, 'wide.svg'), wide!)
+    for (const name of SIZELESS_NAMES) {
+      writeFileSync(join(files, name), `<svg xmlns="http://www.w3.org/2000/svg" ${SIZELESS[name].root}>` +
+        '<rect width="50%" height="100%" fill="#f00"/><rect x="50%" width="50%" height="100%" fill="#00f"/></svg>')
+    }
     writeFileSync(join(files, 'big.gif'), plainGif(10_000))
     // The pictures left are encoded by the app's own page
     const encode = (type: string, clear: boolean): Promise<string> =>
@@ -298,7 +309,7 @@ test.describe.serial('image formats', () => {
     // gone.webp is never written
 
     await openChatWith(app, page, { fingerprint: PEER, alias: ALIAS })
-    for (const name of [...SHOWN, ...ODD, ...HEIC]) await expect(image(name), name).toBeVisible({ timeout: 15_000 })
+    for (const name of [...SHOWN, ...ODD, ...SIZELESS_NAMES, ...HEIC]) await expect(image(name), name).toBeVisible({ timeout: 15_000 })
     for (const name of UNSHOWN) await expect(row(name), name).toBeVisible({ timeout: 15_000 })
   })
 
@@ -323,6 +334,18 @@ test.describe.serial('image formats', () => {
     await copyFromMenu('wide.svg')
     await expect.poll(async () => (await readClipboardOf(app)).width).toBe(8192)
     expect((await readClipboardOf(app)).height).toBe(82)
+  })
+
+  test('an SVG that names no size is copied at the size of its viewBox, a small one enlarged', async () => {
+    for (const name of SIZELESS_NAMES) {
+      const [w, h] = SIZELESS[name].copy
+      expect(await drawn(name), name).toMatchObject({ w: 180, h: 120, colours: ['red', 'blue', expect.any(String)] })
+      await setSentinel(`before ${name}`)
+      await copyFromMenu(name)
+      await expect.poll(async () => (await readClipboardOf(app)).width, name).toBeGreaterThan(0)
+      const c = await readClipboardOf(app, [[5, 5], [w - 5, h - 5]])
+      expect([c.width, c.height, ...c.colours], name).toEqual([w, h, 'red', 'blue'])
+    }
   })
 
   test('each is copied as its pixels, at its own size', async () => {

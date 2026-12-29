@@ -86,7 +86,7 @@ export const CMD = {
   copyImage: 'message:copyImage',
   /** Copy a message's file itself to the clipboard, for an image that cannot be decoded; false when it is not there now */
   copyFile: 'message:copyFile',
-  /** 取图片原图 dataURL(app 内居中弹层看大图用);拿不到返回 null */
+  /** 取图片的大图 dataURL(app 内居中弹层用);SVG、HEIC 给的是转换后的图;拿不到返回 null */
   getImageDataUrl: 'message:getImageDataUrl',
   getAutoAccept: 'settings:getAutoAccept',
   setAutoAccept: 'settings:setAutoAccept',

@@ -1,6 +1,6 @@
 // The script that replaces the portable edition's file (app-update::REQ-008/AC-03), run by Windows PowerShell on plain
 // files. It needs Windows, which the checks of a pull request do not have: there every case is skipped, and a change to
-// portable-swap.ts is tested by running this file on Windows.
+// portable-swap.ts or windows-powershell.ts is tested by running this file on Windows.
 //
 // Known gaps, held by evidence from the built portable app updated on Windows: the launcher holding its file, and the file
 // being started afterwards. Untested: antivirus products, and a computer that shuts down or loses power meanwhile.

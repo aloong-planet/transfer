@@ -32,14 +32,19 @@ const SVG_SIDE = 8192
 
 /**
  * Draws the picture and gives it as a PNG data URL; null when it is none. It is scaled to fit the given size, a thumbnail
- * also up. An animation is drawn as the still picture its format names, its first frame. An SVG that holds HTML, as
- * diagrams do for their labels, may be read back from a canvas only when it was loaded from a data URL. A canvas over
- * Chromium's limits gives `data:,`.
+ * also up. An animation is drawn as the still picture its format names, its first frame. A canvas over Chromium's limits
+ * gives `data:,`.
+ *
+ * An SVG that holds HTML, as diagrams do for their labels, may be read back from a canvas only when it was loaded from a
+ * data URL. One whose root element names no size, which is what tools write for a web page, is 300 by 150 pixels at most
+ * to Chromium, too few to read a diagram: it gets the size of its `viewBox` when that is larger.
  */
 const DRAW = `async ({ url, isSvg, maxWidth, maxHeight, enlarge }) => {
   try {
+    let root
     if (isSvg) {
       const file = await (await fetch(url)).blob()
+      root = new DOMParser().parseFromString(await file.text(), 'image/svg+xml').documentElement
       url = await new Promise((resolve, reject) => {
         const reader = new FileReader()
         reader.onload = () => resolve(reader.result)
@@ -53,13 +58,20 @@ const DRAW = `async ({ url, isSvg, maxWidth, maxHeight, enlarge }) => {
       image.onerror = reject
       image.src = url
     })
-    const { naturalWidth, naturalHeight } = image
-    if (!naturalWidth || !naturalHeight) return null
-    const fit = Math.min(maxWidth / naturalWidth, maxHeight / naturalHeight)
+    let { naturalWidth: width, naturalHeight: height } = image
+    if (!width || !height) return null
+    const box = root?.viewBox?.baseVal
+    // A width or height that is missing reads as 100 %
+    const namesNone = (length) => length.baseVal.unitType === SVGLength.SVG_LENGTHTYPE_PERCENTAGE
+    if (box?.width * box?.height > width * height && namesNone(root.width) && namesNone(root.height)) {
+      width = box.width
+      height = box.height
+    }
+    const fit = Math.min(maxWidth / width, maxHeight / height)
     const scale = enlarge ? fit : Math.min(fit, 1)
     const canvas = document.createElement('canvas')
-    canvas.width = Math.max(1, Math.round(naturalWidth * scale))
-    canvas.height = Math.max(1, Math.round(naturalHeight * scale))
+    canvas.width = Math.max(1, Math.round(width * scale))
+    canvas.height = Math.max(1, Math.round(height * scale))
     canvas.getContext('2d', { willReadFrequently: true }).drawImage(image, 0, 0, canvas.width, canvas.height)
     return canvas.toDataURL('image/png')
   } catch {

@@ -60,7 +60,7 @@ As either party on the desktop, I copy a text message, one I received or one I s
 
 ### transfer-chat::REQ-001 Thumbnails follow the EXIF orientation
 
-- transfer-chat::REQ-001/AC-01: A JPEG with a non-default EXIF orientation shows its thumbnail in the orientation the full-size view shows, generated at the same width as every other thumbnail — a photo turned upright by a quarter turn is not narrower than one that is not. The thumbnail of a PNG keeps the orientation its pixels are stored in; the other formats are in transfer-chat::REQ-019/AC-06.
+- transfer-chat::REQ-001/AC-01: A JPEG with a non-default EXIF orientation shows its thumbnail in the orientation the full-size view shows, sized by the same rule as every other thumbnail (group I, upright portraits) — a photo turned upright by a quarter turn is not narrower than one that is not. The thumbnail of a PNG keeps the orientation its pixels are stored in; the other formats are in transfer-chat::REQ-019/AC-06.
 - transfer-chat::REQ-001/AC-02: A thumbnail is produced each time its message is displayed and is never stored, so transfer-chat::REQ-001/AC-01 holds for every message, however long ago it was received.
 
 ### transfer-chat::REQ-002 The image menu stays inside the window
@@ -189,14 +189,14 @@ On the desktop and on the iPhone alike, with every receiver:
 
 ### transfer-chat::REQ-019 Which images the desktop shows, and what the others offer
 
-An image here is a file with an extension of transfer-chat::REQ-006/AC-01, received or sent.
+An image here is a file message that has been received or delivered, whose file is stored and has an extension of transfer-chat::REQ-006/AC-01.
 
 - transfer-chat::REQ-019/AC-01: An image that is a PNG, a JPEG, a GIF, a WebP, a BMP or an SVG shows its thumbnail, with the full-size view and the menu of transfer-chat::US-001. Which of them a file is follows from its content and not from its extension, except that an SVG is told by the extension `.svg`.
 - transfer-chat::REQ-019/AC-02: On macOS a HEIC shows the same way. On other systems it cannot be decoded.
-- transfer-chat::REQ-019/AC-03: Of an animated image the thumbnail is the first frame, standing still, and 复制图片 / Copy Image copies that frame. The full-size view plays the animation.
+- transfer-chat::REQ-019/AC-03: Of an animated image the thumbnail is the first frame, standing still, and 复制图片 / Copy Image copies that frame. The full-size view plays the animation. An animated SVG or HEIC stands still there too.
 - transfer-chat::REQ-019/AC-04: An image that cannot be read or decoded, or whose thumbnail goes over a limit of [electron-security::CON-007](electron-security.md), shows its file row, the icon, the name and the size, and below it the text buttons 打开 / Open, 复制文件 / Copy File and 打开所在文件夹 / Show in Folder. Open hands the file to the system, which opens it in its app for such files. Right-clicking the icon, the name or the size, or holding it as in transfer-chat::US-001/AC-06, opens the menu of transfer-chat::US-001/AC-01 with 复制文件 / Copy File in place of 复制图片 / Copy Image.
-- transfer-chat::REQ-019/AC-05: 复制文件 / Copy File puts the file itself on the system clipboard, as copying it in Finder or Explorer does: pasting into a folder, or into an app that takes files, gives the file under its own name. After a click on the button, its label reads 已复制 / Copied for 1.5 seconds from when the file is on the clipboard; the menu gives no feedback. When the file is no longer there, the clipboard keeps its content and the label does not change.
-- transfer-chat::REQ-019/AC-06: A HEIC is turned upright by the orientation stored in it. The pixels of a GIF, a WebP, a BMP or an SVG are not turned, also when a WebP carries an EXIF orientation. The thumbnail, the full-size view and a copy agree in this, and all three keep the image's transparency. A copy has the image's own size, except that an SVG longer than 8192 px on a side is copied, and shown at full size, 8192 px long on that side.
+- transfer-chat::REQ-019/AC-05: 复制文件 / Copy File puts the file itself on the system clipboard, as copying it in Finder or Explorer does: pasting into a folder, or into an app that takes files, gives the file under its own name. After a click on the button, its label reads 已复制 / Copied for 1.5 seconds from when the file is on the clipboard; the menu gives no feedback. When that fails, the label does not change; when it fails because the file is gone, the clipboard also keeps its content.
+- transfer-chat::REQ-019/AC-06: A HEIC is turned upright by the orientation stored in it. The pixels of a GIF, a WebP, a BMP or an SVG are not turned, also when a WebP carries an EXIF orientation. The thumbnail, the full-size view and a copy agree in this, and all three keep the image's transparency (a copy as group I says). A copy has the image's own size, except that an SVG longer than 8192 px on a side is copied, and shown at full size, 8192 px long on that side. An SVG whose `width` and `height` name no size has the size of its `viewBox`; when that is smaller than 300 by 150 px, it is enlarged until it is 300 px wide or 150 px high. Without a `viewBox` it is 300 by 150 px.
 
 ## 失败模式与边界穷举
 
@@ -330,11 +330,11 @@ An image here is a file with an extension of transfer-chat::REQ-006/AC-01, recei
 | Boundary | Expected behaviour |
 |---|---|
 | Original deleted or moved after its thumbnail appeared, then 复制图片 | transfer-chat::US-001/AC-04 |
-| Original replaced by something undecodable (another format, not an image) | transfer-chat::US-001/AC-04 |
+| Original replaced by something undecodable (not an image, or a format that does not show, transfer-chat::REQ-019) | transfer-chat::US-001/AC-04 |
 | Original replaced by a different image at the same path | That image is copied: copying reads the file at the moment of copying, not the thumbnail on screen |
 | Sent image whose original the user later moved or deleted | Sent files point at the user's own path, so this is the deleted case above. Sent screenshots and pasted images point at the app's internal copy, which is kept, so they still copy — a sent image copies through the menu like a received one |
-| An image made to take all the time or the memory there is, such as an SVG whose elements repeat each other without limit | transfer-chat::REQ-019/AC-04. The window stays usable meanwhile. Other GIF, WebP, BMP and SVG images wait until it has been stopped. It is not decoded again until the app is restarted or the file changes |
-| An image whose thumbnail shows but whose full size goes over a limit of [electron-security::CON-007](electron-security.md) | The thumbnail stays. A click on it opens nothing, and 复制图片 leaves the clipboard as it was |
+| A GIF, a WebP, a BMP, an SVG or a HEIC made to take all the time or the memory there is, such as an SVG whose elements repeat each other without limit | transfer-chat::REQ-019/AC-04. The window stays usable meanwhile. Other GIF, WebP, BMP and SVG images wait until it has been stopped. It is not decoded again until the app is restarted or the file changes |
+| An image whose thumbnail shows but whose full size goes over a limit of [electron-security::CON-007](electron-security.md) | The thumbnail stays, and 复制图片 leaves the clipboard as it was. A click opens nothing for an SVG or a HEIC; a GIF, a WebP or a BMP opens (electron-security::CON-007/AC-05) |
 | Many images that take time to decode (GIF, WebP, BMP, SVG and HEIC) | Those that wait are decoded from the newest to the oldest. An image the user clicks or copies, and those of a conversation opened meanwhile, come before them |
 | The file is moved or deleted after 复制文件 | Pasting gives no file: the clipboard refers to the file and does not hold it |
 | EXIF orientation 2–8 (mirror, 180°, 90° either way, transpose, transverse) | transfer-chat::US-001/AC-05, transfer-chat::REQ-001/AC-01 |
@@ -342,7 +342,7 @@ An image here is a file with an extension of transfer-chat::REQ-006/AC-01, recei
 | Orientation of a JPEG recorded in XMP only, or of a PNG in an `eXIf` chunk | Not honoured: copied and thumbnailed as stored, also where the full-size view honours it |
 | Very large photo (tens of megapixels) | Copies completely, at full resolution. The window may not answer for some seconds while it is put on the clipboard |
 | Upright portrait taller than 4:3 (e.g. 9:16) | The thumbnail is generated 180 wide, or 1080 high when that is narrower, and shown at most 240 high, scaled down narrower |
-| Image still waiting, transferring, rejected or failed | No thumbnail yet (the file row shows), so no image menu |
+| Image still waiting, transferring, rejected or failed | The ordinary file row, without the buttons and the menu of transfer-chat::REQ-019/AC-04 |
 | Right-click before the thumbnail has loaded | The loading placeholder has no menu |
 | Esc while the menu is open | Over the conversation the menu stays until a click or a scroll. In the full-size view Esc closes the menu and the view |
 | The app quits after copying | The image stays on the clipboard: the platform clipboard holds the data, not the app |
@@ -360,7 +360,7 @@ An image here is a file with an extension of transfer-chat::REQ-006/AC-01, recei
 Images (transfer-chat::US-001, transfer-chat::REQ-001, transfer-chat::REQ-019):
 
 - Electron's own image decoder reads PNG and JPEG only, and ignores the EXIF orientation of a JPEG, which the full-size view applies.
-- GIF, WebP, BMP and SVG are decoded by Chromium, in a page apart from the window ([electron-security::CON-007](electron-security.md)). HEIC, which Chromium cannot decode, is converted by macOS's own `sips`.
+- Chromium decodes GIF, WebP, BMP and SVG, but no HEIC; macOS's own `sips` does. Where that is done: [electron-security::CON-007](electron-security.md).
 - Explorer pastes a file only from the clipboard format `CF_HDROP`, which Electron cannot write; Windows PowerShell's `Set-Clipboard` writes it.
 
 Resuming an interrupted transfer (transfer-chat::REQ-012 to transfer-chat::REQ-015, ADR-0028). The extension adds to LocalSend v2; a peer that does not know it ignores the added fields and never makes the added requests:
@@ -450,4 +450,4 @@ The table `kept_receipts` holds one row for each file that arrived whole from a 
 - **历史 schema 快照靠人在下次改表时记得追加**。
 - **That a failed copy shows nothing (transfer-chat::US-001/AC-03, its failure half) has no automated check.** The success half is checked for text only: feedback without text (an icon alone) would not be caught.
 - **Whether a real pointer reaches the thumbnail, with nothing covering it, is checked by rendering, not by the tests.**
-- **Orientation outside JPEG EXIF is not honoured** (XMP-only, PNG `eXIf`); see boundary group I.
+- **The orientation of a JPEG recorded in XMP only, or of a PNG in `eXIf`, is not honoured**; see boundary group I.

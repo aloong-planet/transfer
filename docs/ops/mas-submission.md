@@ -275,6 +275,7 @@ mv /Applications/Transfer.app ~/Desktop/Transfer-DMG备份.app
 | **App Review Information → Notes** | 版本页面靠下,**或**左侧 General → App Review | 见下 |
 | Sign-in required | 同上 | 本 app **没有账号系统,不要勾** —— 勾了会要求提供测试账号,而审核员照着找不到登录界面 |
 | 出口合规 | 提交流程中 | 见上文的出口合规一节 |
+| 收到的文件带隔离属性,收到的 HEIC 能显示 | 沙盒构建,提交前手动核 | 两项都没在 Mac App Store 构建里跑过,做法见 [electron-security.md](electron-security.md) 清单表格后面的正文 |
 
 **左侧 App Review 那一项带红色感叹号 = 有必填项没填完**,不清掉提交按钮多半是灰的。
 

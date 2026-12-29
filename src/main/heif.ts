@@ -73,9 +73,14 @@ export async function convertHeif(
     const folder = await mkdtemp(join(tmpdir(), 'transfer-picture-'))
     folders.add(folder)
     try {
-      const limits = { timeMs: TIME_LIMIT_MS[size], memoryBytes: MEMORY_LIMIT_BYTES[size] }
+      const end = performance.now() + TIME_LIMIT_MS[size]
+      // What is left for the next run; at least 1, because 0 would be no limit
+      const limits = (): Limits => ({
+        timeMs: Math.max(1, Math.ceil(end - performance.now())),
+        memoryBytes: MEMORY_LIMIT_BYTES[size]
+      })
       const target = join(folder, 'picture')
-      const about = await run(SIPS, ['-g', 'hasAlpha', '-g', 'pixelWidth', '-g', 'pixelHeight', path], limits)
+      const about = await run(SIPS, ['-g', 'hasAlpha', '-g', 'pixelWidth', '-g', 'pixelHeight', path], limits())
       // The tool prints the file's name first, which another device chose: only the last line for each counts
       const told = (name: string): string | undefined => [...about.matchAll(new RegExp(`^ *${name}: (.*)$`, 'gm'))].at(-1)?.[1]
       const pixels = Number(told('pixelWidth')) * Number(told('pixelHeight'))
@@ -84,7 +89,7 @@ export async function convertHeif(
       const png = size === 'thumbnail' || told('hasAlpha') === 'yes'
       const format = png ? ['-s', 'format', 'png'] : ['-s', 'format', 'jpeg', '-s', 'formatOptions', JPEG_QUALITY]
       const scale = size === 'thumbnail' ? ['-Z', String(THUMB.height)] : []
-      await run(SIPS, [...format, ...scale, path, '--out', target], limits)
+      await run(SIPS, [...format, ...scale, path, '--out', target], limits())
       // sips also ends without an error when it found no picture; then there is no file here to read
       return { bytes: await readFile(target), mime: png ? 'image/png' : 'image/jpeg' }
     } finally {
