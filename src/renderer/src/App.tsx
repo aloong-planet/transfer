@@ -1045,7 +1045,7 @@ function FileBubble({
   const waiting = msg.status === 'waiting'
   const pct = prog && prog.total > 0 ? Math.min(100, Math.round((prog.sent / prog.total) * 100)) : null
   const speed = prog ? fmtSpeed(prog.bps) : null
-  // 图片消息(已完成落盘)尝试缩略图;拿不到(GIF/WEBP/失败)由 ImageThumb 回退文件行
+  // 图片消息(已完成落盘)尝试缩略图;拿不到(HEIC/GIF/WEBP/失败)由 ImageThumb 回退文件行
   const showThumb = canOpen && isImageFile(msg.fileName)
   /**
    * 用时。**图片消息不显示** —— 它传完变缩略图,那一支整个没有文件行,没有依附的位置;
@@ -1119,23 +1119,25 @@ function FileBubble({
           {t('common.cancel')}
         </button>
       )}
-      {(canOpen || unfinishedTextFile) && !showThumb && (
-        <button
-          className="tf-btn"
-          style={S.openBtn}
-          onClick={() => window.transfer.showInFolder(msg.id)}
-        >
-          {t('common.openFolder')}
-        </button>
-      )}
+      {(canOpen || unfinishedTextFile) && !showThumb && <ShowInFolderButton id={msg.id} />}
     </div>
+  )
+}
+
+function ShowInFolderButton({ id }: { id: string }): JSX.Element {
+  const { t } = useI18n()
+  return (
+    <button className="tf-btn" style={S.openBtn} onClick={() => window.transfer.showInFolder(id)}>
+      {t('common.openFolder')}
+    </button>
   )
 }
 
 /**
  * 图片缩略图气泡:向 main 拉缩略图 dataURL(nativeImage 生成)。
  * 拿到 → 显示缩略图,点击在 app 内居中弹层看原图;
- * 拿不到(GIF/WEBP/读失败)→ 回退文件图标行(与非图片一致)。
+ * 拿不到(HEIC/GIF/WEBP/读失败)→ 回退文件图标行加「打开所在文件夹」(与非图片一致):
+ * 这一行没有图片菜单,没有这个按钮就什么都做不了(transfer-chat::REQ-006/AC-01)。
  */
 function ImageThumb({ msg }: { msg: UiMessage }): JSX.Element {
   const { t } = useI18n()
@@ -1223,13 +1225,16 @@ function ImageThumb({ msg }: { msg: UiMessage }): JSX.Element {
   // 拿不到缩略图 → 回退文件行
   if (thumb === null) {
     return (
-      <div style={S.fileLine} data-testid="image-file-row">
-        <div style={S.fileIcon}>{fileTypeIcon(msg.fileName)}</div>
-        <div style={{ minWidth: 0 }}>
-          <div style={S.fileName}>{msg.fileName}</div>
-          {msg.fileSize != null && <div style={S.fileSize}>{fmtSize(msg.fileSize)}</div>}
+      <>
+        <div style={S.fileLine} data-testid="image-file-row">
+          <div style={S.fileIcon}>{fileTypeIcon(msg.fileName)}</div>
+          <div style={{ minWidth: 0 }}>
+            <div style={S.fileName}>{msg.fileName}</div>
+            {msg.fileSize != null && <div style={S.fileSize}>{fmtSize(msg.fileSize)}</div>}
+          </div>
         </div>
-      </div>
+        <ShowInFolderButton id={msg.id} />
+      </>
     )
   }
   // 加载中:占位(保持文件名,避免闪)
