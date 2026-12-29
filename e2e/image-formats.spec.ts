@@ -7,10 +7,12 @@
 // - That a GIF moves in the full-size view is not watched: the case checks that the view is given the file as it is.
 // - That another app gets the file Copy File put on the clipboard is not driven here: on macOS it was checked once with a
 //   sandboxed reader, on Windows clipboard-file.test.ts pastes it with the shell.
+// - That a picture made to be slow does not keep the window from painting can fail only on a computer whose GPU Chromium
+//   uses, which CI's Linux is not: there every canvas is drawn in its own page anyway.
 //
 // Run on a developer's machine, this file overwrites the real system clipboard, as image-copy.spec.ts does.
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
+import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -19,7 +21,7 @@ import { pathToFileURL } from 'node:url'
 import { test, expect, type ElectronApplication, type Locator, type Page } from '@playwright/test'
 import type { TransferApi } from '../src/preload'
 import { MessageStore } from '../src/main/db/messages'
-import { injectMetadata, phoneMetadata } from '../src/main/image-orientation.fixture'
+import { app1Exif, injectMetadata, phoneIfd0, phoneMetadata } from '../src/main/image-orientation.fixture'
 import { readClipboardOf, rightClickOn } from './helpers/images'
 import { openChatWith } from './helpers/open-chat'
 import { launchQuiet } from './helpers/quiet-launch'
@@ -100,11 +102,68 @@ const svg = (extra: string): string =>
   `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}"><rect width="60" height="80" fill="#f00"/>` +
   `<rect x="60" width="60" height="80" fill="#00f"/>${extra}</svg>`
 
-/** Elements that repeat each other, ten times on each of nine levels: a page that draws this never comes back */
-function endlessSvg(): string {
-  const levels = Array.from({ length: 9 }, (_, i) =>
-    `<g id="g${i + 1}">${Array.from({ length: 10 }, (_, k) => `<use href="#g${i}" x="${k}"/>`).join('')}</g>`)
-  return svg(`<defs><g id="g0"><rect width="4" height="4"/></g>${levels.join('')}</defs><use href="#g9"/>`)
+/** What a diagram's label is: HTML inside the SVG. Here a green field at the bottom, in the middle */
+const LABEL =
+  '<foreignObject x="50" y="60" width="20" height="20">' +
+  '<div xmlns="http://www.w3.org/1999/xhtml" style="background:#0f0;height:100%">.</div></foreignObject>'
+
+/** Two thousand layers of noise that take little memory and, on a processor, far longer than a picture is given */
+function slowSvg(): string {
+  const layer = '<rect width="180" height="1080" filter="url(#noise)" opacity=".5"/>'
+  return (
+    '<svg xmlns="http://www.w3.org/2000/svg" width="180" height="1080"><filter id="noise" x="0" y="0" width="100%" height="100%">' +
+    `<feTurbulence baseFrequency="0.05" numOctaves="200"/></filter><g id="ten">${layer.repeat(10)}</g>` +
+    `${'<use href="#ten"/>'.repeat(200)}</svg>`
+  )
+}
+
+/** A GIF of one colour, 23000 px a side: 360 KB that take over 4 GB to decode, measured with the limit taken away */
+function hugeGif(): Buffer {
+  const side = 23_000
+  const bytes: number[] = []
+  let held = 0
+  let bits = 0
+  let width = 3
+  const put = (code: number): void => {
+    held |= code << bits
+    bits += width
+    for (; bits >= 8; bits -= 8, held >>= 8) bytes.push(held & 0xff)
+  }
+  // Each code stands for a run one pixel longer than the one before, until the table is full (4095) and cleared (4)
+  let left = side * side
+  while (left > 0) {
+    put(4)
+    width = 3
+    put(0)
+    left--
+    for (let run = 2, next = 6; left > 0 && next < 4095; run++) {
+      const pixels = Math.min(run, left)
+      put(pixels === 1 ? 0 : pixels + 4)
+      left -= pixels
+      if (++next === 1 << width && width < 12) width++
+    }
+  }
+  put(5)
+  bytes.push(held & 0xff)
+  const parts = [Buffer.from('GIF89a'), Buffer.from(new Uint16Array([side, side]).buffer), Buffer.from([0x91, 0, 0, ...RED, ...new Array(9).fill(0)])]
+  parts.push(Buffer.from([0x2c, 0, 0, 0, 0]), Buffer.from(new Uint16Array([side, side]).buffer), Buffer.from([0, 2]))
+  for (let i = 0; i < bytes.length; i += 255) {
+    const block = bytes.slice(i, i + 255)
+    parts.push(Buffer.from([block.length, ...block]))
+  }
+  return Buffer.concat([...parts, Buffer.from([0, 0x3b])])
+}
+
+/** The WebP, as Chromium writes it, with an EXIF orientation that asks for a quarter turn */
+function webpAskingToBeTurned(webp: Buffer): Buffer {
+  const tiff = Buffer.from(app1Exif('MM', phoneIfd0(6))).subarray(10) // without the head of a JPEG segment
+  const head = Buffer.from('EXIF0000')
+  head.writeUInt32LE(tiff.length, 4)
+  const file = Buffer.concat([webp, head, tiff, Buffer.alloc(tiff.length % 2)])
+  file.writeUInt32LE(file.length - 8, 4)
+  if (file.toString('latin1', 12, 16) !== 'VP8X') throw new Error('not the layout that has room for EXIF data')
+  file[20]! |= 0x08 // it has an EXIF chunk
+  return file
 }
 
 let app: ElectronApplication
@@ -165,10 +224,12 @@ const message = (name: string, i: number, peer = { fingerprint: PEER, alias: ALI
   createdAt: 1_760_000_000_000 + i * 1000
 })
 
-/** Its chat holds the SVG that never finishes and, after it, one that does */
+/** Its chat holds pictures made to take all the time or all the memory there is and, after them, an ordinary one */
 const HOSTILE = { fingerprint: 'e2e-hostile-peer-fingerprint', alias: 'E2E Hostile Peer' }
 
-const SHOWN = ['anim.gif', 'photo.webp', 'paint.bmp', 'drawing.svg', 'misnamed.heic']
+const SHOWN = ['anim.gif', 'photo.webp', 'turned.webp', 'paint.bmp', 'drawing.svg', 'labels.svg', 'misnamed.heic']
+/** Far from the shape of a thumbnail: five pixels wide, and wider than a canvas gets */
+const ODD = ['tall.svg', 'wide.svg']
 const HEIC = MAC ? ['phone.heic', 'clear.heic'] : []
 const UNSHOWN = ['broken.heic', 'cut.gif', 'gone.webp']
 
@@ -181,8 +242,8 @@ test.describe.serial('image formats', () => {
     mkdirSync(files)
     writeFileSync(join(userData, 'settings.json'), JSON.stringify({ language: 'zh' }))
     const store = new MessageStore(join(userData, 'messages.db'))
-    ;[...SHOWN, ...HEIC, ...UNSHOWN].forEach((name, i) => store.insert(message(name, i)))
-    ;['endless.svg', 'after.svg'].forEach((name, i) => store.insert(message(name, i, HOSTILE)))
+    ;[...SHOWN, ...ODD, ...HEIC, ...UNSHOWN].forEach((name, i) => store.insert(message(name, i)))
+    ;['slow.svg', 'huge.gif', 'after.svg'].forEach((name, i) => store.insert(message(name, i, HOSTILE)))
     store.close()
     ;({ app, page } = await launchQuiet(userData))
 
@@ -194,7 +255,12 @@ test.describe.serial('image formats', () => {
       join(files, 'drawing.svg'),
       svg(`<script>fetch("http://127.0.0.1:${port}/script")</script><image href="http://127.0.0.1:${port}/image" width="9" height="9"/>`)
     )
-    // The two pictures left are encoded by the app's own page
+    writeFileSync(join(files, 'labels.svg'), svg(LABEL))
+    const [tall, wide] = [[5, 5000], [70_000, 700]].map(([w, h]) =>
+      `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}"><rect width="100%" height="100%" fill="#f00"/></svg>`)
+    writeFileSync(join(files, 'tall.svg'), tall!)
+    writeFileSync(join(files, 'wide.svg'), wide!)
+    // The pictures left are encoded by the app's own page
     const encode = (type: string, clear: boolean): Promise<string> =>
       page.evaluate(([mime, w, h, hole]) => {
         const c = document.createElement('canvas')
@@ -207,7 +273,9 @@ test.describe.serial('image formats', () => {
         if (hole) g.clearRect(0, 0, w / 2, h)
         return c.toDataURL(mime, 1).split(',')[1]
       }, [type, W, H, clear] as const)
-    writeFileSync(join(files, 'photo.webp'), Buffer.from(await encode('image/webp', false), 'base64'))
+    const webp = Buffer.from(await encode('image/webp', false), 'base64')
+    writeFileSync(join(files, 'photo.webp'), webp)
+    writeFileSync(join(files, 'turned.webp'), webpAskingToBeTurned(webp))
     if (MAC) {
       // Red left, blue right as stored, tagged to be turned a quarter clockwise: red on top, blue at the bottom
       const jpeg = injectMetadata(Buffer.from(await encode('image/jpeg', false), 'base64'), phoneMetadata(6))
@@ -222,7 +290,7 @@ test.describe.serial('image formats', () => {
     // gone.webp is never written
 
     await openChatWith(app, page, { fingerprint: PEER, alias: ALIAS })
-    for (const name of [...SHOWN, ...HEIC]) await expect(image(name), name).toBeVisible({ timeout: 15_000 })
+    for (const name of [...SHOWN, ...ODD, ...HEIC]) await expect(image(name), name).toBeVisible({ timeout: 15_000 })
     for (const name of UNSHOWN) await expect(row(name), name).toBeVisible({ timeout: 15_000 })
   })
 
@@ -232,11 +300,21 @@ test.describe.serial('image formats', () => {
     rmSync(userData, { recursive: true, force: true })
   })
 
-  // transfer-chat::REQ-019/AC-01, transfer-chat::REQ-019/AC-03
+  // transfer-chat::REQ-019/AC-01, transfer-chat::REQ-019/AC-03, transfer-chat::REQ-019/AC-06
   test('GIF, WebP, BMP and SVG show as pictures, a GIF as its first frame, whatever the file is called', async () => {
     for (const name of SHOWN) {
       expect(await drawn(name), name).toEqual({ w: 180, h: 120, colours: ['red', 'blue', expect.any(String)] })
     }
+    expect((await drawn('labels.svg')).colours[2], 'the HTML in an SVG is drawn').toBe('green')
+  })
+
+  test('a picture far from the shape of a thumbnail shows too, and an SVG larger than a canvas is copied smaller', async () => {
+    expect(await drawn('tall.svg')).toMatchObject({ w: 1, h: 1080 })
+    expect(await drawn('wide.svg')).toMatchObject({ w: 180, h: 2 })
+    await setSentinel('before wide.svg')
+    await copyFromMenu('wide.svg')
+    await expect.poll(async () => (await readClipboardOf(app)).width).toBe(8192)
+    expect((await readClipboardOf(app)).height).toBe(82)
   })
 
   test('each is copied as its pixels, at its own size', async () => {
@@ -260,8 +338,47 @@ test.describe.serial('image formats', () => {
       return src!
     }
     expect(await opened('anim.gif')).toBe(`data:image/gif;base64,${gif().toString('base64')}`)
-    expect(await opened('drawing.svg')).toMatch(/^data:image\/png;base64,/)
+    for (const name of ['drawing.svg', 'labels.svg']) expect(await opened(name), name).toMatch(/^data:image\/png;base64,/)
     expect(requests, 'nothing the SVG names was fetched, by its script or its image').toBe(0)
+  })
+
+  // transfer-chat::REQ-019/AC-06
+  test('the full-size view leaves a WebP that asks to be turned as it is, like its thumbnail and its copy', async () => {
+    await image('turned.webp').dispatchEvent('click')
+    const large = page.getByTestId('image-viewer').locator('img')
+    await expect.poll(() => large.evaluate((img: HTMLImageElement) => [img.naturalWidth, img.naturalHeight])).toEqual([W, H])
+    await page.keyboard.press('Escape')
+  })
+
+  // electron-security::CON-007
+  test('the page that decodes the pictures reaches nothing but the picture, and a new one is opened when it has died', async () => {
+    const inPicturePage = (script: string): Promise<unknown> =>
+      app.evaluate(({ webContents }, code) => {
+        const own = webContents.getAllWebContents().find((contents) => contents.getURL() === 'app://picture/')!
+        return own.executeJavaScript(code)
+      }, script)
+    // The page is there only for a while after a picture, so one is drawn first
+    await setSentinel('before the page is asked')
+    await copyFromMenu('anim.gif')
+    await expect.poll(async () => (await readClipboardOf(app)).width).toBe(W)
+    const port = (elsewhere.address() as AddressInfo).port
+    expect(await inPicturePage(`fetch('http://127.0.0.1:${port}/page').then(() => 'reached', () => 'refused')`)).toBe('refused')
+    expect(requests).toBe(0)
+    expect(await inPicturePage(`navigator.permissions.query({ name: 'notifications' }).then((p) => p.state)`)).toBe('denied')
+    expect(await inPicturePage(`[typeof require, typeof process, typeof window.transfer].join()`)).toBe('undefined,undefined,undefined')
+    const persistent = await app.evaluate(({ webContents }) =>
+      webContents.getAllWebContents().find((contents) => contents.getURL() === 'app://picture/')!.session.isPersistent())
+    expect(persistent, 'nothing of it is kept on the disk').toBe(false)
+
+    await app.evaluate(async ({ webContents }) => {
+      const own = webContents.getAllWebContents().find((contents) => contents.getURL() === 'app://picture/')!
+      const gone = new Promise((resolve) => own.once('render-process-gone', resolve))
+      own.forcefullyCrashRenderer()
+      await gone
+    })
+    await setSentinel('after the page has died')
+    await copyFromMenu('photo.webp')
+    await expect.poll(async () => (await readClipboardOf(app)).width).toBe(W)
   })
 
   // transfer-chat::REQ-019/AC-02
@@ -284,9 +401,16 @@ test.describe.serial('image formats', () => {
   })
 
   // transfer-chat::REQ-019/AC-04, transfer-chat::REQ-019/AC-05
-  test('an image that cannot be decoded has Copy File, which puts the file itself on the clipboard and says so', async () => {
+  test('an image that cannot be decoded has Copy File, which puts the file itself on the clipboard; the button says so', async () => {
     const reference = (): Promise<string> =>
       app.evaluate(({ clipboard }, mac) => clipboard.readBuffer(mac ? 'public.file-url' : 'text/uri-list').toString(), MAC)
+    await setSentinel('before the menu')
+    await rightClickOn(row('cut.gif'), { x: 100, y: 100 })
+    await menu().getByText('复制文件', { exact: true }).dispatchEvent('click')
+    await expect(menu()).toHaveCount(0)
+    await expect.poll(async () => (await readClipboardOf(app)).text).not.toBe('before the menu')
+    if (process.platform !== 'win32') expect(await reference()).toBe(pathToFileURL(join(files, 'cut.gif')).href)
+    expect(await button('cut.gif', '已复制').count(), 'the menu gives no feedback').toBe(0)
     for (const name of ['broken.heic', 'cut.gif']) {
       await setSentinel(`before ${name}`)
       const copy = button(name, '复制文件')
@@ -304,37 +428,67 @@ test.describe.serial('image formats', () => {
     await setSentinel('before a missing file')
     unlinkSync(join(files, 'cut.gif'))
     for (const name of ['gone.webp', 'cut.gif']) {
-      const copied = page.evaluate(
-        (id) => (window as unknown as { transfer: TransferApi }).transfer.copyFile(id),
-        `e2e-format-${name}`
-      )
-      expect(await copied, name).toBe(false)
+      await button(name, '复制文件').dispatchEvent('click')
+      // Asked after the button, so the button has its answer when this one comes; the label would show it for 1.5 s
+      const copied = await page.evaluate(async (id) => {
+        const answer = await (window as unknown as { transfer: TransferApi }).transfer.copyFile(id)
+        await new Promise((r) => setTimeout(r, 200))
+        return answer
+      }, `e2e-format-${name}`)
+      expect(copied, name).toBe(false)
+      expect(await button(name, '已复制').count(), name).toBe(0)
       expect((await readClipboardOf(app)).text).toBe('before a missing file')
     }
-    await button('gone.webp', '复制文件').dispatchEvent('click')
-    await expect(button('gone.webp', '已复制')).toHaveCount(0)
   })
 
-  // electron-security::CON-007
-  test('an SVG that would never finish drawing ends as a file row; the window stays usable meanwhile, and the next picture still shows', async () => {
+  // electron-security::CON-007, transfer-chat::REQ-019/AC-04
+  test('a picture made to take all the time or the memory there is ends as a file row; the window paints meanwhile, and an ordinary one after it shows', async () => {
     test.setTimeout(90_000)
-    writeFileSync(join(files, 'endless.svg'), endlessSvg())
+    writeFileSync(join(files, 'slow.svg'), slowSvg())
+    writeFileSync(join(files, 'huge.gif'), hugeGif())
     writeFileSync(join(files, 'after.svg'), svg(''))
     await openChatWith(app, page, HOSTILE)
-    // Well inside the time the picture is given, the window still answers at once
+    await expect(page.getByText('slow.svg')).toBeVisible()
+    // Well inside the time the picture is given, the window still paints at once
     for (let i = 0; i < 5; i++) {
       const asked = Date.now()
-      await page.evaluate(() => new Promise((r) => setTimeout(r, 200)))
+      await page.screenshot()
       expect(Date.now() - asked, 'the window is not held up').toBeLessThan(2_000)
+      await page.waitForTimeout(200)
     }
-    await expect(row('endless.svg')).toBeVisible({ timeout: 20_000 })
+    await expect(row('slow.svg')).toBeVisible({ timeout: 20_000 })
+    await expect(row('huge.gif')).toBeVisible({ timeout: 20_000 })
     await expect(image('after.svg')).toBeVisible({ timeout: 20_000 })
 
-    // Opened again, the chat does not wait for it a second time
+    // Opened again, the chat does not wait for them a second time
     await openChatWith(app, page, { fingerprint: PEER, alias: ALIAS })
     await expect(image('anim.gif')).toBeVisible()
     await openChatWith(app, page, HOSTILE)
-    await expect(row('endless.svg')).toBeVisible({ timeout: 3_000 })
+    for (const name of ['slow.svg', 'huge.gif']) await expect(row(name), name).toBeVisible({ timeout: 3_000 })
     await expect(image('after.svg')).toBeVisible({ timeout: 3_000 })
+  })
+
+  // A HEIC goes through a file of its own, which is another person's picture in a format anything opens
+  test('quitting while a HEIC is converted leaves nothing of it on the disk', async () => {
+    test.skip(!MAC, 'no other system the app runs on can decode a HEIC')
+    const mine = mkdtempSync(join(tmpdir(), 'transfer-imgquit-e2e-'))
+    const names = Array.from({ length: 20 }, (_, i) => `photo ${i}.heic`)
+    writeFileSync(join(mine, 'settings.json'), JSON.stringify({ language: 'zh' }))
+    execFileSync('/usr/bin/sips', ['-z', '3000', '4000', '-s', 'format', 'heic', join(userData, 'phone.jpg'), '--out', join(mine, names[0]!)])
+    for (const name of names.slice(1)) copyFileSync(join(mine, names[0]!), join(mine, name))
+    const store = new MessageStore(join(mine, 'messages.db'))
+    names.forEach((name, i) => store.insert({ ...message(name, i), filePath: join(mine, name) }))
+    store.close()
+    const conversions = (): string[] => readdirSync(tmpdir()).filter((name) => name.startsWith('transfer-picture-'))
+    const before = conversions()
+    const second = await launchQuiet(mine)
+    try {
+      await openChatWith(second.app, second.page, { fingerprint: PEER, alias: ALIAS })
+      await expect.poll(() => conversions().length, { intervals: [10] }).toBeGreaterThan(before.length)
+    } finally {
+      await second.app.close()
+    }
+    expect(conversions()).toEqual(before)
+    rmSync(mine, { recursive: true, force: true })
   })
 })

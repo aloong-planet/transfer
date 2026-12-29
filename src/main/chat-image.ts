@@ -5,25 +5,21 @@
 // (image-orientation.ts, docs/postmortems/exif-orientation-ignored.md). What the page draws is drawn as the full-size view
 // shows it: Chromium turns no WebP by its EXIF data (Electron 35), and the other kinds it draws carry none.
 import { nativeImage, type NativeImage } from 'electron'
-import { readFile } from 'node:fs/promises'
+import { open, readFile } from 'node:fs/promises'
+import type { PictureSize } from './decode-queue'
 import { convertHeif } from './heif'
-import { IMAGE_MIME, imageKind } from './image-kind'
+import { IMAGE_MIME, imageKind, type ImageKind } from './image-kind'
 import { orientBitmap, readJpegOrientation, readPngOrientation, thumbnailFit, type Orientation } from './image-orientation'
 import { drawInPage } from './picture-page'
 
-/** Clear enough on a dense screen, and still a small file */
-const THUMB_WIDTH = 180
-/** The longer side a HEIC is scaled to before it is fitted to THUMB_WIDTH: enough for a picture six times as high as wide */
-const HEIF_THUMB_SIDE = 1080
-
-/** The picture 180 px wide as a PNG data URL, an animation as its first frame; null when it cannot be read or decoded */
+/** The picture's thumbnail as a PNG data URL, an animation as its first frame; null when it cannot be read or decoded */
 export async function thumbnailDataUrl(path: string): Promise<string | null> {
-  return (await decodeUpright(path, THUMB_WIDTH))?.toDataURL() ?? null
+  return (await decodeUpright(path, 'thumbnail'))?.toDataURL() ?? null
 }
 
 /** The picture at full size, decoded and upright; null when it cannot be read or decoded */
 export function fullSizeImage(path: string): Promise<NativeImage | null> {
-  return decodeUpright(path)
+  return decodeUpright(path, 'full')
 }
 
 /**
@@ -31,47 +27,62 @@ export function fullSizeImage(path: string): Promise<NativeImage | null> {
  * picture drawn from it: the file itself never reaches the window (electron-security::CON-007).
  */
 export async function fullSizeDataUrl(path: string): Promise<string | null> {
-  const bytes = await readFile(path).catch(() => null)
-  const kind = bytes && imageKind(bytes, path)
-  if (!bytes || !kind) return null
-  if (kind === 'svg') return dataUrl('image/png', await drawInPage(bytes, kind))
+  const kind = await kindOf(path)
+  if (!kind) return null
+  if (kind === 'svg') return dataUrl('image/png', await drawInPage(path, kind, 'full'))
   if (kind === 'heif') {
-    const converted = await convertHeif(path)
+    const converted = await convertHeif(path, 'full')
     return converted && dataUrl(converted.mime, converted.bytes)
   }
-  return dataUrl(IMAGE_MIME[kind], bytes)
+  return dataUrl(IMAGE_MIME[kind], await readFile(path).catch(() => null))
 }
 
 function dataUrl(mime: string, bytes: Buffer | null): string | null {
   return bytes && `data:${mime};base64,${bytes.toString('base64')}`
 }
 
-async function decodeUpright(path: string, fitWidth?: number): Promise<NativeImage | null> {
-  const bytes = await readFile(path).catch(() => null)
-  const kind = bytes && imageKind(bytes, path)
-  if (!bytes || !kind) return null
+/** Reads no more than it needs: a chat asks for all of its pictures at once, and most of them wait for their turn */
+async function kindOf(path: string): Promise<ImageKind | null> {
+  const file = await open(path).catch(() => null)
+  if (!file) return null
+  try {
+    const { buffer, bytesRead } = await file.read(Buffer.alloc(12), 0, 12, 0)
+    return imageKind(buffer.subarray(0, bytesRead), path)
+  } catch {
+    return null
+  } finally {
+    await file.close()
+  }
+}
+
+async function decodeUpright(path: string, size: PictureSize): Promise<NativeImage | null> {
+  const kind = await kindOf(path)
   switch (kind) {
+    case null:
+      return null
     case 'png':
-    case 'jpeg':
-      return upright(bytes, readJpegOrientation(bytes), fitWidth)
+    case 'jpeg': {
+      const bytes = await readFile(path).catch(() => null)
+      return bytes && upright(bytes, readJpegOrientation(bytes), size)
+    }
     case 'heif': {
-      const converted = await convertHeif(path, { maxSide: fitWidth && HEIF_THUMB_SIDE })
+      const converted = await convertHeif(path, size)
       if (!converted) return null
       const read = converted.mime === 'image/png' ? readPngOrientation : readJpegOrientation
-      return upright(converted.bytes, read(converted.bytes), fitWidth)
+      return upright(converted.bytes, read(converted.bytes), size)
     }
     default: {
-      const png = await drawInPage(bytes, kind, fitWidth)
-      return png && upright(png, 1)
+      const png = await drawInPage(path, kind, size)
+      return png && upright(png, 1, 'full') // drawn at the size asked for
     }
   }
 }
 
-/** Decodes a PNG or a JPEG. With `fitWidth` it is scaled to that width, before it is turned, which keeps turning cheap */
-function upright(bytes: Buffer, orientation: Orientation, fitWidth?: number): NativeImage | null {
+/** Decodes a PNG or a JPEG. A thumbnail is scaled before it is turned, which keeps turning cheap */
+function upright(bytes: Buffer, orientation: Orientation, size: PictureSize): NativeImage | null {
   let img = nativeImage.createFromBuffer(bytes)
   if (img.isEmpty()) return null
-  if (fitWidth) img = img.resize(thumbnailFit(orientation, fitWidth))
+  if (size === 'thumbnail') img = img.resize(thumbnailFit(orientation, img.getSize()))
   if (orientation === 1) return img
   const { width, height } = img.getSize()
   const out = orientBitmap(img.toBitmap(), width, height, orientation)

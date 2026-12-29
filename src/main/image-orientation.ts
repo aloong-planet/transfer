@@ -107,11 +107,21 @@ export function orientBitmap(
 }
 
 /**
- * How to downscale a stored image so that it is `width` wide once turned upright. Orientations 5–8 turn
- * it a quarter, so its stored height becomes the displayed width; the other side follows the aspect ratio.
+ * The size of a thumbnail: every one is this wide, clear enough on a dense screen and still a small file. One more than six
+ * times as high as wide is narrower: the chat shows it 240 px high at most, and at the full width a picture one pixel wide
+ * would take gigabytes.
  */
-export function thumbnailFit(orientation: Orientation, width: number): { width: number } | { height: number } {
-  return orientation >= 5 ? { height: width } : { width }
+export const THUMB = { width: 180, height: 1080 }
+
+/**
+ * The size to scale a stored image to, so that it has the size of a thumbnail once turned upright. Orientations 5–8 turn it
+ * a quarter, so its stored height becomes the displayed width.
+ */
+export function thumbnailFit(orientation: Orientation, stored: { width: number; height: number }): { width: number; height: number } {
+  const [across, down] = orientation >= 5 ? [stored.height, stored.width] : [stored.width, stored.height]
+  const scale = Math.min(THUMB.width / across, THUMB.height / down)
+  const side = (length: number): number => Math.max(1, Math.round(length * scale))
+  return { width: side(stored.width), height: side(stored.height) }
 }
 
 /** Orientation from the TIFF block that starts at `tiff` and must end before `end` */

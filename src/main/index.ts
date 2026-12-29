@@ -55,6 +55,7 @@ import { APP_HOST, registerAppProtocol } from './app-protocol'
 import { t, setMainLang, getMainLang, resolveSystemEffective } from './i18n'
 import { systemLocale } from './system-locale'
 import { fullSizeDataUrl, fullSizeImage, thumbnailDataUrl } from './chat-image'
+import { stopConversions } from './heif'
 import { copyFileToClipboard } from './clipboard-file'
 import {
   resolveReceiveDir,
@@ -727,6 +728,7 @@ const beforeQuit = quitAfterCleanUp({
     // 会跳过第一个 await 之后的一切——放到后面就等于在卡住时漏释放。
     releaseReceiveDirAccess?.()
     releaseReceiveDirAccess = null
+    stopConversions()
     // 先摘引用再清理:退出期间渲染层仍可能发 IPC(sendText/listReceivedFiles 等),
     // 先置 null 让 handler 的 `?.` 直接跳过,避免访问已 close 的 store → "database is not open"。
     const s = store

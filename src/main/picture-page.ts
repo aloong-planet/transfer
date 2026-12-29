@@ -1,55 +1,79 @@
 // GIF, WebP, BMP and SVG pictures, decoded by Chromium in a page of their own (electron-security::CON-007).
 //
 // nativeImage reads none of them. The chat's own window could, but the files are another device's, and a chat decodes them
-// as soon as it is opened: an SVG of a few kilobytes whose elements repeat each other keeps a page busy for good, and the
-// window would hang each time the chat is opened. So they are drawn in a page that shows nothing and holds nothing: no
-// window, no preload, a session of its own that grants no permission, and a policy that loads the picture and nothing
-// else. It has a process of its own, which is ended when a picture takes too long.
-import { session, WebContentsView, type Session } from 'electron'
-import { createHash } from 'node:crypto'
+// as soon as it is opened: an SVG of a few kilobytes keeps a page busy for good, or takes all of the computer's memory. So
+// they are drawn in a page that shows nothing and holds nothing: no window, no preload, a session of its own that grants no
+// permission, and a policy that loads the picture and nothing else. It has a process of its own, which is ended when a
+// picture takes too much time or memory.
+//
+// Everything a picture costs has to be spent in that process. A canvas is drawn by the GPU process by default, which every
+// window shares: work queued there goes on after the page has been ended, and no window can paint meanwhile.
+// `willReadFrequently` keeps the canvas in the page.
+import { app, session, WebContentsView, type Session } from 'electron'
+import { readFile } from 'node:fs/promises'
+import { decodeQueue, DecoderStopped, MEMORY_LIMIT_BYTES, TIME_LIMIT_MS, WATCH_MS, type PictureSize } from './decode-queue'
 import { IMAGE_MIME, type ImageKind } from './image-kind'
-import { limit } from './limit'
+import { THUMB } from './image-orientation'
 
 export type PagePicture = Extract<ImageKind, 'gif' | 'webp' | 'bmp' | 'svg'>
 
 const PAGE = 'app://picture/'
 const PICTURE = `${PAGE}file`
 const PNG_URL = 'data:image/png;base64,'
-const TIMEOUT_MS = 10_000
 /** How long the page is kept for the next picture */
 const IDLE_MS = 30_000
+/** The longest side a canvas can have */
+const CANVAS_SIDE = 65_535
+/** The longest side an SVG is drawn at: it may name any size, and has no pixels to lose */
+const SVG_SIDE = 8192
 
 /**
- * Draws the picture and returns it as a PNG data URL; null when it is none. An animation is drawn as the still picture its
- * format names, its first frame. A canvas over Chromium's size limit gives `data:,`.
+ * Draws the picture and gives it as a PNG data URL; null when it is none. It is scaled to fit the given size, a thumbnail
+ * also up. An animation is drawn as the still picture its format names, its first frame. An SVG that holds HTML, as
+ * diagrams do for their labels, may be read back from a canvas only when it was loaded from a data URL. A canvas over
+ * Chromium's limits gives `data:,`.
  */
-const DRAW = `(url, fitWidth) => new Promise((resolve) => {
-  const image = new Image()
-  image.onerror = () => resolve(null)
-  image.onload = () => {
+const DRAW = `async ({ url, isSvg, maxWidth, maxHeight, enlarge }) => {
+  try {
+    if (isSvg) {
+      const file = await (await fetch(url)).blob()
+      url = await new Promise((resolve, reject) => {
+        const reader = new FileReader()
+        reader.onload = () => resolve(reader.result)
+        reader.onerror = reject
+        reader.readAsDataURL(file)
+      })
+    }
+    const image = new Image()
+    await new Promise((resolve, reject) => {
+      image.onload = resolve
+      image.onerror = reject
+      image.src = url
+    })
     const { naturalWidth, naturalHeight } = image
-    if (!naturalWidth || !naturalHeight) return resolve(null)
+    if (!naturalWidth || !naturalHeight) return null
+    const fit = Math.min(maxWidth / naturalWidth, maxHeight / naturalHeight)
+    const scale = enlarge ? fit : Math.min(fit, 1)
     const canvas = document.createElement('canvas')
-    canvas.width = fitWidth || naturalWidth
-    canvas.height = Math.max(1, Math.round((naturalHeight * canvas.width) / naturalWidth))
-    canvas.getContext('2d').drawImage(image, 0, 0, canvas.width, canvas.height)
-    resolve(canvas.toDataURL('image/png'))
+    canvas.width = Math.max(1, Math.round(naturalWidth * scale))
+    canvas.height = Math.max(1, Math.round(naturalHeight * scale))
+    canvas.getContext('2d', { willReadFrequently: true }).drawImage(image, 0, 0, canvas.width, canvas.height)
+    return canvas.toDataURL('image/png')
+  } catch {
+    return null
   }
-  image.src = url
-})`
+}`
 
 interface Page {
   view: WebContentsView
-  /** Settles when the page's process has ended by itself: a script it was running never answers then */
-  gone: Promise<typeof GONE>
+  /** Rejects when the page's process has ended by itself: a script it was running never answers then */
+  gone: Promise<never>
 }
-const GONE = Symbol('gone')
-const LATE = Symbol('late')
 
 let page: Page | null = null
 let idle: NodeJS.Timeout | undefined
 /** The one picture the page can ask for */
-let served: { bytes: Uint8Array<ArrayBuffer>; mime: string } | null = null
+let served: { bytes: Buffer<ArrayBuffer>; mime: string } | null = null
 let counter = 0
 
 let own: Session | null = null
@@ -61,8 +85,9 @@ function pictureSession(): Session {
   // This session's app://, which holds the empty page and the picture; Transfer's own pages are in the default session's
   own.protocol.handle('app', (request) => {
     if (request.url === PAGE) {
+      const policy = "default-src 'none'; img-src 'self' data:; connect-src 'self'"
       return new Response('<!doctype html>', {
-        headers: { 'content-type': 'text/html', 'content-security-policy': "default-src 'none'; img-src 'self'" }
+        headers: { 'content-type': 'text/html', 'content-security-policy': policy }
       })
     }
     if (request.url.startsWith(PICTURE) && served) {
@@ -75,11 +100,20 @@ function pictureSession(): Session {
 
 async function openPage(): Promise<Page> {
   if (page) return page
-  const view = new WebContentsView({ webPreferences: { session: pictureSession(), sandbox: true } })
-  const gone = new Promise<typeof GONE>((resolve) => view.webContents.once('render-process-gone', () => resolve(GONE)))
-  page = { view, gone }
+  const view = new WebContentsView({
+    webPreferences: { session: pictureSession(), sandbox: true, contextIsolation: true, nodeIntegration: false }
+  })
+  const gone = new Promise<never>((_resolve, reject) =>
+    view.webContents.once('render-process-gone', () => {
+      if (page?.view === view) endPage()
+      reject(new DecoderStopped())
+    })
+  )
+  gone.catch(() => {}) // nobody waits for it while the page is idle
+  const opened = { view, gone }
+  page = opened
   await view.webContents.loadURL(PAGE)
-  return page
+  return opened
 }
 
 /** Ends the page and its process. A busy one is killed: closing alone would wait for it */
@@ -92,47 +126,49 @@ function endPage(busy = false): void {
   contents.close()
 }
 
-/** The pictures that took too long, by their content: a chat asks again each time it is opened, and would wait each time */
-const gaveUp = new Set<string>()
-const digest = (bytes: Uint8Array): string => createHash('sha256').update(bytes).digest('hex')
+function memoryInUse(): number {
+  const pid = page?.view.webContents.getOSProcessId()
+  return (app.getAppMetrics().find((process) => process.pid === pid)?.memory.workingSetSize ?? 0) * 1024
+}
 
-const inTurn = limit(1)
+async function draw(kind: PagePicture, size: PictureSize): Promise<string | null> {
+  const { view, gone } = await openPage()
+  const side = kind === 'svg' ? SVG_SIDE : CANVAS_SIDE
+  const picture = {
+    url: `${PICTURE}/${++counter}`, // a new address each time, so that no picture is answered from an earlier one
+    isSvg: kind === 'svg',
+    maxWidth: size === 'thumbnail' ? THUMB.width : side,
+    maxHeight: size === 'thumbnail' ? THUMB.height : side,
+    enlarge: size === 'thumbnail'
+  }
+  return Promise.race([view.webContents.executeJavaScript(`(${DRAW})(${JSON.stringify(picture)})`), gone])
+}
 
-/**
- * The picture as a PNG, `fitWidth` wide or at its own size; null when Chromium cannot decode it, or not in time.
- */
-export function drawInPage(
-  bytes: Uint8Array,
-  kind: PagePicture,
-  fitWidth?: number,
-  timeoutMs = TIMEOUT_MS
-): Promise<Buffer | null> {
-  return inTurn(async () => {
-    if (gaveUp.size > 0 && gaveUp.has(digest(bytes))) return null
+const inTurn = decodeQueue(1)
+
+/** The picture as a PNG, as a thumbnail or at its own size; null when Chromium cannot decode it within the limits */
+export function drawInPage(path: string, kind: PagePicture, size: PictureSize): Promise<Buffer | null> {
+  return inTurn(path, size, async () => {
     clearTimeout(idle)
-    served = { bytes: new Uint8Array(bytes), mime: IMAGE_MIME[kind] }
-    let timer: NodeJS.Timeout | undefined
-    const late = new Promise<typeof LATE>((resolve) => (timer = setTimeout(() => resolve(LATE), timeoutMs)))
-    const drawn = (async (): Promise<string | null | typeof GONE> => {
-      const { view, gone } = await openPage()
-      // A new address each time, so that no picture is answered from an earlier one
-      const drawing = view.webContents.executeJavaScript(`(${DRAW})('${PICTURE}/${++counter}', ${fitWidth ?? 0})`)
-      return Promise.race([drawing as Promise<string | null>, gone])
-    })()
+    let watch: NodeJS.Timeout | undefined
     try {
-      const result = await Promise.race([drawn, late])
-      if (result === LATE) gaveUp.add(digest(bytes))
-      if (result === LATE || result === GONE) {
-        endPage(true)
-        return null
-      }
-      return result?.startsWith(PNG_URL) ? Buffer.from(result.slice(PNG_URL.length), 'base64') : null
-    } catch {
-      endPage()
-      return null
+      served = { bytes: await readFile(path), mime: IMAGE_MIME[kind] }
+      const started = performance.now()
+      const overLimit = new Promise<never>((_resolve, reject) => {
+        watch = setInterval(() => {
+          const late = performance.now() - started > TIME_LIMIT_MS[size]
+          if (late || memoryInUse() > MEMORY_LIMIT_BYTES[size]) reject(new DecoderStopped())
+        }, WATCH_MS)
+      })
+      const drawing = draw(kind, size)
+      drawing.catch(() => {}) // it fails when its page is ended under it
+      const url = await Promise.race([drawing, overLimit])
+      return url?.startsWith(PNG_URL) ? Buffer.from(url.slice(PNG_URL.length), 'base64') : null
+    } catch (error) {
+      endPage(true)
+      throw error
     } finally {
-      drawn.catch(() => {}) // it fails when its page is ended under it
-      clearTimeout(timer)
+      clearInterval(watch)
       served = null
       idle = setTimeout(endPage, IDLE_MS)
       idle.unref()

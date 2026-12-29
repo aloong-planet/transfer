@@ -159,18 +159,27 @@ describe('orientBitmap', () => {
 })
 
 describe('thumbnailFit', () => {
-  // A stored image is fitted so that it is the given width once displayed: orientations 5–8 turn it a
-  // quarter, so its stored height becomes the displayed width (EXIF 2.3 orientation table)
+  // A stored image is fitted so that it is 180 wide once displayed: orientations 5–8 turn it a quarter, so its stored
+  // height becomes the displayed width (EXIF 2.3 orientation table)
   test.each([
-    [1, { width: 180 }],
-    [2, { width: 180 }],
-    [3, { width: 180 }],
-    [4, { width: 180 }],
-    [5, { height: 180 }],
-    [6, { height: 180 }],
-    [7, { height: 180 }],
-    [8, { height: 180 }]
-  ] as Array<[Orientation, object]>)('orientation %i fits the stored image by %o', (orientation, fit) => {
-    expect(thumbnailFit(orientation, 180)).toEqual(fit)
+    [1, { width: 180, height: 90 }],
+    [2, { width: 180, height: 90 }],
+    [3, { width: 180, height: 90 }],
+    [4, { width: 180, height: 90 }],
+    [5, { width: 360, height: 180 }],
+    [6, { width: 360, height: 180 }],
+    [7, { width: 360, height: 180 }],
+    [8, { width: 360, height: 180 }]
+  ] as Array<[Orientation, object]>)('orientation %i scales a stored image of 1000 by 500 to %o', (orientation, fit) => {
+    expect(thumbnailFit(orientation, { width: 1000, height: 500 })).toEqual(fit)
+  })
+
+  // transfer-chat, Failure modes and boundaries, group I
+  test('an image that would be displayed more than 1080 high is narrower, and never without a side', () => {
+    expect(thumbnailFit(1, { width: 1000, height: 6000 })).toEqual({ width: 180, height: 1080 })
+    expect(thumbnailFit(1, { width: 1000, height: 12000 })).toEqual({ width: 90, height: 1080 })
+    expect(thumbnailFit(6, { width: 12000, height: 1000 })).toEqual({ width: 1080, height: 90 })
+    expect(thumbnailFit(1, { width: 1, height: 60000 })).toEqual({ width: 1, height: 1080 })
+    expect(thumbnailFit(1, { width: 60000, height: 1 })).toEqual({ width: 180, height: 1 })
   })
 })
