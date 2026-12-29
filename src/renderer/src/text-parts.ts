@@ -1,4 +1,4 @@
-// A text message is drawn as several text nodes, one after the other in the same element (transfer-chat::REQ-018).
+// A text message is drawn as several text nodes, one after the other in the same element (transfer-chat::REQ-020).
 //
 // The browser looks for the end of each line in the text node the line is in, and where the text offers no place to break it,
 // such as a long key or token, it goes through the whole node for every line: 60,000 letters in one node stopped the window

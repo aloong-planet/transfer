@@ -11,7 +11,7 @@ function message(id: string, createdAt: number, status: MessageStatus = 'done', 
 }
 const ids = (list: UiMessage[]): string[] => list.map((m) => m.id)
 
-describe('the messages the window holds (transfer-chat::REQ-018)', () => {
+describe('the messages the window holds (transfer-chat::REQ-020)', () => {
   test('a conversation has its own messages, the oldest first, those of one moment as they came', () => {
     const list = new MessageList()
     for (const m of [message('b', 2), message('other', 1, 'done', 'Q'), message('a', 1), message('b2', 2)]) list.put(m)
@@ -111,7 +111,7 @@ describe('the messages the window holds (transfer-chat::REQ-018)', () => {
   })
 })
 
-describe('which messages of a conversation are drawn (transfer-chat::REQ-018)', () => {
+describe('which messages of a conversation are drawn (transfer-chat::REQ-020)', () => {
   const messages = (count: number, from = 0): UiMessage[] => Array.from({ length: count }, (_, i) => message(`m${from + i}`, from + i))
   const texts = (count: number, length: number): UiMessage[] =>
     messages(count).map((m) => ({ ...m, type: 'text', fileName: null, content: 'x'.repeat(length) }))

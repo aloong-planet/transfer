@@ -1,4 +1,4 @@
-// e2e: a conversation with more messages than the window draws at once (transfer-chat::REQ-018).
+// e2e: a conversation with more messages than the window draws at once (transfer-chat::REQ-020).
 //
 // Which messages are held and which are drawn are unit cases in src/renderer/src/message-list.test.ts. This file holds what
 // they cannot show: that scrolling draws earlier ones without moving what the user reads, and that the window goes on

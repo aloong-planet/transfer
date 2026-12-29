@@ -62,7 +62,7 @@ import { fmtDuration, fmtSpeed, nextSpeed, type SpeedSample } from './transfer-s
 /** 传输进度快照:messageId → 已传/总字节 + 实时速度(不落库,仅内存)。bps 为 null = 还算不出 */
 type ProgressMap = Record<string, { sent: number; total: number; bps: number | null; elapsedMs: number | null }>
 
-/** The time between two drawings of messages that arrive or change (transfer-chat::REQ-018); the first is drawn at once */
+/** The time between two drawings of messages that arrive or change (transfer-chat::REQ-020); the first is drawn at once */
 const REDRAW_MS = 100
 
 type ThemePref = 'system' | 'light' | 'dark'

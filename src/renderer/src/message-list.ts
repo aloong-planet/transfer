@@ -1,4 +1,4 @@
-// The messages the window holds, and which of a conversation's it draws (transfer-chat::REQ-018).
+// The messages the window holds, and which of a conversation's it draws (transfer-chat::REQ-020).
 //
 // Any device can send texts and name files without end, and each is a message. A drawn message costs some 70 KB, and up to
 // 200 bytes for each character of its text: 10,000 files took 800 MB and stopped the window for seconds, and 200 texts of

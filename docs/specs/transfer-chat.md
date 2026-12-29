@@ -5,10 +5,6 @@
 > [ADR-0020](../adr/0020-upload-idle-timeout-not-total.md)(超时改空闲语义)
 > [ADR-0028](../adr/0028-resume-transfers-by-receiver-offset.md) (resuming an interrupted transfer)
 > [ADR-0029](../adr/0029-texts-and-attachments-in-separate-lanes.md) (texts and attachments in two lanes)
->
-> ⚠️ **这是一份存量逆向 spec**:模块先有实现、后补 spec(2026-08-21)。下面的边界穷举取自
-> 三个独立来源——现行实现、`docs/DESIGN.md` 早期的失败模式表、以及**测试用例名**(它们记录的是
-> 真正被驱动过的边界,而不是有人想到过的边界)。凡三者不一致处以实现为准,并在「已知缺口」标出。
 
 ## Problem
 
@@ -104,9 +100,9 @@ The thumbnail's tooltip reads 点击查看原图 · 右键或长按可复制、�
 - transfer-chat::REQ-008/AC-03: Settings has the checkbox 启用自动接收(文本消息始终自动接收) / Enable auto-accept (text messages always auto-accepted) and the number input 自动接收文件大小上限: / Auto-accept file size limit:, in MB, greyed out while the checkbox is off; a negative number counts as 0. They apply when the user presses 保存 / Save, and 取消 / Cancel discards them.
 - transfer-chat::REQ-008/AC-04: The settings are stored in `settings.json` as `autoAccept`, with `enabled` and `maxBytes` (in bytes).
 
-### transfer-chat::REQ-009 No cap on file size or count beyond the request's size
+### transfer-chat::REQ-009 No cap on file size, nor on count beyond the request's limits
 
-- transfer-chat::REQ-009/AC-01: No limit applies to the size of a file, nor to the number of files in a request beyond the size of the request itself ([discovery::REQ-005/AC-01](discovery.md)). What bounds a transfer is the free disk space of the receiver, not the speed of the network.
+- transfer-chat::REQ-009/AC-01: No limit applies to the size of a file, nor to the number of files in a request beyond the limits on the request itself ([discovery::REQ-005/AC-01, discovery::REQ-006/AC-05](discovery.md)). What bounds a transfer is the free disk space of the receiver, not the speed of the network.
 
 ### transfer-chat::REQ-010 The empty chat area's icon follows whether a device has been found
 
@@ -197,6 +193,14 @@ An image here is a file message that has been received or delivered, whose file 
 - transfer-chat::REQ-019/AC-04: An image that cannot be read or decoded, or whose thumbnail goes over a limit of [electron-security::CON-007](electron-security.md), shows its file row, the icon, the name and the size, and below it the text buttons 打开 / Open, 复制文件 / Copy File and 打开所在文件夹 / Show in Folder. Open hands the file to the system, which opens it in its app for such files. Right-clicking the icon, the name or the size, or holding it as in transfer-chat::US-001/AC-06, opens the menu of transfer-chat::US-001/AC-01 with 复制文件 / Copy File in place of 复制图片 / Copy Image.
 - transfer-chat::REQ-019/AC-05: 复制文件 / Copy File puts the file itself on the system clipboard, as copying it in Finder or Explorer does: pasting into a folder, or into an app that takes files, gives the file under its own name. After a click on the button, its label reads 已复制 / Copied for 1.5 seconds from when the file is on the clipboard; the menu gives no feedback. When that fails, the label does not change; when it fails because the file is gone, the clipboard also keeps its content.
 - transfer-chat::REQ-019/AC-06: A HEIC is turned upright by the orientation stored in it. The pixels of a GIF, a WebP, a BMP or an SVG are not turned, also when a WebP carries an EXIF orientation. The thumbnail, the full-size view and a copy agree in this, and all three keep the image's transparency (a copy as group I says). A copy and the full-size view have the image's own size, except as electron-security::CON-007/AC-05 and electron-security::CON-007/AC-06 say and that an SVG longer than 8192 px on a side is at most 8192 px long on that side. An SVG whose `width` and `height` name no size has the size of its `viewBox`; when that is smaller than 300 by 150 px, it is enlarged until it is 300 px wide or 150 px high. Without a `viewBox` it is 300 by 150 px.
+
+### transfer-chat::REQ-020 How much of the chats the window holds
+
+On the desktop:
+
+- transfer-chat::REQ-020/AC-01: The stream shows the newest messages of a chat, as many as come to no more than 200 messages and 200,000 characters of texts and file names, in UTF-16 code units, and always the newest one. When the user scrolls up to within a view's height of the first, as many earlier ones again are added above it, and what the user sees stays in its place. This ends at 2,000 messages or 2,000,000 characters, counted from the newest. At the bottom (transfer-chat::REQ-004/AC-01) only the newest are left again.
+- transfer-chat::REQ-020/AC-02: Of all chats together, the window holds 2,000 messages, and drops any only when there are 200 more. A message that is pending, being transferred or waiting is not counted and never dropped. The oldest of the longest chats go first. What the window drops stays stored.
+- transfer-chat::REQ-020/AC-03: Of messages that arrive or change, the first is shown at once and those that follow together, at most every 0.1 seconds. The window goes on answering the user while thousands arrive, and with any text section E allows, one with no place to break a line included.
 
 ## 失败模式与边界穷举
 
@@ -406,19 +410,6 @@ The table `kept_receipts` holds one row for each file that arrived whole from a 
 | `ended_at` | INTEGER | Milliseconds since the epoch from which the row's 24 hours count: when its transfer stopped, or when no file of it was left to receive. Null while its transfer goes on; a row still null at a start takes that start's time. |
 
 `status` gains `waiting`, and `error_reason` gains `interrupted` (传输中断 / Transfer interrupted) and `cancelled` (已取消 / Cancelled). At start a `waiting` message turns `failed` with `interrupted`. A sent file is stored as `accepted` from the receiver's acceptance while it is transferred, and as `waiting` while it waits; at start a file message stored as `accepted` also turns `failed` with `interrupted`.
-
-## 测试决策
-
-- **Image copy is tested end to end in a real Electron instance, through the menu** (seam chosen by the user, 2026-10-22). Quiet test instances run no discovery, so the test opens a chat itself: the app runs on a temporary user-data directory whose message store is seeded with image messages pointing at fixture files the test generates (a PNG, and a JPEG whose EXIF is shaped like a real phone photo's but tagged with a non-default orientation), and the main process then sends the renderer a device-list update — the channel discovery uses in the product — naming the peer of those messages. The test opens that chat, right-clicks a thumbnail, chooses 复制图片 and reads the system clipboard back from the main process to check the copied image's size and orientation. The same setup checks the menu's items and order, the tooltip (in both languages), the edge flip, and the thumbnail's orientation and width. The hidden test window takes no real pointer input, so right-clicks and clicks are dispatched as DOM events.
-  **Failing and replaced-file copies await the copy command through the preload API instead of going through the menu** (deviation confirmed by the user, 2026-10-22); the failing ones check that a sentinel written beforehand is still on the clipboard, the replaced-file one that the replacement was copied: the menu runs the command without waiting for it, so after a menu click the test has nothing to wait on before asserting that the clipboard did not change, and a fixed wait would let a late wrong write pass. The menu's wiring to that command is proven by the successful copies, which go through the menu.
-  **Cost accepted by the user**: run on a developer's machine, these tests overwrite the real system clipboard.
-- **Pure functions get unit tests**, as the existing renderer and main-process pure modules do: every orientation value plus malformed and truncated EXIF, the bitmap turn for each orientation, and the menu placement (flip and clamp at each edge).
-
-- **协商与传输的边界一律用真实的 HTTPS 服务 + 真实的流来驱动**,不 mock 自有模块。理由:本模块的失效集中在"两端时序对不上"和"流没走完",两者在 mock 下都不存在。
-- **超时类边界用注入的小阈值 + 真实时钟**,不用假时钟。假时钟测不出背压与缓冲这类真实成因;而阈值是构造参数,缩小它不改变机制。**例外**是纯粹的计时器单元,那里用假时钟,因为它本来就只有时间这一个输入。
-- **每条"不该发生"的断言都要配一条反向用例**。空闲判定就是典型:只写"长传输不被清掉",一个永不清理的实现照样全绿。
-- **内存类断言断增长率,不断绝对值**。绝对值受垃圾回收时机左右,拿它当阈值卡的是回收器的脾气,不是实现。
-- **门禁只守得住它查的那部分**:两端阈值的序关系有护栏,但"新增的收发字节路径要刷新计时器"没有——那是开放形态,靠项目 `AGENTS.md` 的不变量约束人。
 
 ## 明确不做的
 

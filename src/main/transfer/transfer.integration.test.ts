@@ -1,3 +1,11 @@
+// Files and texts between a real HTTPS receiver and the real sender client, over real streams: what goes wrong here is the
+// timing between the two ends, or a stream that does not run to its end, and neither exists where one end is a mock.
+//
+// Time limits are driven with small values and the real clock: a fake clock shows neither backpressure nor buffering. Only
+// the bare timer has one (idle-timer.test.ts). A case for what must not happen has a counterpart in which it does: a server
+// that never ends a session would pass "a long transfer is not ended" too. Memory is judged by how it grows, as its size
+// follows the garbage collector.
+
 import { test, expect, describe, afterEach, beforeEach } from 'vitest'
 import { mkdtempSync, writeFileSync, readFileSync, rmSync, existsSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'

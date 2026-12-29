@@ -40,7 +40,7 @@
 
 - discovery::REQ-001/AC-01: An announcement is a JSON datagram sent to the multicast group 224.0.0.167 on UDP port 53317 and, on the same port, to the broadcast address of the subnet of each LAN interface in use, once when the app starts and every 5 seconds after.
 - discovery::REQ-001/AC-02: Its fields are `alias`, `version` ("2.0"), `deviceModel`, `deviceType` ("desktop"), `fingerprint`, `port` (the HTTP port actually in use), `protocol` ("https"), `download` (false), `announce` (true or false) and `textsAlongsideFiles` (true; [transfer-chat::REQ-016/AC-05](transfer-chat.md)).
-- discovery::REQ-001/AC-03: A datagram is read as an announcement when it is JSON with a string `alias` and a `fingerprint` accepted under discovery::REQ-004/AC-01. The other fields are optional; a missing `port` reads as 53317 and a missing `protocol` as `https`. Every device that announces in this form is listed, whatever application it runs: nothing filters on version, device type or application.
+- discovery::REQ-001/AC-03: A datagram is read as an announcement when it is JSON with a string `alias` and a `fingerprint` accepted under discovery::REQ-004/AC-01. The other fields are optional: without a `port` that is a whole number from 1 to 65,535 the port is 53317, and without a `protocol` that is `http` or `https` it is `https`. Every device that announces in this form is listed, whatever application it runs: nothing filters on version, device type or application.
 
 ### discovery::REQ-002 The offline-retention setting
 
@@ -67,6 +67,19 @@ Applies to: the desktop app.
 - discovery::REQ-005/AC-02: A body that has not arrived whole after 30 seconds is answered 408. Bodies of more than 64 KB that are arriving at the same time take at most 32 MB of memory together: one that would need more is answered 503. One of 64 KB or less is always read.
 - discovery::REQ-005/AC-03: A file upload is held to none of this. Its bytes are stored as they are, whatever type its `Content-Type` names: LocalSend up to 1.17 names the file's own, `application/json` among them.
 - discovery::REQ-005/AC-04: A peer's answer is at most 8 MB to a `prepare-upload` and 64 KB to any other request. A larger one makes the request fail, as a broken connection does. The answers to `HEAD` and `DELETE` upload are taken by their status alone, and their bodies are dropped.
+- discovery::REQ-005/AC-05: At most 2,048 connections are open at a time, idle ones included. One more is closed unanswered.
+
+### discovery::REQ-006 What a peer can make the app keep and do
+
+Applies to: the desktop app.
+
+- discovery::REQ-006/AC-01: Of what a device tells of itself, in an announcement or in a request, only the fields of discovery::REQ-001/AC-02 are kept, and of `alias`, `version` and `deviceModel` only the first 128 characters, counted in UTF-16 code units; a character that would be cut in two is left out. A field of another type, or a device type LocalSend does not have, reads as missing.
+- discovery::REQ-006/AC-02: The device list holds at most 500 devices. When it is full, a new device takes the place of the offline one heard from longest ago; while none is offline, the new one is not listed.
+- discovery::REQ-006/AC-03: When devices change the list, by appearing, coming back or changing their name or address, the window shows the first change at once and those that follow together, at most every 0.1 seconds.
+- discovery::REQ-006/AC-04: At most 128 announcements are being answered at a time. One that comes meanwhile gets no answer; the device's next one can.
+- discovery::REQ-006/AC-05: A file request that names more than 30,000 files is answered 413; one of exactly 30,000 is taken.
+- discovery::REQ-006/AC-06: A file request is answered 400 when the `fileName` of one of its files is not a string or is longer than 4,096 characters, counted in UTF-16 code units, or its `size` is not a whole number from 0 to 9,007,199,254,740,991. A request refused under this or discovery::REQ-006/AC-05 shows nothing and opens no session.
+- discovery::REQ-006/AC-07: A file request that would bring the files that wait for their connection ([transfer-chat::REQ-012](transfer-chat.md)) to more than 30,000, its own counted, is asked about even where [transfer-chat::REQ-008/AC-02](transfer-chat.md) receives it without asking.
 
 ## 失败模式与边界穷举
 
@@ -158,7 +171,7 @@ Applies to: the desktop app.
 - **扫网段**:像横向渗透,会触发企业 EDR。这是安全立场,不是性能取舍(ADR-0005)。"广播"不是它的同义词,别混用。
 - **跨网发现 / 服务器中转**:与无服务器架构冲突。
 - **IPv6**:当前多播地址是 IPv4 的,只支持 IPv4。
-- **多播报文伪造 / 放大攻击的防护**:发现层 DoS 不处理。
+- **多播报文伪造 / 放大攻击的防护**:不处理。对端能让 app 占用多少,只由 discovery::REQ-005 与 discovery::REQ-006 限定。
 - **防主动冒充**:身份广播本身是明文,同网段的主动攻击者可以冒充任意名字与指纹,发送方无从察觉(与官方 LocalSend 同级局限)。**接收前的人工确认是唯一防线**——请在可信局域网使用。
 - **对上面 F 组网络环境的兜底**:见那条推论,应用层无解。
 
