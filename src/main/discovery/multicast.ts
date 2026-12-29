@@ -7,8 +7,9 @@
 
 import { createSocket, type Socket } from 'node:dgram'
 import { networkInterfaces } from 'node:os'
-import { MULTICAST_ADDR, DEFAULT_PORT, isPeerFingerprint } from '@shared/protocol'
+import { MULTICAST_ADDR, DEFAULT_PORT } from '@shared/protocol'
 import type { Announcement, DeviceInfo } from '@shared/types'
+import { readDeviceInfo } from './device-info'
 import { pickMulticastInterface, pickAllLanInterfaces, pickBroadcastTargets } from './pick-interface'
 
 export interface MulticastOpts {
@@ -180,24 +181,11 @@ export class MulticastDiscovery {
       return // 非法报文,忽略
     }
     // discovery::REQ-001/AC-03, discovery::REQ-004/AC-02
-    if (!msg || !isPeerFingerprint(msg.fingerprint) || typeof msg.alias !== 'string') {
-      return
-    }
+    const info = readDeviceInfo(msg)
+    if (!info || typeof msg.alias !== 'string') return
     // 防自发现(loopback 默认开,同机另一实例也会到这里,靠 fingerprint 区分)
-    if (msg.fingerprint === this.opts.selfFingerprint) return
+    if (info.fingerprint === this.opts.selfFingerprint) return
 
-    const info: DeviceInfo = {
-      alias: msg.alias,
-      version: msg.version ?? '',
-      deviceModel: msg.deviceModel ?? null,
-      deviceType: msg.deviceType ?? null,
-      fingerprint: msg.fingerprint,
-      port: msg.port,
-      protocol: msg.protocol,
-      download: msg.download,
-      // transfer-chat::REQ-016/AC-05: only `true` states it
-      textsAlongsideFiles: msg.textsAlongsideFiles === true
-    }
     this.opts.onDevice(info, address)
 
     // 收到别人的主动广播 → **HTTP 定向回应**(POST /register 到对方),让对方也能发现我们。

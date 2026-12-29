@@ -758,7 +758,7 @@ describe('a received file that waits (transfer-chat::REQ-012)', () => {
     expect([store.get(a.id)?.status, store.get(b.id)?.status]).toEqual(['waiting', 'waiting'])
     chat.handleFilesResumed(['f1'])
     expect(store.get(a.id)?.status).toBe('accepted')
-    chat.handleFileFailed('f2', 'cancelled')
+    chat.handleFilesFailed(['f2'], 'cancelled')
     expect(store.get(b.id)).toMatchObject({ status: 'failed', errorReason: 'cancelled' })
   })
   test('the user cancelling a waiting file ends it as cancelled once the transfer layer dropped it; a file not waiting is left alone (AC-06)', async () => {
@@ -865,7 +865,7 @@ describe('a received file that waits (transfer-chat::REQ-012)', () => {
   test('a received file that fails no longer keeps bytes', () => {
     chat.handleAutoAccept({ f0: meta('f0', 'k') }, { alias: 'Peer', version: '2.0', fingerprint: 'P' })
     chat.handlePartialReserved('f0', '/in/f0.bin.x.part')
-    chat.handleFileFailed('f0', 'interrupted')
+    chat.handleFilesFailed(['f0'], 'interrupted')
     expect(store.listKept()).toEqual([])
   })
 })

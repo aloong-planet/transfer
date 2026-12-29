@@ -4,8 +4,9 @@
 // pipe 落盘,不用 @fastify/multipart。其他请求的 JSON 由 body.ts 读,有上限(discovery::REQ-005)。
 
 import Fastify, { type FastifyContentTypeParser, type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify'
-import { EP, isPeerFingerprint } from '@shared/protocol'
+import { EP } from '@shared/protocol'
 import type { DeviceInfo, FileMeta, PrepareUploadRequest } from '@shared/types'
+import { readDeviceInfo } from '../discovery/device-info'
 import { SessionManager, type StoppedFiles, type SweepResult } from './session'
 import {
   appendToPartial,
@@ -19,6 +20,16 @@ import {
 import { stat } from 'node:fs/promises'
 import { extractText } from './text-message'
 import { FILE_LIST_BYTES, requestBodies, SMALL_BODY_BYTES } from './body'
+
+/**
+ * Open connections, idle ones included (discovery::REQ-005/AC-05): with a small body on each they take some 280 MB. A sender
+ * may open one for every file it sends
+ */
+const MOST_CONNECTIONS = 2048
+/** Each is a message of its own (discovery::REQ-006/AC-05) */
+const MOST_FILES = 30_000
+/** In UTF-16 code units; no system takes a longer path */
+const LONGEST_FILE_NAME = 4096
 
 export interface HttpServerDeps {
   sessions: SessionManager
@@ -46,7 +57,7 @@ export interface HttpServerDeps {
     peerFp: string
   }) => void
   /** 文件落盘失败回调(③-C):对应消息转 failed */
-  onFileFailed?: (fileId: string, reason: ReceiveFailure) => void
+  onFilesFailed?: (fileIds: string[], reason: ReceiveFailure) => void
   /** A resumable transfer stopped: its files not yet received wait (transfer-chat::REQ-012/AC-01) */
   onFilesWaiting?: (fileIds: string[], stoppedAt: number) => void
   /** A waiting transfer continues: its files are being received again (transfer-chat::REQ-012/AC-02) */
@@ -138,7 +149,7 @@ async function takeUpKept(
  */
 export async function sweepReceiver(
   sessions: SessionManager,
-  deps: Pick<HttpServerDeps, 'onFilesWaiting' | 'onFileFailed'>
+  deps: Pick<HttpServerDeps, 'onFilesWaiting' | 'onFilesFailed'>
 ): Promise<SweepResult> {
   const r = sessions.sweep()
   if (r.waiting) deps.onFilesWaiting?.(r.waiting.fileIds, r.waiting.stoppedAt)
@@ -150,12 +161,12 @@ export async function sweepReceiver(
 
 /** A transfer that ended before all its files arrived: each file not received fails, its bytes deleted first */
 async function failStopped(
-  deps: Pick<HttpServerDeps, 'onFileFailed'>,
+  deps: Pick<HttpServerDeps, 'onFilesFailed'>,
   stopped: StoppedFiles,
   reason: ReceiveFailure
 ): Promise<void> {
   await Promise.all(stopped.partials.map(discardPartial))
-  for (const id of stopped.fileIds) deps.onFileFailed?.(id, reason)
+  deps.onFilesFailed?.(stopped.fileIds, reason)
 }
 
 /**
@@ -176,9 +187,18 @@ export interface ReceivedCancel {
   stoppedAt: number
 }
 
+/** Whether it tells what a file's message is made of (discovery::REQ-006/AC-06) */
+function isFileMeta(value: unknown): boolean {
+  if (typeof value !== 'object' || value === null) return false
+  const { fileName, size } = value as Partial<Record<keyof FileMeta, unknown>>
+  return typeof fileName === 'string' && fileName.length <= LONGEST_FILE_NAME && typeof size === 'number' && size >= 0
+}
+
 export function createHttpServer(deps: HttpServerDeps): FastifyInstance {
   // HTTPS:自签名证书(PEM 字符串直传,免写盘)。https 字段透传给 Node tls.createServer。
   const app = Fastify({ https: { key: deps.tls.key, cert: deps.tls.cert }, bodyLimit: SMALL_BODY_BYTES })
+
+  app.server.maxConnections = MOST_CONNECTIONS
 
   // Only JSON is read, by body.ts and not by Fastify; a body of any other type is left alone
   const readRequest = requestBodies()
@@ -195,9 +215,9 @@ export function createHttpServer(deps: HttpServerDeps): FastifyInstance {
 
   // POST /register — 双向发现 fallback(DESIGN §1.1)
   app.post(EP.register, async (req, reply) => {
-    const info = req.body as DeviceInfo | null
     // discovery::REQ-004/AC-03
-    if (!info || !isPeerFingerprint(info.fingerprint)) {
+    const info = readDeviceInfo(req.body)
+    if (!info) {
       return reply.code(400).send({ message: 'Invalid body' })
     }
     deps.onRegister?.(info, req.ip)
@@ -217,17 +237,13 @@ export function createHttpServer(deps: HttpServerDeps): FastifyInstance {
 
   // POST /prepare-upload — 元数据 + 意图协商(挂起等弹框)
   app.post(EP.prepareUpload, { bodyLimit: FILE_LIST_BYTES }, async (req, reply) => {
-    const body = req.body as PrepareUploadRequest
+    const { info: told, files } = (req.body ?? {}) as Partial<PrepareUploadRequest>
     // discovery::REQ-004/AC-03
-    if (
-      !body ||
-      !body.info ||
-      !isPeerFingerprint(body.info.fingerprint) ||
-      !body.files ||
-      typeof body.files !== 'object'
-    ) {
+    const info = readDeviceInfo(told)
+    if (!info || !files || typeof files !== 'object') {
       return reply.code(400).send({ message: 'Invalid body' })
     }
+    const body: PrepareUploadRequest = { info, files }
 
     // ── 文本消息(DESIGN §11.2):正文在 preview,直接入流,不询问用户,回 204 ──
     // Checked before the single session (transfer-chat::REQ-016/AC-03): a text never touches it, so it
@@ -238,6 +254,10 @@ export function createHttpServer(deps: HttpServerDeps): FastifyInstance {
       deps.onTextMessage?.(text, body.info)
       return reply.code(204).send()
     }
+
+    const metas: unknown[] = Object.values(files)
+    if (metas.length > MOST_FILES) return reply.code(413).send({ message: 'Too many files' })
+    if (!metas.every(isFileMeta)) return reply.code(400).send({ message: 'Invalid body' })
 
     const decision = deps.sessions.onPrepareUpload({
       remoteIp: req.ip,
@@ -389,7 +409,7 @@ export function createHttpServer(deps: HttpServerDeps): FastifyInstance {
       if (deps.sessions.onUploadFailed(sessionId, fileId).failed) {
         // ③-C:通知对应消息转 failed,不留"已接收"假象
         const reason: ReceiveFailure = kind === 'sha256' ? 'sha256' : kind === 'disk' ? 'enospc' : 'interrupted'
-        deps.onFileFailed?.(fileId, reason)
+        deps.onFilesFailed?.([fileId], reason)
       }
       return reply.code(500).send({ message: 'Failed to receive file' })
     } finally {
@@ -424,7 +444,7 @@ export function createHttpServer(deps: HttpServerDeps): FastifyInstance {
     if (r.kind === 'unknown') return reply.code(404).send()
     // transfer-chat::REQ-013/AC-02: the bytes held go at once
     if (r.partial) await discardPartial(r.partial)
-    deps.onFileFailed?.(q.fileId, 'cancelled')
+    deps.onFilesFailed?.([q.fileId], 'cancelled')
     return reply.code(204).send()
   })
 

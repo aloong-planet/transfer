@@ -4,6 +4,9 @@
 
 import type { DeviceInfo, RemoteDevice } from '@shared/types'
 
+/** Any device can put itself, or a thousand made-up ones, on the list (discovery::REQ-006/AC-02) */
+const MOST_DEVICES = 500
+
 export interface DeviceRegistryOpts {
   now: () => number
   /** 超过该时长未再听到则视为离线(默认 15s) */
@@ -29,9 +32,11 @@ export class DeviceRegistry {
   /**
    * 记录/刷新一个设备。返回是否发生了可见变化(新增、信息更新、或从离线转回在线),
    * 便于调用方决定是否推 devices:updated。单纯刷新在线 lastSeen 不算变化。
+   * A new device is left out while the list is full of devices that are online.
    */
   upsert(info: DeviceInfo, address: string, port: number, protocol: 'http' | 'https'): boolean {
     const existing = this.devices.get(info.fingerprint)
+    if (!existing && this.devices.size >= MOST_DEVICES && !this.makeRoom()) return false
     const now = this.now()
     const next: RemoteDevice = { info, address, port, protocol, lastSeen: now, status: 'online' }
     this.devices.set(info.fingerprint, next)
@@ -45,6 +50,15 @@ export class DeviceRegistry {
       existing.protocol !== protocol ||
       existing.info.alias !== info.alias
     )
+  }
+
+  /** Drops the offline device heard from longest ago; false when none is offline */
+  private makeRoom(): boolean {
+    let oldest: RemoteDevice | undefined
+    for (const dev of this.devices.values()) {
+      if (dev.status === 'offline' && (!oldest || dev.lastSeen < oldest.lastSeen)) oldest = dev
+    }
+    return oldest !== undefined && this.devices.delete(oldest.info.fingerprint)
   }
 
   /**

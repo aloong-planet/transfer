@@ -5,12 +5,12 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { randomBytes } from 'node:crypto'
 import { createServer, request as httpsRequest } from 'node:https'
-import type { AddressInfo } from 'node:net'
+import { connect, type AddressInfo, type Socket } from 'node:net'
 import type { FastifyInstance } from 'fastify'
 import { createHttpServer } from './http-server'
 import { sendFiles, sendText, cancelSession, registerTo, type SendTarget } from './http-client'
 import { SessionManager } from './session'
-import type { PrepareUploadRequest } from '@shared/types'
+import type { DeviceInfo, PrepareUploadRequest } from '@shared/types'
 import { httpsPostJson, makeReceiverTls, selfInfo, sha256, waitUntil } from './testing/peers'
 
 const HOST = '127.0.0.1'
@@ -77,6 +77,8 @@ describe('文件收发(集成)', () => {
   let sessions: SessionManager
   let receivedTexts: string[]
   let registered: string[]
+  // What each sender told of itself, as the receiver hands it on
+  let told: DeviceInfo[]
   // Which prepare-upload path each request reached, with the sender's fingerprint
   let reached: [string, string][]
   let uploadCount: number
@@ -94,6 +96,7 @@ describe('文件收发(集成)', () => {
     sessions = new SessionManager({ now: () => Date.now() })
     receivedTexts = []
     registered = []
+    told = []
     reached = []
     autoAcceptImpl = () => false // 默认不自动接收
     askImpl = async (req) => Object.keys(req.files) // 默认全接受
@@ -107,16 +110,24 @@ describe('文件收发(集成)', () => {
       receiveDir: () => recvDir,
       onPrepareAsk: (_id, req) => {
         reached.push(['ask', req.info.fingerprint])
+        told.push(req.info)
         return askImpl(req)
       },
       onTextMessage: (text, info) => {
         receivedTexts.push(text)
         reached.push(['text', info.fingerprint])
+        told.push(info)
       },
       shouldAutoAcceptFiles: (files) => autoAcceptImpl(files),
-      onAutoAccept: (_files, info) => reached.push(['auto', info.fingerprint]),
-      onRegister: (info) => registered.push(info.fingerprint),
-      onFileFailed: (fileId, reason) => failures.push([fileId, reason])
+      onAutoAccept: (_files, info) => {
+        reached.push(['auto', info.fingerprint])
+        told.push(info)
+      },
+      onRegister: (info) => {
+        registered.push(info.fingerprint)
+        told.push(info)
+      },
+      onFilesFailed: (fileIds, reason) => failures.push(...fileIds.map((id): [string, string] => [id, reason]))
     })
     // 计数 upload 路由调用(验证文本不产生 upload)
     uploadCount = 0
@@ -648,6 +659,89 @@ describe('文件收发(集成)', () => {
     expect((await httpsPostJson(url, { info: selfInfo('LocalSend', 'c'.repeat(64)), files })).status).toBe(204)
     expect(reached).toEqual([['text', 'c'.repeat(64)]])
   })
+
+  // discovery::REQ-006/AC-01
+  test('what a device tells of itself is cut to what is used, whichever request it comes with', async () => {
+    const base = `https://${HOST}:${target.port}/api/localsend/v2`
+    const info = { ...selfInfo('x'.repeat(50_000), 'c'.repeat(64)), port: 1234, padding: 'x'.repeat(1000) }
+    const file = { id: 'f', fileName: 'f.bin', size: 1, fileType: 'application/octet-stream' }
+    const text = { ...file, fileType: 'text', preview: 'Hello' }
+    expect((await httpsPostJson(`${base}/register`, info)).status).toBe(200)
+    expect((await httpsPostJson(`${base}/prepare-upload`, { info, files: { f: text } })).status).toBe(204)
+    askImpl = async () => false
+    expect((await httpsPostJson(`${base}/prepare-upload`, { info, files: { f: file } })).status).toBe(403)
+    autoAcceptImpl = () => true
+    expect((await httpsPostJson(`${base}/prepare-upload`, { info, files: { f: file } })).status).toBe(200)
+    expect(reached.map(([path]) => path)).toEqual(['text', 'ask', 'auto'])
+    expect(told).toEqual(Array(4).fill({ ...selfInfo('x'.repeat(128), 'c'.repeat(64)), port: 1234, textsAlongsideFiles: false }))
+  })
+
+  // discovery::REQ-006/AC-05
+  test('a request that names more than 30,000 files is refused', async () => {
+    const url = `https://${HOST}:${target.port}/api/localsend/v2/prepare-upload`
+    const info = selfInfo('Sender', 'c'.repeat(64))
+    askImpl = async () => false
+    const naming = (count: number): object =>
+      Object.fromEntries(Array.from({ length: count }, (_, i) => [`f${i}`, { id: `f${i}`, fileName: `${i}`, size: 1, fileType: 'x' }]))
+    expect((await httpsPostJson(url, { info, files: naming(30_001) })).status).toBe(413)
+    expect(reached).toEqual([])
+    expect(sessions.current).toBeNull()
+    expect((await httpsPostJson(url, { info, files: naming(30_000) })).status).toBe(403)
+    expect(reached).toHaveLength(1)
+  })
+
+  // discovery::REQ-006/AC-06
+  test.each([
+    ['no name', { fileName: undefined }],
+    ['a name that is no text', { fileName: 5 }],
+    ['a name of more than 4,096 characters', { fileName: 'x'.repeat(4097) }],
+    ['no size', { size: undefined }],
+    ['a size that is no number', { size: '1' }],
+    ['a size below zero', { size: -1 }]
+  ])('a request with a file that has %s is refused, and does not keep the receiver', async (_, odd) => {
+    const url = `https://${HOST}:${target.port}/api/localsend/v2/prepare-upload`
+    const info = selfInfo('Sender', 'c'.repeat(64))
+    const file = { id: 'f', fileName: 'x'.repeat(4096), size: 0, fileType: 'x' }
+    for (const files of [{ f: file, g: { ...file, ...odd } }, { f: file, g: null }]) {
+      expect((await httpsPostJson(url, { info, files })).status).toBe(400)
+    }
+    expect(reached).toEqual([])
+    askImpl = async () => false
+    expect((await httpsPostJson(url, { info: selfInfo('Other', 'd'.repeat(64)), files: { f: file } })).status).toBe(403)
+  })
+
+  // discovery::REQ-005/AC-05
+  test('no more than 2,048 connections are taken at once', async () => {
+    const open: Socket[] = []
+    const connected = (): Promise<Socket> =>
+      new Promise((resolve, reject) => {
+        const socket = connect(target.port, HOST, () => resolve(socket)).on('error', reject).resume()
+        open.push(socket)
+      })
+    const taken = (): Promise<number> => new Promise((resolve) => server.server.getConnections((_, count) => resolve(count)))
+    const untilTaken = async (count: number): Promise<void> => {
+      while ((await taken()) !== count) await new Promise((resolve) => setTimeout(resolve, 1))
+    }
+    try {
+      // In parts: the system keeps only so many that wait to be taken
+      while (open.length < 2048) {
+        await Promise.all(Array.from({ length: 64 }, connected))
+        await untilTaken(open.length)
+      }
+      const closed = (socket: Socket): Promise<boolean> =>
+        Promise.race([
+          new Promise<boolean>((resolve) => socket.on('close', () => resolve(true))),
+          new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 1000))
+        ])
+      expect(await closed(await connected())).toBe(true)
+      expect(open.filter((s) => !s.destroyed)).toHaveLength(2048)
+      open[0].destroy()
+      await untilTaken(2047)
+      expect(await closed(await connected())).toBe(false)
+    } finally {
+      for (const socket of open) socket.destroy()
+    }
+  }, 30_000)
 
   // discovery::REQ-005: the answer of a device that merely announced itself is read too
   test('an answer that is too large ends the request, and is not held', async () => {

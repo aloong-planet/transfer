@@ -23,6 +23,13 @@ import type { SettingsStore } from './settings'
 import type { Message } from '@shared/message'
 import type { PreparingPayload } from '@shared/ipc'
 
+/**
+ * How often a second the window gets the device list when devices change it (discovery::REQ-006/AC-03): each time it gets all
+ * of it and draws it anew, and any device can make a change with one datagram
+ */
+const DEVICE_PUSHES = 10
+/** How many announcements are being answered at once (discovery::REQ-006/AC-04). One left out is announced again in 5 seconds */
+const MOST_REPLIES = 128
 /** How often kept bytes past their 24 hours are looked for while the app runs */
 const KEPT_SWEEP_MS = 60_000
 
@@ -75,11 +82,14 @@ export class AppCore {
   private pruneTimer: NodeJS.Timeout | null = null
   private sweepTimer: NodeJS.Timeout | null = null
   private keptTimer: NodeJS.Timeout | null = null
+  /** The pushes of the device list in the second that began at `since`, and the one that waits for its end */
+  private readonly pushes = { since: 0, count: 0, next: null as NodeJS.Timeout | null }
+  private replies = 0
   /** The bytes kept for received files that no transfer holds (transfer-chat::REQ-013/AC-01) */
   private readonly kept: KeptPartials
   /** What the receiver reports on files that stop or fail, from a request or from the sweep alike */
-  private readonly receiverEvents: Pick<HttpServerDeps, 'onFileFailed' | 'onFilesWaiting'> = {
-    onFileFailed: (fileId, reason) => this.chat.handleFileFailed(fileId, reason),
+  private readonly receiverEvents: Pick<HttpServerDeps, 'onFilesFailed' | 'onFilesWaiting'> = {
+    onFilesFailed: (fileIds, reason) => this.chat.handleFilesFailed(fileIds, reason),
     onFilesWaiting: (fileIds, stoppedAt) => this.chat.handleFilesWaiting(fileIds, stoppedAt)
   }
   private readonly opts: AppCoreOpts
@@ -212,6 +222,8 @@ export class AppCore {
    * 我方对对方的登记已由收到的 announce(onDevice→handleDevice,info 含正确 port)完成,无需再刷。
    */
   private respondViaRegister(info: DeviceInfo, address: string): void {
+    if (this.replies >= MOST_REPLIES) return
+    this.replies++
     const target: SendTarget = {
       address,
       port: info.port ?? DEFAULT_PORT,
@@ -220,7 +232,7 @@ export class AppCore {
       // fingerprint 仅占位,registerTo 不校验它。
       fingerprint: info.fingerprint
     }
-    void registerTo(target, this.selfInfo()) // 只为让对方发现我们;返回值忽略
+    void registerTo(target, this.selfInfo()).finally(() => this.replies--) // 只为让对方发现我们;返回值忽略
   }
 
   private handleDevice(info: DeviceInfo, address: string): void {
@@ -230,7 +242,25 @@ export class AppCore {
       info.port ?? DEFAULT_PORT,
       info.protocol ?? 'https'
     )
-    if (changed) this.emitDevices()
+    if (changed) this.devicesChanged()
+  }
+
+  /** Pushes the device list now, or once the second is over that has had its pushes */
+  private devicesChanged(): void {
+    const { pushes } = this
+    if (pushes.next) return
+    const now = Date.now()
+    // Also when the clock was set back
+    if (Math.abs(now - pushes.since) >= 1000) Object.assign(pushes, { since: now, count: 0 })
+    if (pushes.count < DEVICE_PUSHES) {
+      pushes.count++
+      this.emitDevices()
+      return
+    }
+    pushes.next = setTimeout(() => {
+      pushes.next = null
+      this.devicesChanged()
+    }, 1000 - Math.abs(now - pushes.since))
   }
 
   async start(): Promise<void> {
@@ -396,6 +426,10 @@ export class AppCore {
     if (this.keptTimer) {
       clearInterval(this.keptTimer)
       this.keptTimer = null
+    }
+    if (this.pushes.next) {
+      clearTimeout(this.pushes.next)
+      this.pushes.next = null
     }
     this.chat.shutdown() // 挂起 resolver 全部 reject + pending 标 expired(DESIGN §11.2.2)
     this.discovery.stop()

@@ -229,11 +229,11 @@ describe('ChatService', () => {
   })
 
   // ── ③-C:落盘失败转 failed ──
-  test('③-C:handleFileFailed 把消息转 failed(不留已接收假象)', async () => {
+  test('③-C:handleFilesFailed 把消息转 failed(不留已接收假象)', async () => {
     const p = chat.askUser('T1', fileReq('P', { fA: {} }), '1.1.1.1')
     chat.respond('T1', true)
     await p
-    chat.handleFileFailed('fA', 'enospc')
+    chat.handleFilesFailed(['fA'], 'enospc')
     const m = store.list()[0]
     expect(m.status).toBe('failed')
     expect(m.errorReason).toBe('enospc')
@@ -648,7 +648,7 @@ describe('ChatService 进度', () => {
   // 新 prepare-upload → handleAutoAccept 走真实路径重建映射)→ 新消息首帧不被旧节流残留吞掉。
   // 若节流状态按 fileId 键控且终态不清理,同 fileId、同 clock=0 的首帧会撞旧窗口被丢——此测锁死。
   // (原测法直写私有 recvFileMsg 构造"同 msgId 重映射",该状态公开接口不可达,已改为真实重试路径;
-  //  终态清理由 upsert 收口与 handleFileFailed 双保险,其公开可达后果即本场景。)
+  //  终态清理由 upsert 收口与 handleFilesFailed 双保险,其公开可达后果即本场景。)
   test('失败后同一 fileId 重试(2-C):新消息首帧立即推,不被旧节流残留吞掉', () => {
     // 接收一个文件:入库 accepted + fileId→msgId 映射
     chat.handleAutoAccept(fileReq('P', { fX: { size: 1000 } }).files, peer('P'))
@@ -656,8 +656,8 @@ describe('ChatService 进度', () => {
     clock = 0
     chat.handleReceiveProgress('fX', 300, 1000) // 推 30%(写入节流时间戳=0)
     expect(progress.map((p) => p.sent)).toEqual([300])
-    // 落盘失败 → handleFileFailed → updateStatus(failed) + 清映射与节流状态
-    chat.handleFileFailed('fX', 'enospc')
+    // 落盘失败 → handleFilesFailed → updateStatus(failed) + 清映射与节流状态
+    chat.handleFilesFailed(['fX'], 'enospc')
     expect(store.get(msgId)?.status).toBe('failed')
     // 发送方重试:同 fileId 再次 prepare-upload → 新消息 + 真实路径重建映射
     chat.handleAutoAccept(fileReq('P', { fX: { size: 1000 } }).files, peer('P'))

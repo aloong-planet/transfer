@@ -105,7 +105,7 @@ async function startReceiver(
     },
     onAutoAccept: (_files, from) => r.requests.push(from.fingerprint),
     onFileDone: (i) => r.done.set(i.fileId, i.path),
-    onFileFailed: (id, reason) => r.failed.set(id, reason),
+    onFilesFailed: (ids, reason) => ids.forEach((id) => r.failed.set(id, reason)),
     onFilesWaiting: (ids) => r.waiting.push(...ids),
     onFilesResumed: (ids) => r.resumed.push(...ids),
     onFileProgress: (id, received) => {

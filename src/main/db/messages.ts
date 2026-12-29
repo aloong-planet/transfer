@@ -291,6 +291,26 @@ export class MessageStore {
   }
 
   /**
+   * Makes the changes of `change` as one: all of them are stored, or none. A change on its own is written to the disk before
+   * the next, some 0.6 ms each, and nothing else runs meanwhile; a request may name 30,000 files (discovery::REQ-006/AC-05).
+   */
+  asOne<T>(change: () => T): T {
+    this.db.exec('BEGIN')
+    try {
+      const result = change()
+      this.db.exec('COMMIT')
+      return result
+    } catch (error) {
+      try {
+        this.db.exec('ROLLBACK')
+      } catch {
+        // SQLite has undone it already, as it does when the disk is full
+      }
+      throw error
+    }
+  }
+
+  /**
    * 插入一条消息(createdAt 未给则用 now)。
    * **durationMs 不在入参里**:它由本类在终态时算出并落库,调用方给不了也不该给 ——
    * 允许外部塞值等于允许伪造耗时。
@@ -394,7 +414,7 @@ export class MessageStore {
     const rows = this.db
       .prepare(`SELECT id FROM messages WHERE status='pending'`)
       .all() as unknown as { id: string }[]
-    for (const { id } of rows) this.updateStatus(id, 'expired')
+    this.asOne(() => rows.forEach(({ id }) => this.updateStatus(id, 'expired')))
     return rows.length
   }
 
@@ -407,7 +427,7 @@ export class MessageStore {
     const rows = this.db
       .prepare(`SELECT id FROM messages WHERE type='file' AND status IN ('waiting','accepted')`)
       .all() as unknown as { id: string }[]
-    for (const { id } of rows) this.updateStatus(id, 'failed', { errorReason: 'interrupted' })
+    this.asOne(() => rows.forEach(({ id }) => this.updateStatus(id, 'failed', { errorReason: 'interrupted' })))
     return rows.length
   }
 
