@@ -1,4 +1,5 @@
-// How long a text message's copy button shows the check mark after a click (transfer-chat::US-002/AC-05).
+// How long a text message's copy button shows the check mark after a click (transfer-chat::US-002/AC-05), and the Copy File
+// button of an image that cannot be decoded says Copied (transfer-chat::REQ-019/AC-05).
 
 export const COPIED_MS = 1500
 

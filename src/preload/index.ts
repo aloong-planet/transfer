@@ -57,7 +57,7 @@ const api = {
   openFile: (messageId: string): Promise<void> => ipcRenderer.invoke(CMD.openFile, messageId),
   /** Cancel a waiting file; the message's new state arrives as an update */
   cancelFile: (messageId: string): Promise<void> => ipcRenderer.invoke(CMD.cancelFile, messageId),
-  /** 取图片消息缩略图 dataURL(拿不到返回 null,UI 回退文件图标) */
+  /** 取图片消息缩略图 dataURL(拿不到返回 null,UI 回退文件行) */
   getThumbnail: (messageId: string): Promise<string | null> =>
     ipcRenderer.invoke(CMD.getThumbnail, messageId),
   /** 图片另存为(弹对话框复制原图到选定位置),返回保存路径或 null(取消) */
@@ -65,7 +65,9 @@ const api = {
     ipcRenderer.invoke(CMD.saveImageAs, messageId),
   /** Copy the image to the clipboard (upright, pixels only); no result — copying gives no feedback */
   copyImage: (messageId: string): Promise<void> => ipcRenderer.invoke(CMD.copyImage, messageId),
-  /** 取原图 dataURL(居中弹层看大图);拿不到返回 null */
+  /** Copy the message's file itself to the clipboard; whether it is there now */
+  copyFile: (messageId: string): Promise<boolean> => ipcRenderer.invoke(CMD.copyFile, messageId),
+  /** 取大图 dataURL(居中弹层);SVG、HEIC 给的是转换后的图;拿不到返回 null */
   getImageDataUrl: (messageId: string): Promise<string | null> =>
     ipcRenderer.invoke(CMD.getImageDataUrl, messageId),
   getAutoAccept: (): Promise<AutoAcceptSettings> => ipcRenderer.invoke(CMD.getAutoAccept),

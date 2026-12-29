@@ -8,7 +8,7 @@ Transfer shows what other devices on the LAN send it, and it runs with what the 
 
 ## Solution
 
-Every window runs only Transfer's own pages, sandboxed, and nothing can navigate it elsewhere, open a new window or attach a webview. The main process answers IPC only from Transfer's own main frames, and grants a page no permission except writing to the clipboard from Transfer's own pages. On macOS every received file carries the quarantine attribute, as a browser download or AirDrop does. Each item of the Electron security checklist is recorded with its status in a ledger.
+Every window runs only Transfer's own pages, sandboxed, and nothing can navigate it elsewhere, open a new window or attach a webview. The main process answers IPC only from Transfer's own main frames, and grants a page no permission except writing to the clipboard from Transfer's own pages. On macOS every received file carries the quarantine attribute, as a browser download or AirDrop does. Another device's images are decoded apart from the windows, under limits of time and memory. Each item of the Electron security checklist is recorded with its status in a ledger.
 
 ## Functional Requirements
 
@@ -25,7 +25,7 @@ Applies to: every file Transfer receives from another device, on macOS (the Deve
 
 ### electron-security::CON-001 Only Transfer's own pages, in every window (direct acceptance)
 
-Applies to: every web contents Transfer creates — the main window, the screenshot overlay, the windows that dim the other screens during a screenshot, and any created later. A navigation of a main frame or of any frame to an origin other than Transfer's own (`app://bundle` in a packaged build; the development server's origin in a run from source), whoever starts it — a link, a script, a dropped file or link — is cancelled; a request for a new window is denied; a webview is never attached. Origins are compared after parsing, never by string prefix.
+Applies to: every web contents Transfer creates — the main window, the screenshot overlay, the windows that dim the other screens during a screenshot, the page that decodes images (electron-security::CON-007), and any created later. A navigation of a main frame or of any frame to an origin other than Transfer's own (`app://bundle` in a packaged build; the development server's origin in a run from source), whoever starts it — a link, a script, a dropped file or link — is cancelled; a request for a new window is denied; a webview is never attached. Origins are compared after parsing, never by string prefix.
 
 ### electron-security::CON-002 Dropping onto a window does nothing outside the drop target
 
@@ -42,23 +42,38 @@ Applies to: the default session. A page is granted writing to the clipboard when
 
 ### electron-security::CON-005 Sandboxed renderers (direct acceptance)
 
-Applies to: every window. Their renderers run sandboxed (the dimming windows already were, by default), and the preload uses only what a sandboxed preload may.
+Applies to: every window and the page that decodes images (electron-security::CON-007). Their renderers run sandboxed (the dimming windows already were, by default), and the preload uses only what a sandboxed preload may.
 
 ### electron-security::CON-006 A ledger of the checklist (direct acceptance)
 
 `docs/ops/electron-security.md` lists every item of electron-scaffold's security checklist with Transfer's status, the evidence or test that holds it, and, for an item not done, why. It is updated whenever the conditions the checklist names for a new pass occur (window, session, protocol or IPC configuration, a new launch input, an Electron major upgrade, a new packaging platform, new content rendered from elsewhere).
 
+### electron-security::CON-007 Images are decoded apart from the windows
+
+Applies to: the thumbnail and the copy of every GIF, WebP, BMP, SVG and HEIC image in a conversation, and the full-size view of an SVG or a HEIC.
+
+- electron-security::CON-007/AC-01: A GIF, a WebP, a BMP or an SVG is decoded in a page that belongs to no window and has no access to Transfer's API. Its session is kept in memory and refuses every permission. It loads the image and nothing else: nothing an SVG refers to is fetched, and no script in one runs. An SVG file itself is never loaded in a window, only the picture drawn from it.
+- electron-security::CON-007/AC-02: The work is done in a process that no window needs. The page draws in its own process and not in the GPU process. A HEIC is converted by the system's `sips`, in a process of its own.
+- electron-security::CON-007/AC-03: The process is ended when a thumbnail takes longer than 10 seconds or more than 2 GB of memory, or the full size, which the user asked for by a click or a copy, longer than 30 seconds or more than 3 GB. A HEIC of more than 200 million pixels is not converted. In the Mac App Store build the memory of a HEIC's conversion is not limited, only its time and its pixels.
+- electron-security::CON-007/AC-04: Quitting Transfer ends the conversion of a HEIC and removes what it has written.
+- electron-security::CON-007/AC-05: The full-size view of a GIF, a WebP or a BMP is given the file itself, so that an animation plays. It opens only from a thumbnail, which was made within the limits of electron-security::CON-007/AC-03.
+
+### electron-security::CON-008 What another device named is never read as a command (direct acceptance)
+
+Applies to: every program of the operating system that Transfer starts. A path, whose file name another device may have chosen, reaches the program as one whole argument or as an environment variable; it is never part of a command line or of a script.
+
 ## Failure modes and boundaries
 
 ### Content from another device
 
-- A text message, a file name or a device alias that looks like HTML, a script or a URL: shown as text; nothing in it becomes clickable or runs (as before; Transfer renders no link or markup).
-- An image, including SVG: shown in an `<img>`; it runs nothing and loads nothing.
+- A text message, a file name or a device alias that looks like HTML, a script or a URL: shown as text; nothing in it becomes clickable or runs.
+- An image: shown in an `<img>`; it runs nothing and loads nothing. An SVG: electron-security::CON-007.
+- A GIF, a WebP, a BMP, an SVG or a HEIC made to keep its decoder busy or to break it: the message shows its file row ([transfer-chat::REQ-019/AC-04](transfer-chat.md)), and the window and the computer stay usable (electron-security::CON-007).
 - A received HTML file dropped anywhere outside the message list, or a link dropped anywhere outside a text field: nothing happens (electron-security::CON-002); were a navigation to start anyway, it is cancelled (electron-security::CON-001).
-- Text or a link dragged into a text field: inserted as text, as before; a file dragged onto a text field: ignored like any other stray drop (electron-security::CON-002).
+- Text or a link dragged into a text field: inserted as text; a file dragged onto a text field: ignored like any other stray drop (electron-security::CON-002).
 - A received app, script or disk image opened later: macOS's first-launch check applies (electron-security::REQ-001/AC-02).
 - A received file on a volume without extended attributes: received and kept; the quarantine is missing and logged (electron-security::REQ-001/AC-03).
-- Two files received at once, or a transfer cancelled midway: each finished file is quarantined before it appears; a partial file never appears under a final name (as before).
+- Two files received at once, or a transfer cancelled midway: each finished file is quarantined before it appears; a partial file never appears under a final name.
 
 ### The app itself
 
@@ -87,7 +102,7 @@ Applies to: every window. Their renderers run sandboxed (the dimming windows alr
 ## Out of Scope
 
 - Windows' equivalent of quarantine (the Mark of the Web on received files).
-- A CSP delivered by response headers: the pages carry one in a `<meta>` element, and no page from elsewhere is ever loaded.
+- A CSP delivered by response headers for the windows' pages: they carry one in a `<meta>` element, and no page from elsewhere is ever loaded.
 - Launch inputs and fuses: electron-security is the general baseline; launch inputs are [mac-distribution](mac-distribution.md) mac-distribution::CON-006 and mac-distribution::CON-007.
 
 ## Further Notes

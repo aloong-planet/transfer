@@ -1045,7 +1045,7 @@ function FileBubble({
   const waiting = msg.status === 'waiting'
   const pct = prog && prog.total > 0 ? Math.min(100, Math.round((prog.sent / prog.total) * 100)) : null
   const speed = prog ? fmtSpeed(prog.bps) : null
-  // 图片消息(已完成落盘)尝试缩略图;拿不到(HEIC/GIF/WEBP/失败)由 ImageThumb 回退文件行
+  // 图片消息(已完成落盘)尝试缩略图;解不开的由 ImageThumb 回退文件行
   const showThumb = canOpen && isImageFile(msg.fileName)
   /**
    * 用时。**图片消息不显示** —— 它传完变缩略图,那一支整个没有文件行,没有依附的位置;
@@ -1133,11 +1133,31 @@ function ShowInFolderButton({ id }: { id: string }): JSX.Element {
   )
 }
 
+/** Copies the file itself; the label changes for a moment once it is on the clipboard, which takes Windows about a second */
+function CopyFileButton({ id }: { id: string }): JSX.Element {
+  const { t } = useI18n()
+  const [copied, setCopied] = useState(false)
+  const flash = useRef(makeFlash(setCopied)).current
+  useEffect(() => () => flash.stop(), [flash])
+  const label = (text: string, shown: boolean): JSX.Element => (
+    <span style={{ gridArea: '1 / 1', visibility: shown ? 'visible' : 'hidden' }}>{text}</span>
+  )
+  return (
+    <button
+      className="tf-btn"
+      style={{ ...S.openBtn, display: 'inline-grid' }}
+      onClick={() => void window.transfer.copyFile(id).then((ok) => ok && flash.trigger())}
+    >
+      {/* Both labels take their place, so the button keeps its width */}
+      {label(t('image.copyFile'), !copied)}
+      {label(t('image.fileCopied'), copied)}
+    </button>
+  )
+}
+
 /**
- * 图片缩略图气泡:向 main 拉缩略图 dataURL(nativeImage 生成)。
- * 拿到 → 显示缩略图,点击在 app 内居中弹层看原图;
- * 拿不到(HEIC/GIF/WEBP/读失败)→ 回退文件图标行加「打开所在文件夹」(与非图片一致):
- * 这一行没有图片菜单,没有这个按钮就什么都做不了(transfer-chat::REQ-006/AC-01)。
+ * An image message: its thumbnail, which a click opens at full size in the window. One that cannot be decoded shows its
+ * file row instead, with buttons that open and copy the file itself (transfer-chat::REQ-019/AC-04).
  */
 function ImageThumb({ msg }: { msg: UiMessage }): JSX.Element {
   const { t } = useI18n()
@@ -1159,7 +1179,7 @@ function ImageThumb({ msg }: { msg: UiMessage }): JSX.Element {
     setMenuPos(null)
     setMenu(at)
   }
-  // 缩略图与大图共用:右键或长按都开同一个菜单
+  // 缩略图、大图和文件行共用:右键或长按都开同一个菜单
   const menuTriggers = {
     ...useLongPress(openMenu),
     onContextMenu: (e: React.MouseEvent): void => {
@@ -1222,18 +1242,56 @@ function ImageThumb({ msg }: { msg: UiMessage }): JSX.Element {
     }
   }, [menu])
 
-  // 拿不到缩略图 → 回退文件行
+  const closeAnd = (act: () => unknown) => (): void => {
+    setMenu(null)
+    void act()
+  }
+  // A picture that cannot be decoded has no pixels to copy: its menu copies the file
+  const menuItems: Array<[label: string, act: () => unknown]> = [
+    thumb === null
+      ? [t('image.copyFile'), () => window.transfer.copyFile(msg.id)]
+      : [t('image.copyImage'), () => window.transfer.copyImage(msg.id)],
+    [t('image.saveImage'), () => window.transfer.saveImageAs(msg.id)],
+    [t('image.openWithSystem'), () => window.transfer.openFile(msg.id)]
+  ]
+  const menuBox = menu && (
+    <div
+      ref={menuRef}
+      style={{
+        ...S.imgMenu,
+        left: menuPos?.left ?? 0,
+        top: menuPos?.top ?? 0,
+        visibility: menuPos ? undefined : 'hidden'
+      }}
+      onClick={(e) => e.stopPropagation()}
+      data-testid="img-menu"
+    >
+      {menuItems.map(([label, act]) => (
+        <div key={label} className="tf-row" style={S.imgMenuItem} onClick={closeAnd(act)}>
+          {label}
+        </div>
+      ))}
+    </div>
+  )
+
   if (thumb === null) {
     return (
       <>
-        <div style={S.fileLine} data-testid="image-file-row">
+        <div style={S.fileLine} data-testid="image-file-row" {...menuTriggers}>
           <div style={S.fileIcon}>{fileTypeIcon(msg.fileName)}</div>
           <div style={{ minWidth: 0 }}>
             <div style={S.fileName}>{msg.fileName}</div>
             {msg.fileSize != null && <div style={S.fileSize}>{fmtSize(msg.fileSize)}</div>}
           </div>
         </div>
-        <ShowInFolderButton id={msg.id} />
+        <div style={S.fileButtons}>
+          <button className="tf-btn" style={S.openBtn} onClick={() => void window.transfer.openFile(msg.id)}>
+            {t('image.open')}
+          </button>
+          <CopyFileButton id={msg.id} />
+          <ShowInFolderButton id={msg.id} />
+        </div>
+        {menuBox}
       </>
     )
   }
@@ -1257,50 +1315,7 @@ function ImageThumb({ msg }: { msg: UiMessage }): JSX.Element {
           <img src={viewer} style={S.lightboxImg} {...menuTriggers} alt={msg.fileName ?? ''} />
         </div>
       )}
-      {menu && (
-        <div
-          ref={menuRef}
-          style={{
-            ...S.imgMenu,
-            left: menuPos?.left ?? 0,
-            top: menuPos?.top ?? 0,
-            visibility: menuPos ? undefined : 'hidden'
-          }}
-          onClick={(e) => e.stopPropagation()}
-          data-testid="img-menu"
-        >
-          <div
-            className="tf-row"
-            style={S.imgMenuItem}
-            onClick={() => {
-              setMenu(null)
-              void window.transfer.copyImage(msg.id)
-            }}
-          >
-            {t('image.copyImage')}
-          </div>
-          <div
-            className="tf-row"
-            style={S.imgMenuItem}
-            onClick={() => {
-              setMenu(null)
-              void window.transfer.saveImageAs(msg.id)
-            }}
-          >
-            {t('image.saveImage')}
-          </div>
-          <div
-            className="tf-row"
-            style={S.imgMenuItem}
-            onClick={() => {
-              setMenu(null)
-              void window.transfer.openFile(msg.id)
-            }}
-          >
-            {t('image.openWithSystem')}
-          </div>
-        </div>
-      )}
+      {menuBox}
     </>
   )
 }
@@ -1950,6 +1965,8 @@ const S: Record<string, React.CSSProperties> = {
   acceptBtn: { padding: '4px 13px', border: '1px solid var(--accent-soft)', borderRadius: 6, background: 'var(--accent-soft)', color: 'var(--accent)', cursor: 'pointer', fontSize: 11.5 },
   rejectBtn: { padding: '4px 13px', border: '1px solid var(--line-strong)', borderRadius: 6, background: 'var(--card)', color: 'var(--ink)', cursor: 'pointer', fontSize: 11.5 },
   openBtn: { marginTop: 8, padding: '4px 13px', border: '1px solid var(--line-strong)', borderRadius: 6, background: 'var(--card)', color: 'var(--ink)', cursor: 'pointer', fontSize: 11.5 },
+  /** Each button brings its own space above, also in a second line */
+  fileButtons: { display: 'flex', flexWrap: 'wrap', columnGap: 7 },
   inputBar: { display: 'flex', gap: 8, padding: '11px 14px', borderTop: '1px solid var(--line)', alignItems: 'flex-end' },
   // 截图/附件按钮:固定 34×34 盒子与输入框首行等高,grid 居中 SVG。inputBar 的 flex-end 下
   // 按钮盒底与 textarea 底对齐,图标又在盒内垂直居中 → 视觉上与输入框首行对齐。

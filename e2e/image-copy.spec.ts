@@ -12,8 +12,6 @@
 // - That a *failed* copy shows nothing either (US-001/AC-03) is not asserted: the failing cases await the
 //   copy command directly (see below), so the menu's handling of a failure is not driven. Closable only
 //   if the menu's copy gave the test something to wait on.
-// - Windows: whether nativeImage ignores the EXIF orientation there is not measured; this file runs on
-//   macOS locally and Linux in CI. Closable by a Windows run of this file.
 //
 // Cost accepted by the user (2026-10-22): run on a developer's machine, this file overwrites the real
 // system clipboard.
@@ -25,6 +23,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test, expect, type ElectronApplication, type Locator, type Page } from '@playwright/test'
 import { MessageStore } from '../src/main/db/messages'
+import { press, readClipboardOf, rightClickOn, type ClipboardState } from './helpers/images'
 import { openChatWith } from './helpers/open-chat'
 import { launchQuiet } from './helpers/quiet-launch'
 import type { TransferApi } from '../src/preload'
@@ -67,32 +66,7 @@ async function encode(kind: 'png' | 'jpeg', width: number, height: number, mark 
   return Buffer.from(b64, 'base64')
 }
 
-interface ClipboardState {
-  text: string
-  formats: string[]
-  width: number
-  height: number
-  /** dominant colour at the given points: 'red', 'green', 'blue' or 'other' */
-  colours: string[]
-}
-
-/** Reads the system clipboard in the main process; `points` are pixel positions to sample */
-async function readClipboard(points: Array<[number, number]> = []): Promise<ClipboardState> {
-  return app.evaluate(({ clipboard }, pts) => {
-    const img = clipboard.readImage()
-    const { width, height } = img.getSize()
-    const bmp = img.isEmpty() ? Buffer.alloc(0) : img.toBitmap()
-    const colours = pts.map(([x, y]) => {
-      const i = (y * width + x) * 4
-      const [b, g, r] = [bmp[i], bmp[i + 1], bmp[i + 2]]
-      if (r > 180 && g < 80 && b < 80) return 'red'
-      if (g > 180 && r < 80 && b < 80) return 'green'
-      if (b > 180 && r < 80 && g < 80) return 'blue'
-      return 'other'
-    })
-    return { text: clipboard.readText(), formats: clipboard.availableFormats(), width, height, colours }
-  }, points)
-}
+const readClipboard = (points: Array<[number, number]> = []): Promise<ClipboardState> => readClipboardOf(app, points)
 
 async function setSentinel(s: string): Promise<void> {
   await app.evaluate(({ clipboard }, text) => clipboard.writeText(text), s)
@@ -118,33 +92,7 @@ async function rightClick(alt: string, at?: { x: number; y: number }): Promise<v
   const box = (await thumb.boundingBox())!
   const x = at?.x ?? box.x + box.width / 2
   const y = at?.y ?? box.y + box.height / 2
-  // Built in the page: Playwright's dispatchEvent('contextmenu') creates a plain Event, without
-  // clientX/clientY (checked 2026-10-22), so the menu would open at no position
-  await thumb.evaluate(
-    (el, p) =>
-      el.dispatchEvent(
-        new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2, clientX: p.x, clientY: p.y })
-      ),
-    { x, y }
-  )
-}
-
-/** Presses the main mouse button on an image for `ms`, moving `drift` px on the way, then lets go: the browser's click follows */
-async function press(image: Locator, ms: number, drift = 0): Promise<void> {
-  await expect(image).toBeVisible()
-  await image.evaluate(
-    async (el, [hold, move]) => {
-      const box = el.getBoundingClientRect()
-      const at = { clientX: Math.round(box.x + 20), clientY: Math.round(box.y + 20) }
-      const base = { bubbles: true, cancelable: true, button: 0, pointerType: 'mouse' }
-      el.dispatchEvent(new PointerEvent('pointerdown', { ...base, ...at }))
-      if (move) el.dispatchEvent(new PointerEvent('pointermove', { ...base, ...at, clientX: at.clientX + move }))
-      await new Promise((done) => setTimeout(done, hold))
-      el.dispatchEvent(new PointerEvent('pointerup', { ...base, ...at }))
-      el.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, ...at }))
-    },
-    [ms, drift] as const
-  )
+  await rightClickOn(thumb, { x, y })
 }
 
 const viewer = (): Locator => page.getByTestId('image-viewer')
@@ -444,37 +392,47 @@ test.describe.serial('image copy', () => {
     await closeMenu()
   })
 
-  test('an image whose file never decoded shows the file row and has no image menu', async () => {
+  // transfer-chat::REQ-019/AC-04
+  test('an image that cannot be decoded shows its file row, whose menu copies the file in place of the image', async () => {
     // the image fallback's own file row (the loading placeholder shows the name too, in no such row)
     const row = page.getByTestId('image-file-row').filter({ hasText: 'broken.png' })
     await expect(row).toBeVisible()
-    const name = row.getByText('broken.png', { exact: true })
-    await expect(name).toBeVisible()
+    await expect(row.getByText('broken.png', { exact: true })).toBeVisible()
     await expect(row.locator('svg'), 'its file-type icon').toHaveCount(1)
     await expect(page.locator('img[alt="broken.png"]')).toHaveCount(0)
-    await name.evaluate((el) =>
-      el.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2, clientX: 50, clientY: 50 }))
-    )
-    await expect(menu()).toHaveCount(0)
+    const items = ['复制文件', '保存图片', '用系统程序打开']
+    await rightClickOn(row, { x: 50, y: 50 })
+    await expect(menu().locator(':scope > div')).toHaveText(items)
+    await closeMenu()
+    await row.evaluate((el) => el.scrollIntoView({ block: 'center' }))
+    await twoFrames()
+    await press(row, 700)
+    await expect(menu().locator(':scope > div')).toHaveText(items)
+    await closeMenu()
   })
 
-  // transfer-chat::REQ-006/AC-01
-  test('only an image without a thumbnail has the Show in Folder button', async () => {
-    const button = (within: Locator): Locator => within.getByRole('button', { name: '打开所在文件夹' })
+  // transfer-chat::REQ-006/AC-01, transfer-chat::REQ-019/AC-04
+  test('only an image without a thumbnail has the buttons that open its file and its folder', async () => {
+    const button = (within: Locator, name: string): Locator => within.getByRole('button', { name, exact: true })
     const bubble = page.getByTestId('file-bubble')
-    await expect(button(bubble.filter({ hasText: 'broken.png' }))).toBeVisible()
+    const broken = bubble.filter({ hasText: 'broken.png' })
+    await expect(broken.getByRole('button')).toHaveText([/^打开$/, /复制文件/, /^打开所在文件夹$/])
     for (const alt of ['wide.png', 'sent.png']) {
-      await expect(button(bubble.filter({ has: page.locator(`img[alt="${alt}"]`) })), alt).toHaveCount(0)
+      await expect(bubble.filter({ has: page.locator(`img[alt="${alt}"]`) }).getByRole('button'), alt).toHaveCount(0)
     }
 
-    // The button asks for its own message's file; nothing is opened on the machine that runs the test
+    // Each button asks for its own message's file; nothing is opened on the machine that runs the test
     await app.evaluate(({ shell }) => {
-      shell.showItemInFolder = (path) => void ((globalThis as { shown?: string }).shown = path)
+      const asked = ((globalThis as { asked?: string[] }).asked = [] as string[])
+      shell.showItemInFolder = (path) => void asked.push(`folder ${path}`)
+      shell.openPath = async (path) => (asked.push(`open ${path}`), '')
     })
-    await button(bubble.filter({ hasText: 'broken.png' })).dispatchEvent('click')
-    await expect
-      .poll(() => app.evaluate(() => (globalThis as { shown?: string }).shown))
-      .toBe(join(files, 'broken.png'))
+    const asked = (): Promise<string[]> => app.evaluate(() => (globalThis as { asked?: string[] }).asked ?? [])
+    const path = join(files, 'broken.png')
+    await button(broken, '打开').dispatchEvent('click')
+    await expect.poll(asked).toEqual([`open ${path}`])
+    await button(broken, '打开所在文件夹').dispatchEvent('click')
+    await expect.poll(asked).toEqual([`open ${path}`, `folder ${path}`])
   })
 
   // The three cases below await the copy command itself, as the user confirmed (2026-10-22): the menu runs

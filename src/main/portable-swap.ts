@@ -3,7 +3,7 @@
 // for the app to end, moves the new file over the old one in one step, and starts it when the user asked for that.
 // Its tests run on Windows only, which the checks of a pull request do not have (portable-swap.test.ts).
 import { spawnSync } from 'node:child_process'
-import { join } from 'node:path'
+import { encodeScript, windowsPowerShell } from './windows-powershell'
 
 export interface PortableSwap {
   /** The user's own file */
@@ -69,39 +69,23 @@ $start.WorkingDirectory = [IO.Path]::GetDirectoryName($target)
 [void][Diagnostics.Process]::Start($start)
 `
 
-const encoded = (script: string): string => Buffer.from(script, 'utf16le').toString('base64')
-
 /** A process Node starts on Windows ends with the app that started it, so a short-lived PowerShell starts the lasting one */
 const START = `
 $ErrorActionPreference = 'Stop'
-Start-Process -FilePath "$PSHOME\\powershell.exe" -WindowStyle Hidden -ArgumentList '-NoProfile -NonInteractive -WindowStyle Hidden -EncodedCommand ${encoded(SWAP)}'
+Start-Process -FilePath "$PSHOME\\powershell.exe" -WindowStyle Hidden -ArgumentList '-NoProfile -NonInteractive -WindowStyle Hidden -EncodedCommand ${encodeScript(SWAP)}'
 `
 
 /** Starts the script and returns once it runs by itself; throws when it could not be started */
 export function startPortableSwap(swap: PortableSwap, appPid = process.pid, tryForMs = TRY_FOR_MS): void {
-  // Also the working directory: the app's own can be the folder the launcher has to remove
-  const system = process.env['SystemRoot'] ?? 'C:\\Windows'
-  // Set by a PowerShell 7 the app was started from, it would lead Windows PowerShell to modules it cannot load
-  const inherited = Object.entries(process.env).filter(([name]) => name.toUpperCase() !== 'PSMODULEPATH')
-  const result = spawnSync(
-    join(system, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
-    ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded(START)],
-    {
-      cwd: system,
-      env: {
-        ...Object.fromEntries(inherited),
-        SWAP_TARGET: swap.target,
-        SWAP_STAGED: stagedFile(swap.target),
-        SWAP_PACKAGE: swap.packageFile ?? '',
-        SWAP_APP: String(appPid),
-        SWAP_LIMIT: String(tryForMs),
-        SWAP_RESTART: swap.restart ? '1' : '0'
-      },
-      stdio: 'ignore',
-      timeout: 30_000,
-      windowsHide: true
-    }
-  )
+  const { file, args, options } = windowsPowerShell(START, {
+    SWAP_TARGET: swap.target,
+    SWAP_STAGED: stagedFile(swap.target),
+    SWAP_PACKAGE: swap.packageFile ?? '',
+    SWAP_APP: String(appPid),
+    SWAP_LIMIT: String(tryForMs),
+    SWAP_RESTART: swap.restart ? '1' : '0'
+  })
+  const result = spawnSync(file, args, { ...options, stdio: 'ignore', timeout: 30_000 })
   if (result.error) throw result.error
   if (result.status !== 0) throw new Error(`the script that replaces the file could not be started: exit code ${result.status}`)
 }

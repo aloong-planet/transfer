@@ -92,6 +92,9 @@ const zh = {
   'image.copyImage': '复制图片',
   'image.saveImage': '保存图片',
   'image.openWithSystem': '用系统程序打开',
+  'image.open': '打开',
+  'image.copyFile': '复制文件',
+  'image.fileCopied': '已复制',
 
   // settings:设置弹窗
   'settings.title': '设置',
@@ -341,6 +344,9 @@ const en: Record<TKey, string> = {
   'image.copyImage': 'Copy Image',
   'image.saveImage': 'Save Image',
   'image.openWithSystem': 'Open with System App',
+  'image.open': 'Open',
+  'image.copyFile': 'Copy File',
+  'image.fileCopied': 'Copied',
 
   'settings.title': 'Settings',
   'settings.sectionReceive': 'Receiving',

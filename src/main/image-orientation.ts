@@ -1,5 +1,5 @@
-// EXIF orientation for images copied from the chat and for their thumbnails (spec transfer-chat,
-// US-001/AC-05 and REQ-001).
+// EXIF orientation for images copied from the chat and for their thumbnails (transfer-chat::US-001/AC-05,
+// transfer-chat::REQ-001), a HEIC's as heif.ts hands it on (transfer-chat::REQ-019/AC-06).
 //
 // Electron's nativeImage decodes JPEG pixels as stored and ignores the EXIF orientation tag, while the
 // renderer's <img> (the full-size view) applies it — measured 2026-10-22 on Electron 35: a 200x100 JPEG
@@ -32,6 +32,23 @@ export function readJpegOrientation(bytes: Uint8Array): Orientation {
     const end = Math.min(p + 2 + len, bytes.length)
     if (marker === 0xe1 && isExifHeader(bytes, start, end)) return readTiffOrientation(bytes, start + 6, end)
     p += 2 + len
+  }
+  return 1
+}
+
+/**
+ * The orientation in a PNG's `eXIf` chunk, or 1. Read only from the PNGs that heif.ts gets from the system, which leaves a
+ * picture's turn to this tag; a PNG in the chat is shown as stored (spec boundary group I).
+ */
+export function readPngOrientation(bytes: Uint8Array): Orientation {
+  if (bytes.length < 8 || bytes[0] !== 0x89 || bytes[1] !== 0x50) return 1
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+  for (let p = 8; p + 8 <= bytes.length; ) {
+    const length = view.getUint32(p)
+    const type = String.fromCharCode(...bytes.subarray(p + 4, p + 8))
+    if (type === 'IDAT') return 1 // sips writes the tag before the picture data
+    if (type === 'eXIf') return readTiffOrientation(bytes, p + 8, Math.min(p + 8 + length, bytes.length))
+    p += 12 + length
   }
   return 1
 }
@@ -90,11 +107,21 @@ export function orientBitmap(
 }
 
 /**
- * How to downscale a stored image so that it is `width` wide once turned upright. Orientations 5–8 turn
- * it a quarter, so its stored height becomes the displayed width; the other side follows the aspect ratio.
+ * The size of a thumbnail: every one is this wide, clear enough on a dense screen and still a small file. One more than six
+ * times as high as wide is narrower: the chat shows it 240 px high at most, and at the full width a picture one pixel wide
+ * would take gigabytes.
  */
-export function thumbnailFit(orientation: Orientation, width: number): { width: number } | { height: number } {
-  return orientation >= 5 ? { height: width } : { width }
+export const THUMB = { width: 180, height: 1080 }
+
+/**
+ * The size to scale a stored image to, so that it has the size of a thumbnail once turned upright. Orientations 5–8 turn it
+ * a quarter, so its stored height becomes the displayed width.
+ */
+export function thumbnailFit(orientation: Orientation, stored: { width: number; height: number }): { width: number; height: number } {
+  const [across, down] = orientation >= 5 ? [stored.height, stored.width] : [stored.width, stored.height]
+  const scale = Math.min(THUMB.width / across, THUMB.height / down)
+  const side = (length: number): number => Math.max(1, Math.round(length * scale))
+  return { width: side(stored.width), height: side(stored.height) }
 }
 
 /** Orientation from the TIFF block that starts at `tiff` and must end before `end` */
