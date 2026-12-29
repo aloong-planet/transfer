@@ -9,11 +9,14 @@
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { test, expect, type ElectronApplication, type Page } from '@playwright/test'
+import { test, expect as expectSoon, type ElectronApplication, type Page } from '@playwright/test'
 import { EVT } from '../src/shared/ipc'
 import type { Message } from '../src/shared/message'
 import { openChatWith } from './helpers/open-chat'
 import { launchQuiet } from './helpers/quiet-launch'
+
+// On CI's Linux machine the hidden window draws about one frame a second, and each batch of earlier messages takes a few
+const expect = expectSoon.configure({ timeout: 20_000 })
 
 const PEER = { fingerprint: 'AA:01', alias: 'Many-PC' }
 
@@ -172,7 +175,7 @@ test('the messages another device sends do not move what is read, though earlier
   expect(await top(1301)).toBeCloseTo(read, 0)
 
   // Earlier ones did leave: scrolling up ends before the first
-  await expect.poll(async () => scrollToTop().then(drawn)).toBeGreaterThan(900)
+  await expect.poll(async () => scrollToTop().then(drawn)).toBeGreaterThan(900) // three batches
   for (let i = 0; i < 3; i++) await scrollToTop()
   expect(await drawn()).toBeLessThan(1200)
   await expect(message(1)).not.toBeAttached()

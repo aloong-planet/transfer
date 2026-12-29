@@ -809,6 +809,10 @@ describe('文件收发(集成)', () => {
 
   // discovery::REQ-005/AC-05
   test('no more than 2,048 connections are taken at once', async () => {
+    expect(server.server.maxConnections).toBe(2048)
+    // What happens at the limit is driven with a low one: each connection takes one of the system's ports, and with
+    // thousands open one of them is soon a port that another test file listens on
+    server.server.maxConnections = 8
     const open: Socket[] = []
     const connected = (): Promise<Socket> =>
       new Promise((resolve, reject) => {
@@ -820,25 +824,22 @@ describe('文件收发(集成)', () => {
       while ((await taken()) !== count) await new Promise((resolve) => setTimeout(resolve, 1))
     }
     try {
-      // In parts: the system keeps only so many that wait to be taken
-      while (open.length < 2048) {
-        await Promise.all(Array.from({ length: 64 }, connected))
-        await untilTaken(open.length)
-      }
+      await Promise.all(Array.from({ length: 8 }, connected))
+      await untilTaken(8)
       const closed = (socket: Socket): Promise<boolean> =>
         Promise.race([
           new Promise<boolean>((resolve) => socket.on('close', () => resolve(true))),
           new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 1000))
         ])
       expect(await closed(await connected())).toBe(true)
-      expect(open.filter((s) => !s.destroyed)).toHaveLength(2048)
+      expect(open.filter((s) => !s.destroyed)).toHaveLength(8)
       open[0].destroy()
-      await untilTaken(2047)
+      await untilTaken(7)
       expect(await closed(await connected())).toBe(false)
     } finally {
       for (const socket of open) socket.destroy()
     }
-  }, 30_000)
+  })
 
   // discovery::REQ-005: the answer of a device that merely announced itself is read too
   test('an answer that is too large ends the request, and is not held', async () => {
