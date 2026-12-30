@@ -4,7 +4,8 @@ import type { Announcement } from '@shared/types'
 
 // 集成测:两个真实 socket 在非默认端口互相发现。
 // 用非 53317 端口,避免与系统上真实 LocalSend / 其他实例冲突。
-const TEST_PORT = 55317
+// Below 32768, so that no outgoing socket is handed it (docs/postmortems/test-timing-under-load.md)
+const TEST_PORT = 25317
 const TEST_ADDR = '224.0.0.167'
 
 function announcementFactory(alias: string, fingerprint: string) {

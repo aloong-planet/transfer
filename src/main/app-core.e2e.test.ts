@@ -53,6 +53,9 @@ async function makeIdentity(alias: string): Promise<{
 
 // 端到端:两个 AppCore 实例走 发现 → chat 发送 → 自动接收/确认 → 落盘+入库 全链路。
 // 验证装配层(app-core + chat-service)。用非默认端口避免与系统冲突。
+// Every fixed port here lies below 32768, where Linux (macOS and Windows: 49152) starts handing out ports to outgoing
+// connections: such a connection holding a test's port made AppCore fall back to the next one, and the test's own
+// requests to the port it had asked for were refused.
 
 // Bounds a hang, not a speed: discovery starts on freshly created multicast sockets, whose first datagram was measured
 // arriving up to ~3 s late under heavy machine load. The tests that discover a peer carry a 30 s timeout.
@@ -124,7 +127,7 @@ describe('AppCore 端到端(聊天)', () => {
       identity,
       platform: 'darwin',
       receiveDir: () => recvDir,
-      multicastPort: 56000,
+      multicastPort: 26000,
       interfaceAddr: '', // 测试用 OS 默认接口,隔离本机代理网卡
       httpPort,
       receiverTiming,
@@ -163,8 +166,8 @@ describe('AppCore 端到端(聊天)', () => {
   }
 
   test('A 发现 B 后,自动接收下发文件成功落盘 + 两端入库', async () => {
-    const a = await mkCore('A', 56317, false)
-    const b = await mkCore('B', 56318, true) // B 自动接收
+    const a = await mkCore('A', 26317, false)
+    const b = await mkCore('B', 26318, true) // B 自动接收
 
     await a.core.start()
     await b.core.start()
@@ -214,8 +217,8 @@ describe('AppCore 端到端(聊天)', () => {
   }, 30_000)
 
   test('a file of a send that arrived shows delivered on A before a larger file of the same send (transfer-chat::REQ-018/AC-01)', async () => {
-    const a = await mkCore('A', 56337, false)
-    const b = await mkCore('B', 56338, true)
+    const a = await mkCore('A', 26337, false)
+    const b = await mkCore('B', 26338, true)
     await a.core.start()
     await b.core.start()
     await waitFor(() => (a.devices().find((d) => d.info.fingerprint === b.fp) ? true : undefined))
@@ -233,8 +236,8 @@ describe('AppCore 端到端(聊天)', () => {
   }, 30_000)
 
   test('文本消息端到端:A 发文本 → B 入流(done),不落文件', async () => {
-    const a = await mkCore('A2', 56319, false)
-    const b = await mkCore('B2', 56320, false) // 文本不受自动接收影响
+    const a = await mkCore('A2', 26319, false)
+    const b = await mkCore('B2', 26320, false) // 文本不受自动接收影响
 
     await a.core.start()
     await b.core.start()
@@ -259,8 +262,8 @@ describe('AppCore 端到端(聊天)', () => {
 
   // ── A text over 32 KiB goes out as a .txt file (the limit counts UTF-8 bytes; exactly 32 KiB is still a text) ──
   test('a text of exactly 32 KiB is still a text message: B gets a text, no file', async () => {
-    const a = await mkCore('A4', 56322, false)
-    const b = await mkCore('B4', 56323, true)
+    const a = await mkCore('A4', 26322, false)
+    const b = await mkCore('B4', 26323, true)
     await a.core.start()
     await b.core.start()
     await waitFor(() => (a.devices().find((d) => d.info.fingerprint === b.fp) ? true : undefined))
@@ -281,8 +284,8 @@ describe('AppCore 端到端(聊天)', () => {
   // auto-accept on (transfer-chat::REQ-008/AC-02; the file is far below the size limit) and
   // gets an ordinary file message whose bytes equal the text.
   test.each([
-    { name: '32 KiB + 1 byte, ASCII', text: 'a'.repeat(32 * 1024 + 1), ports: [56324, 56325] },
-    { name: '12000 × € = 36000 bytes, multibyte', text: '€'.repeat(12000), ports: [56326, 56327] }
+    { name: '32 KiB + 1 byte, ASCII', text: 'a'.repeat(32 * 1024 + 1), ports: [26324, 26325] },
+    { name: '12000 × € = 36000 bytes, multibyte', text: '€'.repeat(12000), ports: [26326, 26327] }
   ])('a text over 32 KiB ($name) goes out as a .txt file that B auto-accepts, byte for byte', async ({ text, ports }) => {
     const a = await mkCore(`A5-${ports[0]}`, ports[0], false)
     const b = await mkCore(`B5-${ports[1]}`, ports[1], true)
@@ -320,8 +323,8 @@ describe('AppCore 端到端(聊天)', () => {
   // With auto-accept off, the long text's file waits in B's conversation for Accept, like any
   // file (transfer-chat::REQ-008/AC-01); the sender stays pending until B answers.
   test('a text over 32 KiB waits in B\'s conversation while auto-accept is off, and arrives once B accepts', async () => {
-    const a = await mkCore('A6', 56328, false)
-    const b = await mkCore('B6', 56329, false)
+    const a = await mkCore('A6', 26328, false)
+    const b = await mkCore('B6', 26329, false)
     await a.core.start()
     await b.core.start()
     await waitFor(() => (a.devices().find((d) => d.info.fingerprint === b.fp) ? true : undefined))
@@ -346,8 +349,8 @@ describe('AppCore 端到端(聊天)', () => {
   // textsAlongsideFiles, so a text A sends while its own file request awaits B's answer goes out at
   // once; B takes it and its pending request stays, to be accepted afterwards.
   test('a text sent while this device\'s file request awaits the answer reaches B at once, and the request stays', async () => {
-    const a = await mkCore('A7', 56330, false)
-    const b = await mkCore('B7', 56331, false)
+    const a = await mkCore('A7', 26330, false)
+    const b = await mkCore('B7', 26331, false)
     await a.core.start()
     await b.core.start()
     const bSeen = await waitFor(() => a.devices().find((d) => d.info.fingerprint === b.fp))
@@ -377,7 +380,7 @@ describe('AppCore 端到端(聊天)', () => {
   // out once the receiver accepts, while the file is still being uploaded. The receiver here is a bare
   // receiving server that registers with A; it records, in order, its answer, the text and the upload.
   test('toward a receiver without the marker, a text waits for the answer to this device\'s file request, not for the upload', async () => {
-    const a = await mkCore('A8', 56332, false)
+    const a = await mkCore('A8', 26332, false)
     await a.core.start()
     const old = await makeIdentity('Old')
     const recvDir = mkdtempSync(join(tmpdir(), 'core-old-'))
@@ -425,7 +428,7 @@ describe('AppCore 端到端(聊天)', () => {
         protocol: 'https',
         download: false
       }
-      await registerTo({ address: '127.0.0.1', port: 56332, protocol: 'https', fingerprint: a.fp }, oldInfo)
+      await registerTo({ address: '127.0.0.1', port: 26332, protocol: 'https', fingerprint: a.fp }, oldInfo)
       const seen = await waitFor(() => a.devices().find((d) => d.info.fingerprint === old.fingerprint))
       expect(seen.info.textsAlongsideFiles).not.toBe(true)
 
@@ -447,10 +450,10 @@ describe('AppCore 端到端(聊天)', () => {
   // transfer-chat::REQ-012/AC-01, AC-02 on the receiving side: AppCore's sweep reports a transfer that
   // stopped as waiting, and a HEAD that takes it back as resumed, to the conversation
   test('B shows the files of a transfer whose upload broke as waiting, and as receiving again once the sender asks for one', async () => {
-    const b = await mkCore('B9', 56333, true, { idleMs: 300, sweepMs: 50 })
+    const b = await mkCore('B9', 26333, true, { idleMs: 300, sweepMs: 50 })
     await b.core.start()
     const content = randomBytes(1_000_000)
-    const prep = await httpsPostJson(`https://127.0.0.1:56333${EP.prepareUpload}`, {
+    const prep = await httpsPostJson(`https://127.0.0.1:26333${EP.prepareUpload}`, {
       info: selfInfo('Sender', 'FP-RAW-SENDER'),
       files: {
         f: { id: 'f', fileName: 'f.bin', size: content.length, fileType: 'application/octet-stream', sha256: sha256(content), resumeKey: 'kf' },
@@ -463,7 +466,7 @@ describe('AppCore 端到端(聊天)', () => {
     const https = await import('node:https')
     const upload = https.request({
       host: '127.0.0.1',
-      port: 56333,
+      port: 26333,
       path: `${EP.upload}?sessionId=${encodeURIComponent(sessionId)}&fileId=f&token=${encodeURIComponent(token)}`,
       method: 'POST',
       rejectUnauthorized: false,
@@ -480,17 +483,17 @@ describe('AppCore 端到端(聊天)', () => {
       return recv.length === 2 ? recv.map((m) => m.id) : undefined
     })
     await waitUntil(() => ids.every((id) => b.statusSeq(id).at(-1) === 'waiting'), 3000)
-    const held = await queryOffset({ address: '127.0.0.1', port: 56333, protocol: 'https', fingerprint: b.fp }, sessionId, 'f', token)
+    const held = await queryOffset({ address: '127.0.0.1', port: 26333, protocol: 'https', fingerprint: b.fp }, sessionId, 'f', token)
     expect(held.kind).toBe('held')
     for (const id of ids) expect(b.statusSeq(id)).toEqual(['accepted', 'waiting', 'accepted'])
   }, 30_000)
 
   // transfer-chat::REQ-012/AC-06, REQ-013/AC-02 on the receiving side: the user's cancel reaches the transfer layer for that file only
   test('B cancelling one waiting file deletes its bytes and answers the sender 410; the other file of the transfer still waits', async () => {
-    const b = await mkCore('B10', 56334, true, { idleMs: 300, sweepMs: 50 })
+    const b = await mkCore('B10', 26334, true, { idleMs: 300, sweepMs: 50 })
     await b.core.start()
     const content = randomBytes(1_000_000)
-    const prep = await httpsPostJson(`https://127.0.0.1:56334${EP.prepareUpload}`, {
+    const prep = await httpsPostJson(`https://127.0.0.1:26334${EP.prepareUpload}`, {
       info: selfInfo('Sender', 'FP-RAW-SENDER'),
       files: {
         f: { id: 'f', fileName: 'f.bin', size: content.length, fileType: 'application/octet-stream', sha256: sha256(content), resumeKey: 'kf' },
@@ -503,7 +506,7 @@ describe('AppCore 端到端(聊天)', () => {
     const https = await import('node:https')
     const upload = https.request({
       host: '127.0.0.1',
-      port: 56334,
+      port: 26334,
       path: `${EP.upload}?sessionId=${encodeURIComponent(sessionId)}&fileId=f&token=${encodeURIComponent(tokens.f)}`,
       method: 'POST',
       rejectUnauthorized: false,
@@ -519,16 +522,16 @@ describe('AppCore 端到端(聊天)', () => {
 
     expect(await b.core.chat.cancelFile(msgOf('f.bin')!.id)).toMatchObject({ status: 'failed', errorReason: 'cancelled' })
     expect(readdirSync(b.recvDir).filter((n) => n.endsWith('.part'))).toEqual([])
-    const to = { address: '127.0.0.1', port: 56334, protocol: 'https' as const, fingerprint: b.fp }
+    const to = { address: '127.0.0.1', port: 26334, protocol: 'https' as const, fingerprint: b.fp }
     expect(await queryOffset(to, sessionId, 'f', tokens.f)).toEqual({ kind: 'status', status: 410 })
     expect((await queryOffset(to, sessionId, 'g', tokens.g)).kind).toBe('held')
   }, 30_000)
 
   test('a file B cancelled is still answered 410 to its sender after B restarts (transfer-chat::REQ-012/AC-06)', async () => {
-    const b = await mkCore('B10', 56338, true, { idleMs: 300, sweepMs: 50 })
+    const b = await mkCore('B10', 26338, true, { idleMs: 300, sweepMs: 50 })
     await b.core.start()
     const content = randomBytes(1_000_000)
-    const prep = await httpsPostJson(`https://127.0.0.1:56338${EP.prepareUpload}`, {
+    const prep = await httpsPostJson(`https://127.0.0.1:26338${EP.prepareUpload}`, {
       info: selfInfo('Sender', 'FP-RAW-SENDER'),
       files: { f: { id: 'f', fileName: 'f.bin', size: content.length, fileType: 'application/octet-stream', sha256: sha256(content), resumeKey: 'kf' } }
     })
@@ -536,7 +539,7 @@ describe('AppCore 端到端(聊天)', () => {
     const https = await import('node:https')
     const upload = https.request({
       host: '127.0.0.1',
-      port: 56338,
+      port: 26338,
       path: `${EP.upload}?sessionId=${encodeURIComponent(body.sessionId)}&fileId=f&token=${encodeURIComponent(body.files.f)}`,
       method: 'POST',
       rejectUnauthorized: false,
@@ -550,10 +553,10 @@ describe('AppCore 端到端(聊天)', () => {
     expect(await b.core.chat.cancelFile(msg.id)).toMatchObject({ status: 'failed', errorReason: 'cancelled' })
 
     await b.core.stop()
-    const b2 = await mkCore('B10', 56338, true, { idleMs: 300, sweepMs: 50 }, b)
+    const b2 = await mkCore('B10', 26338, true, { idleMs: 300, sweepMs: 50 }, b)
     b2.core.chat.onStartup()
     await b2.core.start()
-    const to = { address: '127.0.0.1', port: 56338, protocol: 'https' as const, fingerprint: b.fp }
+    const to = { address: '127.0.0.1', port: 26338, protocol: 'https' as const, fingerprint: b.fp }
     expect(await queryOffset(to, body.sessionId, 'f', body.files.f)).toEqual({ kind: 'status', status: 410 })
     expect(b2.store.get(msg.id)).toMatchObject({ status: 'failed', errorReason: 'cancelled' })
   }, 30_000)
@@ -582,23 +585,23 @@ describe('AppCore 端到端(聊天)', () => {
   }
 
   test('a file that arrived whole is answered as arrived to its sender after its transfer ended and B restarted (transfer-chat::REQ-012/AC-08)', async () => {
-    const b = await mkCore('B11', 56339, true)
+    const b = await mkCore('B11', 26339, true)
     await b.core.start()
     const content = randomBytes(5000)
-    const prep = await httpsPostJson(`https://127.0.0.1:56339${EP.prepareUpload}`, {
+    const prep = await httpsPostJson(`https://127.0.0.1:26339${EP.prepareUpload}`, {
       info: selfInfo('Sender', 'FP-RAW-SENDER'),
       files: { f: { id: 'f', fileName: 'f.bin', size: content.length, fileType: 'application/octet-stream', sha256: sha256(content), resumeKey: 'kf' } }
     })
     const body = (await prep.json()) as { sessionId: string; files: Record<string, string> }
-    expect(await postUpload(56339, body.sessionId, 'f', body.files.f, content)).toBe(200)
+    expect(await postUpload(26339, body.sessionId, 'f', body.files.f, content)).toBe(200)
 
     await b.core.stop()
-    const b2 = await mkCore('B11', 56339, true, undefined, b)
+    const b2 = await mkCore('B11', 26339, true, undefined, b)
     b2.core.chat.onStartup()
     await b2.core.start()
-    const to = { address: '127.0.0.1', port: 56339, protocol: 'https' as const, fingerprint: b.fp }
+    const to = { address: '127.0.0.1', port: 26339, protocol: 'https' as const, fingerprint: b.fp }
     expect(await queryOffset(to, body.sessionId, 'f', body.files.f)).toEqual({ kind: 'held', offset: 5000 })
-    expect(await postUpload(56339, body.sessionId, 'f', body.files.f, Buffer.alloc(0), { 'upload-offset': '5000' })).toBe(200)
+    expect(await postUpload(26339, body.sessionId, 'f', body.files.f, Buffer.alloc(0), { 'upload-offset': '5000' })).toBe(200)
   }, 30_000)
 
   // transfer-chat::REQ-012/AC-08 and the kept_receipts table across restarts: every file kept is answered within the
@@ -608,11 +611,11 @@ describe('AppCore 端到端(聊天)', () => {
     let ahead = 0
     vi.spyOn(Date, 'now').mockImplementation(() => realNow() + ahead)
     try {
-      const b = await mkCore('B13', 56341, true)
+      const b = await mkCore('B13', 26341, true)
       await b.core.start()
       const f = randomBytes(5000)
       const g = randomBytes(3000)
-      const prep = await httpsPostJson(`https://127.0.0.1:56341${EP.prepareUpload}`, {
+      const prep = await httpsPostJson(`https://127.0.0.1:26341${EP.prepareUpload}`, {
         info: selfInfo('Sender', 'FP-RAW-SENDER'),
         files: {
           f: { id: 'f', fileName: 'f.bin', size: f.length, fileType: 'application/octet-stream', sha256: sha256(f), resumeKey: 'kf' },
@@ -620,20 +623,20 @@ describe('AppCore 端到端(聊天)', () => {
         }
       })
       const body = (await prep.json()) as { sessionId: string; files: Record<string, string> }
-      expect(await postUpload(56341, body.sessionId, 'f', body.files.f, f)).toBe(200)
-      expect(await postUpload(56341, body.sessionId, 'g', body.files.g, g)).toBe(200)
+      expect(await postUpload(26341, body.sessionId, 'f', body.files.f, f)).toBe(200)
+      expect(await postUpload(26341, body.sessionId, 'g', body.files.g, g)).toBe(200)
       await b.core.stop()
-      const to = { address: '127.0.0.1', port: 56341, protocol: 'https' as const, fingerprint: b.fp }
+      const to = { address: '127.0.0.1', port: 26341, protocol: 'https' as const, fingerprint: b.fp }
 
       ahead = 60 * 60 * 1000
-      const b2 = await mkCore('B13', 56341, true, undefined, b)
+      const b2 = await mkCore('B13', 26341, true, undefined, b)
       await b2.core.start()
       expect(await queryOffset(to, body.sessionId, 'f', body.files.f)).toEqual({ kind: 'held', offset: 5000 })
       expect(await queryOffset(to, body.sessionId, 'g', body.files.g)).toEqual({ kind: 'held', offset: 3000 })
       await b2.core.stop()
 
       ahead = 24 * 60 * 60 * 1000 + 60 * 1000
-      const b3 = await mkCore('B13', 56341, true, undefined, b)
+      const b3 = await mkCore('B13', 26341, true, undefined, b)
       await b3.core.start()
       expect(await queryOffset(to, body.sessionId, 'f', body.files.f)).toEqual({ kind: 'status', status: 404 })
       expect(b3.store.listReceipts()).toEqual([])
@@ -643,11 +646,11 @@ describe('AppCore 端到端(聊天)', () => {
   }, 30_000)
 
   test('the sender cancelling its transfer shows each file not yet arrived as cancelled on B and deletes its bytes; a file that arrived stays (transfer-chat section B, REQ-013/AC-02)', async () => {
-    const b = await mkCore('B12', 56340, true)
+    const b = await mkCore('B12', 26340, true)
     await b.core.start()
     const small = randomBytes(3000)
     const big = randomBytes(1_000_000)
-    const prep = await httpsPostJson(`https://127.0.0.1:56340${EP.prepareUpload}`, {
+    const prep = await httpsPostJson(`https://127.0.0.1:26340${EP.prepareUpload}`, {
       info: selfInfo('Sender', 'FP-RAW-SENDER'),
       files: {
         f: { id: 'f', fileName: 'f.bin', size: small.length, fileType: 'application/octet-stream', sha256: sha256(small), resumeKey: 'kf' },
@@ -656,11 +659,11 @@ describe('AppCore 端到端(聊天)', () => {
       }
     })
     const body = (await prep.json()) as { sessionId: string; files: Record<string, string> }
-    expect(await postUpload(56340, body.sessionId, 'f', body.files.f, small)).toBe(200)
+    expect(await postUpload(26340, body.sessionId, 'f', body.files.f, small)).toBe(200)
     const https = await import('node:https')
     const upload = https.request({
       host: '127.0.0.1',
-      port: 56340,
+      port: 26340,
       path: `${EP.upload}?sessionId=${encodeURIComponent(body.sessionId)}&fileId=g&token=${encodeURIComponent(body.files.g)}`,
       method: 'POST',
       rejectUnauthorized: false,
@@ -671,7 +674,7 @@ describe('AppCore 端到端(聊天)', () => {
     await waitUntil(() => b.progress('recv').some((n) => n > small.length), 3000)
     expect(readdirSync(b.recvDir).filter((n) => n.endsWith('.part'))).toHaveLength(1)
 
-    const cancel = await fetchCancel(56340, body.sessionId)
+    const cancel = await fetchCancel(26340, body.sessionId)
     expect(cancel).toBe(200)
     const msgOf = (name: string) => b.messages().find((m) => m.direction === 'recv' && m.fileName === name)
     await waitUntil(() => msgOf('g.bin')?.status === 'failed' && msgOf('h.bin')?.status === 'failed', 3000)
@@ -700,17 +703,17 @@ describe('AppCore 端到端(聊天)', () => {
   // transfer-chat::REQ-013/AC-01, REQ-014/AC-04 on the receiving side, across a restart: B records where a
   // file's bytes are as it starts, keeps them when it restarts, and a resend of that file continues from them
   test('after B restarts, a resend of a file whose transfer broke continues from the bytes B kept', async () => {
-    const b = await mkCore('B10', 56335, true, { idleMs: 300, sweepMs: 50 })
+    const b = await mkCore('B10', 26335, true, { idleMs: 300, sweepMs: 50 })
     await b.core.start()
     const content = randomBytes(1_000_000)
     const meta = { id: 'f', fileName: 'f.bin', size: content.length, fileType: 'application/octet-stream', sha256: sha256(content), resumeKey: 'kf' }
     const sender = selfInfo('Sender', 'FP-RAW-SENDER')
-    const prep = await httpsPostJson(`https://127.0.0.1:56335${EP.prepareUpload}`, { info: sender, files: { f: meta } })
+    const prep = await httpsPostJson(`https://127.0.0.1:26335${EP.prepareUpload}`, { info: sender, files: { f: meta } })
     const body = (await prep.json()) as { sessionId: string; files: Record<string, string> }
     const https = await import('node:https')
     const upload = https.request({
       host: '127.0.0.1',
-      port: 56335,
+      port: 26335,
       path: `${EP.upload}?sessionId=${encodeURIComponent(body.sessionId)}&fileId=f&token=${encodeURIComponent(body.files.f)}`,
       method: 'POST',
       rejectUnauthorized: false,
@@ -724,7 +727,7 @@ describe('AppCore 端到端(聊天)', () => {
     const held = b.progress('recv').at(-1)!
 
     await b.core.stop()
-    const b2 = await mkCore('B10', 56335, true, { idleMs: 300, sweepMs: 50 }, b)
+    const b2 = await mkCore('B10', 26335, true, { idleMs: 300, sweepMs: 50 }, b)
     b2.core.chat.onStartup()
     await b2.core.start()
     expect(b2.store.get(old.id)).toMatchObject({ status: 'failed', errorReason: 'interrupted' })
@@ -732,7 +735,7 @@ describe('AppCore 端到端(聊天)', () => {
     const src = join(b.recvDir, '..', `src-${randomBytes(4).toString('hex')}.bin`)
     writeFileSync(src, content)
     dirs.push(src)
-    const res = await sendFiles({ address: '127.0.0.1', port: 56335, protocol: 'https', fingerprint: b.fp }, sender, [
+    const res = await sendFiles({ address: '127.0.0.1', port: 26335, protocol: 'https', fingerprint: b.fp }, sender, [
       { id: 'again', path: src, resumeKey: 'kf' }
     ])
     expect(res.kind).toBe('done')
@@ -746,17 +749,17 @@ describe('AppCore 端到端(聊天)', () => {
   }, 30_000)
 
   test('a resend of a file B still shows waiting takes it over: only the new message remains (transfer-chat::REQ-014/AC-05)', async () => {
-    const b = await mkCore('B11', 56336, true, { idleMs: 300, sweepMs: 50 })
+    const b = await mkCore('B11', 26336, true, { idleMs: 300, sweepMs: 50 })
     await b.core.start()
     const content = randomBytes(1_000_000)
     const meta = { id: 'f', fileName: 'f.bin', size: content.length, fileType: 'application/octet-stream', sha256: sha256(content), resumeKey: 'kw' }
     const sender = selfInfo('Sender', 'FP-RAW-SENDER-2')
-    const prep = await httpsPostJson(`https://127.0.0.1:56336${EP.prepareUpload}`, { info: sender, files: { f: meta } })
+    const prep = await httpsPostJson(`https://127.0.0.1:26336${EP.prepareUpload}`, { info: sender, files: { f: meta } })
     const body = (await prep.json()) as { sessionId: string; files: Record<string, string> }
     const https = await import('node:https')
     const upload = https.request({
       host: '127.0.0.1',
-      port: 56336,
+      port: 26336,
       path: `${EP.upload}?sessionId=${encodeURIComponent(body.sessionId)}&fileId=f&token=${encodeURIComponent(body.files.f)}`,
       method: 'POST',
       rejectUnauthorized: false,
@@ -771,7 +774,7 @@ describe('AppCore 端到端(聊天)', () => {
     const src = join(b.recvDir, '..', `src-${randomBytes(4).toString('hex')}.bin`)
     writeFileSync(src, content)
     dirs.push(src)
-    const res = await sendFiles({ address: '127.0.0.1', port: 56336, protocol: 'https', fingerprint: b.fp }, sender, [
+    const res = await sendFiles({ address: '127.0.0.1', port: 26336, protocol: 'https', fingerprint: b.fp }, sender, [
       { id: 'again', path: src, resumeKey: 'kw' }
     ])
     expect(res.kind).toBe('done')
@@ -782,7 +785,7 @@ describe('AppCore 端到端(聊天)', () => {
 
   test('kept bytes are deleted 24 hours after their stop: at start, the ones whose stop is only their last write; while running, by the sweep (transfer-chat::REQ-013/AC-01)', async () => {
     const LIMIT = 24 * 3_600_000
-    const b = await mkCore('B12', 56337, true, { idleMs: 300, sweepMs: 50 })
+    const b = await mkCore('B12', 26337, true, { idleMs: 300, sweepMs: 50 })
     const kept = async (name: string, stoppedAt: number | null, lastWrite: number): Promise<string> => {
       const p = await reservePartial(name, b.recvDir)
       writeFileSync(p.partPath, Buffer.alloc(40, 7))
@@ -813,7 +816,7 @@ describe('AppCore 端到端(聊天)', () => {
   // transfer-chat section A: a request from the same device that replaces the one still asked about closes the
   // earlier ask at once, as one nobody answered (已过期 / Expired), so its Accept can no longer be pressed
   test('B closes an ask as expired once the same sender sends again, and the new request can be accepted', async () => {
-    const b = await mkCore('B21', 56342, false)
+    const b = await mkCore('B21', 26342, false)
     await b.core.start()
     const https = await import('node:https')
     const open: Array<{ destroy: () => void }> = []
@@ -828,7 +831,7 @@ describe('AppCore 端到端(聊天)', () => {
       )
       const req = https.request({
         host: '127.0.0.1',
-        port: 56342,
+        port: 26342,
         path: EP.prepareUpload,
         method: 'POST',
         rejectUnauthorized: false,
@@ -862,7 +865,7 @@ describe('AppCore 端到端(聊天)', () => {
   }, 30_000)
 
   test('离线对端:发送失败标 failed(offline)', async () => {
-    const a = await mkCore('A3', 56321, false)
+    const a = await mkCore('A3', 26321, false)
     await a.core.start()
     // 未发现任何设备,直接发给不存在的 fingerprint
     await a.core.chat.sendText('FP_NOBODY', 'hello')
@@ -873,7 +876,7 @@ describe('AppCore 端到端(聊天)', () => {
 
   test('HTTP 端口被占用时自动回退到下一个端口', async () => {
     const { createServer } = await import('node:net')
-    const busyPort = 57317
+    const busyPort = 27317
     const blocker = createServer()
     await new Promise<void>((r) => blocker.listen(busyPort, '0.0.0.0', () => r()))
     try {
