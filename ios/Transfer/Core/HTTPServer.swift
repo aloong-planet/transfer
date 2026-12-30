@@ -91,8 +91,10 @@ final class HTTPServer: @unchecked Sendable {
                 let response = await handler(request)
                 do {
                     try await stream.send(response)
-                    // The body left unread would have to be read through to reach the next request
-                    if response.closes { break }
+                    if response.closes {
+                        await Self.dropRest(of: request.body, connection)
+                        break
+                    }
                     // What the handler left unread stands in front of the next request
                     try await request.body.drain()
                 } catch { break }
@@ -101,6 +103,17 @@ final class HTTPServer: @unchecked Sendable {
             connection.cancel()
             _ = self?.lock.withLock { self?.connections.removeValue(forKey: id) }
         }
+    }
+
+    /// Reads what is left of an answered request's body before its connection is closed, for two seconds at most:
+    /// closed with bytes unread, the connection can break before the peer has the answer.
+    private static func dropRest(of body: HTTPBody, _ connection: NWConnection) async {
+        let cut = Task {
+            try await Task.sleep(for: .seconds(2))
+            connection.cancel()
+        }
+        try? await body.drain()
+        cut.cancel()
     }
 }
 
@@ -132,7 +145,7 @@ struct HTTPResponse: Sendable {
     let status: Int
     var body = Data()
     var headers: [String: String] = [:]
-    /// Closes the connection after the answer instead of reading the rest of the body
+    /// Closes the connection after the answer, however much is left of the body
     var closes = false
 
     static func json(_ value: some Encodable) -> HTTPResponse {

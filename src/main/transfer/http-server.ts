@@ -18,6 +18,7 @@ import {
   reservePartial,
   type PartialFile
 } from './receive-file'
+import type { IncomingMessage } from 'node:http'
 import { stat } from 'node:fs/promises'
 import { setImmediate as nextTurn } from 'node:timers/promises'
 import { readFiles } from './request-files'
@@ -34,6 +35,8 @@ const MOST_CONNECTIONS = 2048
  * still be joined by files nobody is asked about (AC-07): they are held for a day
  */
 const MOST_FILES = 30_000
+/** How long the rest of a refused file is read and dropped */
+const REST_MS = 2_000
 
 export interface HttpServerDeps {
   sessions: SessionManager
@@ -191,6 +194,16 @@ export async function cancelReceivedFile(sessions: SessionManager, fileId: strin
 export interface ReceivedCancel {
   upload: { sessionId: string; fileId: string; token: string }
   stoppedAt: number
+}
+
+/**
+ * Drops what a refused upload still sends, and cuts it off after REST_MS. Closed at once, the connection could break
+ * before the sender has the answer.
+ */
+function dropRest(body: IncomingMessage): void {
+  const cut = setTimeout(() => body.destroy(), REST_MS)
+  body.once('close', () => clearTimeout(cut))
+  body.resume()
 }
 
 export function createHttpServer(deps: HttpServerDeps): FastifyInstance {
@@ -413,8 +426,11 @@ export function createHttpServer(deps: HttpServerDeps): FastifyInstance {
         const reason: ReceiveFailure = kind === 'sha256' || kind === 'size' ? 'sha256' : kind === 'disk' ? 'enospc' : 'interrupted'
         deps.onFilesFailed?.([fileId], reason)
       }
-      // The rest of the body is not read
-      if (kind === 'size') reply.header('connection', 'close')
+      if (kind === 'size') {
+        // One that announced no length has begun to be read, and may go on for ever
+        if (req.raw.destroyed) reply.header('connection', 'close')
+        else dropRest(req.raw)
+      }
       return reply.code(500).send({ message: 'Failed to receive file' })
     } finally {
       done()

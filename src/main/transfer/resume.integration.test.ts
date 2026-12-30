@@ -591,7 +591,7 @@ describe('a file of more bytes than its sender stated ends there', () => {
     })
   }
 
-  test('an upload that announces more is refused before a byte is stored; the file being received meanwhile arrives', async () => {
+  test('an upload that announces more is refused before it sends a byte; the file being received meanwhile arrives', async () => {
     const r = await startReceiver()
     const good = randomBytes(1_000_000)
     const { sessionId, tokens } = await askResumable(r, { good: { content: good }, long: { content: Buffer.from('0123456789') } })
@@ -599,13 +599,16 @@ describe('a file of more bytes than its sender stated ends there', () => {
     g.req.write(good.subarray(0, 200_000))
     await waitUntil(() => (r.progress.get('good')?.at(-1) ?? 0) > 0)
 
-    const long = await rawRequest(r.port, 'POST', uploadPath(sessionId, 'long', tokens.long), {}, Buffer.from('0123456789a'))
-    expect(long.status).toBe(500)
-    expect(r.progress.has('long')).toBe(false)
+    const long = streamUpload(r.port, uploadPath(sessionId, 'long', tokens.long), 11)
+    long.req.flushHeaders()
+    const cutOff = new Promise<void>((resolve) => long.req.once('close', () => resolve()))
+    expect(await long.result).toBe('status 500')
     g.req.end(good.subarray(200_000))
     expect(await g.result).toBe('status 200')
     expect(Object.fromEntries(r.failed)).toEqual({ long: 'sha256' })
     expect(readdirSync(r.dir)).toEqual(['good.bin'])
+    // It never sends its body, and is not waited for
+    await cutOff
   })
 
   test('an upload that announces no length is ended once it goes over; no more than the stated size is ever stored', async () => {
@@ -619,7 +622,8 @@ describe('a file of more bytes than its sender stated ends there', () => {
   })
 
   test('a file stated as empty takes no byte, and one stated as large as it is arrives, with and without a length', async () => {
-    const r = await startReceiver()
+    // Not so short an idle timeout that a slow machine reaches it between two uploads
+    const r = await startReceiver({ sessions: new SessionManager({ now: Date.now, idleTimeoutMs: 10_000 }) })
     const whole = Buffer.alloc(100_000, 'x')
     const { sessionId, tokens } = await askResumable(r, { empty: { content: Buffer.alloc(0) }, nothing: { content: Buffer.alloc(0) }, a: { content: whole }, b: { content: whole } })
     expect((await rawRequest(r.port, 'POST', uploadPath(sessionId, 'empty', tokens.empty), {}, Buffer.from('x'))).status).toBe(500)
@@ -638,9 +642,7 @@ describe('a file of more bytes than its sender stated ends there', () => {
     const held = await queryOffset(t, sessionId, 'big', token)
     if (held.kind !== 'held') throw new Error('expected held')
     const before = r.progress.get('big')!.length
-    // The sender reads the refusal, or finds the connection closed and the file gone when it asks again
-    expect(['failed', 'waiting']).toContain((await uploadFrom(t, sessionId, 'big', token, bigPath, held.offset)).kind)
-    await waitUntil(() => r.failed.has('big'))
+    expect((await uploadFrom(t, sessionId, 'big', token, bigPath, held.offset)).kind).toBe('failed')
     expect(r.failed.get('big')).toBe('sha256')
     expect(r.progress.get('big')).toHaveLength(before)
     expect(readdirSync(r.dir)).toEqual([])

@@ -216,7 +216,8 @@ export function httpsUpload(
       agent,
       headers: {
         'content-type': 'application/octet-stream',
-        'content-length': String(Math.max(0, total - from)), // 必设:否则退化 chunked → 接收方 total=0 进度失真(M3)
+        // Always stated: the receiver judges it before it takes a byte (transfer-chat::REQ-008/AC-05)
+        'content-length': String(Math.max(0, total - from)),
         ...(offset === undefined ? {} : { 'upload-offset': String(offset) })
       }
     })
@@ -492,8 +493,8 @@ export async function cancelUpload(
 
 /**
  * Sends a waiting file from the bytes the receiver holds (transfer-chat::REQ-012/AC-02). The file's size
- * is read again: a file changed meanwhile goes as it is now, and the receiver's hash check fails it
- * (transfer-chat::REQ-013/AC-02).
+ * is read again: a file changed meanwhile goes as it is now, and the receiver fails it, by its hash
+ * (transfer-chat::REQ-013/AC-02) or, when it grew, by its size (transfer-chat::REQ-008/AC-05).
  */
 export async function uploadFrom(
   target: SendTarget,

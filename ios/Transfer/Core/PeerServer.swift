@@ -307,7 +307,7 @@ final class PeerServer {
                 let missing = sessions.end(id, now: now()) ?? []
                 for other in missing { delegate.fileFailed(session: id, fileId: other, other == fileId ? failure : .interrupted) }
             }
-            // Of a file that is too large the rest is not read
+            // A file that is too large may go on for ever
             return HTTPResponse(status: 500, body: Self.message("Failed to receive file"), closes: failure == .larger)
         }
     }
