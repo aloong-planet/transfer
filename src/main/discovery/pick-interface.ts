@@ -5,6 +5,7 @@
 // 收发都走隧道、局域网互相发现不了。故必须显式挑一个"真实局域网"接口绑定。
 
 import type { NetworkInterfaceInfo } from 'node:os'
+import { DEFAULT_PORT } from '@shared/protocol'
 
 /** CGNAT / benchmark 等常被代理隧道占用的保留段,优先级最低 */
 function isTunnelLikely(addr: string): boolean {
@@ -75,6 +76,32 @@ export function pickAllLanInterfaces(
     }
   }
   return result
+}
+
+/** The interfaces of VPNs and proxies, by the names they go by on macOS, Linux and Windows */
+const TUNNEL_NAME = /^(utun|tun|tap|ppp|ipsec|wg|wireguard|gpd|tailscale|zt|zerotier)/i
+/** The interfaces between this computer and the virtual machines or containers on it */
+const VIRTUAL_NAME = /^(bridge|vmenet|vmnet|vnic|vboxnet|docker|br-|virbr|veth|vmware|virtualbox)/i
+
+/**
+ * The addresses at which other devices of the LAN reach this computer, for the user to read (discovery::REQ-007), in the
+ * order the system lists them. A virtual machine's network counts only when there is no other, and a self-assigned
+ * address (169.254/16) only when there is neither: discovery uses all of them, but none is what the user looks for.
+ */
+export function ownLanAddresses(ifaces: NodeJS.Dict<NetworkInterfaceInfo[]>, port: number): string[] {
+  const lan: string[] = []
+  const virtual: string[] = []
+  const selfAssigned: string[] = []
+  for (const [name, addrs] of Object.entries(ifaces)) {
+    for (const a of addrs || []) {
+      if (a.family !== 'IPv4' || a.internal) continue
+      // A network of one address is a point-to-point link, as VPNs make
+      if (isTunnelLikely(a.address) || TUNNEL_NAME.test(name) || a.netmask === '255.255.255.255') continue
+      const kind = a.address.startsWith('169.254.') ? selfAssigned : VIRTUAL_NAME.test(name) ? virtual : lan
+      kind.push(port === DEFAULT_PORT ? a.address : `${a.address}:${port}`)
+    }
+  }
+  return [lan, virtual, selfAssigned].find((kind) => kind.length > 0) ?? []
 }
 
 /** 从 IPv4 address + netmask 算子网广播地址(broadcast = address | ~netmask)。

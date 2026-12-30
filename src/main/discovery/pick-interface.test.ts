@@ -2,6 +2,7 @@ import { test, expect, describe } from 'vitest'
 import {
   pickMulticastInterface,
   pickAllLanInterfaces,
+  ownLanAddresses,
   subnetBroadcast,
   pickBroadcastTargets
 } from './pick-interface'
@@ -87,6 +88,54 @@ describe('pickAllLanInterfaces', () => {
 
   test('无接口 → 空数组', () => {
     expect(pickAllLanInterfaces({})).toEqual([])
+  })
+})
+
+// discovery::REQ-007
+describe('ownLanAddresses', () => {
+  const PORT = 53317
+
+  test('the address of the LAN, not of a proxy, a VPN, the loopback or a virtual machine', () => {
+    const ifaces = {
+      lo0: [v4('127.0.0.1', true)],
+      utun4: [v4('198.18.0.1')],
+      utun5: [v4('10.8.0.2')],
+      ppp0: [v4('10.20.0.7', false, '255.255.255.255')],
+      'Corp VPN': [v4('10.30.0.7', false, '255.255.255.255')],
+      tailscale0: [v4('100.100.100.100')],
+      bridge100: [v4('192.168.64.1')],
+      'vEthernet (WSL)': [v4('172.20.0.1')],
+      'VMware Network Adapter VMnet8': [v4('192.168.110.1')],
+      en8: [v4('169.254.12.7', false, '255.255.0.0')],
+      en0: [v4('192.168.3.45')]
+    }
+    expect(ownLanAddresses(ifaces, PORT)).toEqual(['192.168.3.45'])
+  })
+
+  test('every network the computer is on, in the order the system lists them', () => {
+    expect(ownLanAddresses({ 'Wi-Fi': [v4('192.168.3.45')], 以太网: [v4('10.0.5.12')] }, PORT)).toEqual([
+      '192.168.3.45',
+      '10.0.5.12'
+    ])
+  })
+
+  test('a virtual adapter that holds the only LAN address is shown', () => {
+    // Hyper-V's external switch takes the address over from the network card it is bound to
+    const ifaces = { 'vEthernet (External)': [v4('192.168.3.45')], en8: [v4('169.254.12.7')] }
+    expect(ownLanAddresses(ifaces, PORT)).toEqual(['192.168.3.45'])
+  })
+
+  test('a self-assigned address is shown when there is no other: two computers on one cable', () => {
+    expect(ownLanAddresses({ en8: [v4('169.254.12.7')], utun4: [v4('198.18.0.1')] }, PORT)).toEqual(['169.254.12.7'])
+  })
+
+  test('none without a network, or with a tunnel alone', () => {
+    expect(ownLanAddresses({}, PORT)).toEqual([])
+    expect(ownLanAddresses({ lo0: [v4('127.0.0.1', true)], utun4: [v4('198.18.0.1')] }, PORT)).toEqual([])
+  })
+
+  test('a port other than the usual one is part of the address', () => {
+    expect(ownLanAddresses({ en0: [v4('192.168.3.45')] }, 53318)).toEqual(['192.168.3.45:53318'])
   })
 })
 

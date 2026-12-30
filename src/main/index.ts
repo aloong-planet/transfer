@@ -4,6 +4,7 @@ import { join, basename } from 'node:path'
 import { copyFile } from 'node:fs/promises'
 import { existsSync, mkdirSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
+import { networkInterfaces } from 'node:os'
 import {
   app,
   BrowserWindow,
@@ -38,11 +39,13 @@ import {
   type UpdatesView
 } from '@shared/ipc'
 import { isValidAccelerator } from '@shared/accelerator'
+import { DEFAULT_PORT } from '@shared/protocol'
 import { withLang } from '@shared/i18n/lang-query'
 import { regionFormatLocaleOf, withRegionFormat } from '@shared/i18n/region-format'
 import { handle, installWebGuards } from './web-guards'
 import { loadOrCreateIdentity, saveAlias } from './device-identity'
 import { AppCore } from './app-core'
+import { ownLanAddresses } from './discovery/pick-interface'
 import { canShowUnfinishedTextFile, writeTextFile } from './transfer/text-file'
 import { TaskbarFlasher } from './taskbar-flasher'
 import { quitAfterCleanUp, quitsWithMainWindow } from './window-lifecycle'
@@ -354,6 +357,7 @@ function registerIpc(): void {
     const id = await loadOrCreateIdentity(app.getPath('userData'))
     return { alias: id.alias, fingerprint: id.fingerprint }
   })
+  handle(CMD.getOwnAddresses, (): string[] => ownLanAddresses(networkInterfaces(), core?.actualHttpPort ?? DEFAULT_PORT))
   handle(CMD.setAlias, async (_e, alias: string) => {
     await saveAlias(app.getPath('userData'), alias)
   })

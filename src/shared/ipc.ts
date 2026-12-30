@@ -57,6 +57,8 @@ export interface ProgressPayload {
 // ── 渲染 → 主 调用 channel ──
 export const CMD = {
   getIdentity: 'device:getIdentity',
+  /** This computer's addresses on the LAN, for the user to read (discovery::REQ-007) */
+  getOwnAddresses: 'device:getOwnAddresses',
   setAlias: 'device:setAlias',
   setRemoteAlias: 'device:setRemoteAlias',
   listDevices: 'devices:list',
