@@ -17,7 +17,7 @@ The iPhone should exchange texts and files with Transfer on Windows and macOS. T
 
 ## Decision
 
-We choose **option 1**. The phone keeps the devices it meets, 500 at most, and registers with each at regular intervals while it is open; registering also lists the phone on the computer. When the list is full, a new device takes the place of one the user has never used; one the user added or whose conversation they opened stays until they remove it. A saved device is recognised by its certificate's fingerprint, whatever address it is found at. The desktop's code and protocol stay as they are.
+We choose **option 1**. The phone keeps the devices it meets, 500 at most unless the user adds more by address, and registers with each at regular intervals while it is open; registering also lists the phone on the computer. When the list is full, a new device takes the place of one the user has never used; one the user added or whose conversation they opened stays until they remove it. A saved device is recognised by its certificate's fingerprint, whatever address it is found at. The desktop's code and protocol stay as they are.
 
 ## Consequences
 
