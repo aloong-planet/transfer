@@ -82,7 +82,7 @@ window.AppWindow = (() => {
     const mask = document.createElement('div')
     mask.className = 'mask'
     mask.dataset.sharedBlock = 'update-confirm'
-    mask.innerHTML = `<div class="dlg small" role="alertdialog" aria-label="${c.confirmTitle}"><h3>${c.confirmTitle}</h3><p>${c.confirmBody}</p>` +
+    mask.innerHTML = `<div class="dlg" role="alertdialog" aria-label="${c.confirmTitle}"><h3>${c.confirmTitle}</h3><p>${c.confirmBody}</p>` +
       `<div class="dlg-foot"><button type="button" class="dlg-btn" data-answer="cancel">${c.cancel}</button><button type="button" class="dlg-btn p" data-answer="install">${c.confirmInstall}</button></div></div>`
     mask.onclick = (e) => {
       const answer = e.target === mask ? 'cancel' : e.target.closest('[data-answer]')?.dataset.answer

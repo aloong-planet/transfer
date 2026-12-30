@@ -53,22 +53,15 @@ button.upd:hover .upd-dot { background: var(--accent-hover) }
 @keyframes upd-spin { to { transform: rotate(360deg) } }
 @media (prefers-reduced-motion: reduce) { .upd-spin { animation: none } }
 
-/* ── The mask with a dialog on it. A dialog taller than the window keeps its title and buttons in place and scrolls
-   what is between them (.dlg-body); its side padding is the body's, so the scrollbar runs along the dialog's edge. ── */
+/* ── The mask with a dialog on it; .dlg is the small one that asks a question. ── */
 .mask { position: absolute; inset: 0; background: rgba(0, 0, 0, 0.4); backdrop-filter: blur(2px);
   display: flex; align-items: center; justify-content: center }
 .mask[hidden] { display: none }
-.dlg { width: 430px; max-height: calc(100% - 32px); box-sizing: border-box; padding: 24px 0; display: flex;
-  flex-direction: column; background: var(--card); color: var(--ink); border: 1px solid var(--line); border-radius: 14px;
-  box-shadow: var(--shadow-md) }
-.dlg > * { padding: 0 24px }
-.dlg > h3 { margin: 0 0 16px; font-size: 15.21px }
-/* The scrollbar's 9px come out of the right padding, so the rows end where the buttons below them do */
-.dlg > .dlg-body { flex: 0 1 auto; min-height: 0; overflow-y: auto; scrollbar-gutter: stable; padding-right: 15px }
+.dlg { width: 340px; box-sizing: border-box; padding: 24px; background: var(--card); color: var(--ink);
+  border: 1px solid var(--line); border-radius: 14px; box-shadow: var(--shadow-md) }
+.dlg > h3 { margin: 0 0 8px; font-size: 14px }
+.dlg > p { margin: 0; line-height: 1.55; color: var(--ink-2) }
 .dlg-foot { display: flex; gap: 8px; justify-content: flex-end; margin-top: 16px }
-.dlg.small { width: 340px }
-.dlg.small > h3 { margin-bottom: 8px; font-size: 14px }
-.dlg.small p { margin: 0; line-height: 1.55; color: var(--ink-2) }
 .dlg-btn { padding: 6px 16px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--card);
   color: var(--ink); cursor: pointer; font-size: 13px }
 .dlg-btn.p { border-color: var(--accent-soft); background: var(--accent-soft); color: var(--accent) }
