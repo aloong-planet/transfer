@@ -322,7 +322,7 @@ export const T_RESUME_RETRY_MS = 5_000             // 发送方隔多久再看�
 | 重复 upload 同一已收 fileId | 幂等忽略,不重复落盘 |
 | 发送方中途 `POST cancel` | 停止接收、删除该会话 .part、清 session、通知本地 UI(H2)。**已 `rename` 落盘的文件删不掉**(S3 已知限制,留后续) |
 | upload 中途连接断开 | 会话空闲超时 `T_idle` 清理;部分文件写 `.part` 临时名,完成才 rename |
-| **磁盘写满 / 写入 ENOSPC**(H2) | 落盘失败 → `cleanup` 删 .part+占位、upload 返回 500、`onUploadFailed` 结束该文件(没有别的待收文件时才清会话);**聊天层(③-C)`onFilesFailed(fileIds, reason)` 把对应 recv 消息按 fileId 精确转 `failed`**(sha256 不符归 sha256,其余归 enospc),不留"已接收"假象。其他文件不受影响。**已实现** |
+| **磁盘写满 / 写入 ENOSPC**(H2) | 落盘失败 → `cleanup` 删 .part+占位、upload 返回 500、`onUploadFailed` 结束该文件(没有别的待收文件时才清会话);**聊天层(③-C)`onFilesFailed(fileIds, reason)` 把对应 recv 消息按 fileId 精确转 `failed`**(sha256 不符、收到的比声明的多归 sha256,其余归 enospc),不留"已接收"假象。其他文件不受影响。**已实现** |
 | **接收目录不存在/无写权限**(H2) | 设计意图:prepare-upload 阶段预检目录可写。**⚠️ MVP 未实现**——接收目录固定为 Downloads(几乎总可写),且落盘失败有 500+cleanup 兜底。预检留待后续(接收目录可配后再做) |
 | 大文件内存 | pipe `request.raw` 流式落盘(不用 multipart、不整块读入内存) |
 | 文件名注入(../、绝对路径) | 接收时 sanitize fileName,只取 basename,落到指定接收目录内 |
@@ -585,7 +585,7 @@ settings.ts            # 自动接收开关+阈值(持久化,复用 identity.jso
 
 - **拖拽拿路径**:`File.path` 在 Electron 32 移除 → `webUtils.getPathForFile(file)`。**必须在 preload 调用**(contextBridge 暴露),且只能传**原始** `e.dataTransfer.files` 的 File(重建/克隆/过 IPC 传 File 会丢磁盘背书→返回空串)。`dragover` 必须 `preventDefault()` 否则 drop 不触发。preload 当场把 File[]→string[],只过 string[]。
 - **上传进度**(undici/fetch 无内置):`fs.createReadStream(path)` → `Readable.toWeb()` → `TransformStream`(透传 chunk + 累加 byteLength) → 当 fetch body,**`duplex:'half'` 必填** + 手动带 `Content-Length`。计数发生在传输层拉取 chunk 时(backpressure 驱动)= 真实已发送字节。**已实测**:2MB 往返,32 个渐进进度点、字节/hash 一致。
-- **接收进度**:`receive-file.ts` 已有的 `stream.on('data')`(算 hash)里顺手累加 `chunk.length` 即可,total 从 `Content-Length` 头取。
+- **接收进度**:`receive-file.ts` 每写下一块、算 hash 时顺手累加 `chunk.length` 即可,total 取请求里声明的文件大小。
 
 ### 12.2 需求1:设备在线/离线
 
@@ -599,7 +599,7 @@ settings.ts            # 自动接收开关+阈值(持久化,复用 identity.jso
 ### 12.3 需求4:真实进度(改动传输层)
 
 - **发送方**:`http-client.sendFiles` 的 upload 从"`readFile` 整块 body"改为"`createReadStream` + `Readable.toWeb` + `TransformStream` 计数 + `duplex:'half'` + `Content-Length`"。每块回调 `onProgress(fileId, sent, total)`。
-- **接收方**:`receive-file` 的 `stream.on('data')` 累加 received,回调 `onProgress(received, total)`(total 从 header)。http-server 透传到 ChatService。
+- **接收方**:`receive-file` 每写下一块累加 received,回调 `onProgress(received, total)`(total 为声明的文件大小)。http-server 透传到 ChatService。
 - **进度不落库**(§11.3 已定):走 IPC `transfer:progress { messageId, sent, total, direction, elapsedMs }` 实时推 UI,DB 只存最终 status 与终态结果。`elapsedMs` 是已用时长,由主进程算(起点只有它知道)。ChatService 维护 fileId→messageId 已有(`recvFileMsg`),发送方 fileId=msgId 直接用。
 - **节流**(实现):`emitProgress` 按 messageId 每 **100ms** 最多推一次;**首帧永远推**(用 `has()` 判空,区分"从未推"与"t=0 推")、**100%(`sent>=total`)强制推**(终态不丢完成帧)。
 - **节流状态清理**(2-C 修复,防泄漏):节流用的 `lastProgressAt` Map,在**任意消息进入终态**(done/failed/rejected/expired)时于 `upsert` 处统一 `delete`。覆盖发送失败/拒绝/超时、接收 `total=0` 降级等**没有 100% 完成帧**的所有路径。`ChatService.upsert` 是唯一收口点。
@@ -626,7 +626,7 @@ settings.ts            # 自动接收开关+阈值(持久化,复用 identity.jso
 |------|------|
 | 拖入非文件(文本/URL) | `getPathForFile` 返回空串 → 过滤掉空串,无有效文件则忽略 |
 | 拖入文件夹 | MVP 不支持文件夹(getPathForFile 返回目录路径,fs 读会失败)→ 发送时标 failed;后续可递归 |
-| 进度 total 未知(无 Content-Length) | UI 无百分比(降级);节流状态靠终态 upsert 清理(不依赖 100% 帧,见 §12.3 的 2-C) |
+| 进度 total 为 0(空文件) | UI 无百分比(降级);节流状态靠终态 upsert 清理(不依赖 100% 帧,见 §12.3 的 2-C) |
 | 离线设备发送 | 离线设备仍在列表(灰置底),但 `resolvePeer` 只解析在线对端(`status==='offline'` 或已删 → 返回 null);点击离线设备发送 → failed(offline,文案"对方已离线")。**不误报连接超时/VPN**:在线才可能超时,离线直接判定 |
 | 进度 IPC 高频 | 节流每 100ms;首帧永远推、100% 强制推;**终态(done/failed/rejected/expired)统一清节流状态**(2-C) |
 | 下载列表文件已被用户删除 | 打开时 openPath 失败,UI 提示(MVP 可不处理,openPath 静默失败) |

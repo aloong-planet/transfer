@@ -566,6 +566,90 @@ describe('one file failing ends alone (spec transfer-chat, section B "多个文�
   })
 })
 
+// transfer-chat::REQ-008/AC-05
+describe('a file of more bytes than its sender stated ends there', () => {
+  /** An upload without a Content-Length, of `length` bytes; gives the status it was answered with, once its connection is done with */
+  function upload(port: number, path: string, length: number): Promise<number | undefined> {
+    const req = https.request({ host: '127.0.0.1', port, path, method: 'POST', rejectUnauthorized: false })
+    return new Promise((resolve) => {
+      let went = 0
+      const more = (): void => {
+        while (went < length) {
+          went += 10_000
+          if (!req.write(Buffer.alloc(10_000, 'x'))) return void req.once('drain', more)
+        }
+        req.end()
+      }
+      let status: number | undefined
+      req.on('response', (res) => {
+        res.resume()
+        status = res.statusCode
+      })
+      req.on('error', () => {})
+      req.on('close', () => resolve(status))
+      more()
+    })
+  }
+
+  test('an upload that announces more is refused before it sends a byte; the file being received meanwhile arrives', async () => {
+    const r = await startReceiver()
+    const good = randomBytes(1_000_000)
+    const { sessionId, tokens } = await askResumable(r, { good: { content: good }, long: { content: Buffer.from('0123456789') } })
+    const g = streamUpload(r.port, uploadPath(sessionId, 'good', tokens.good), good.length)
+    g.req.write(good.subarray(0, 200_000))
+    await waitUntil(() => (r.progress.get('good')?.at(-1) ?? 0) > 0)
+
+    const long = streamUpload(r.port, uploadPath(sessionId, 'long', tokens.long), 11)
+    long.req.flushHeaders()
+    const cutOff = new Promise<void>((resolve) => long.req.once('close', () => resolve()))
+    expect(await long.result).toBe('status 500')
+    g.req.end(good.subarray(200_000))
+    expect(await g.result).toBe('status 200')
+    expect(Object.fromEntries(r.failed)).toEqual({ long: 'sha256' })
+    expect(readdirSync(r.dir)).toEqual(['good.bin'])
+    // It never sends its body, and is not waited for
+    await cutOff
+  })
+
+  test('an upload that announces no length is ended once it goes over; no more than the stated size is ever stored', async () => {
+    const r = await startReceiver()
+    const { sessionId, tokens } = await askResumable(r, { long: { content: Buffer.alloc(100_000, 'x') } })
+    // It would go on for ever: only the receiver ends it, once it has answered
+    expect(await upload(r.port, uploadPath(sessionId, 'long', tokens.long), Infinity)).toBe(500)
+    expect(Object.fromEntries(r.failed)).toEqual({ long: 'sha256' })
+    expect(Math.max(...(r.progress.get('long') ?? [0]))).toBeLessThanOrEqual(100_000)
+    expect(readdirSync(r.dir)).toEqual([])
+  })
+
+  test('a file stated as empty takes no byte, and one stated as large as it is arrives, with and without a length', async () => {
+    // Not so short an idle timeout that a slow machine reaches it between two uploads
+    const r = await startReceiver({ sessions: new SessionManager({ now: Date.now, idleTimeoutMs: 10_000 }) })
+    const whole = Buffer.alloc(100_000, 'x')
+    const { sessionId, tokens } = await askResumable(r, { empty: { content: Buffer.alloc(0) }, nothing: { content: Buffer.alloc(0) }, a: { content: whole }, b: { content: whole } })
+    expect((await rawRequest(r.port, 'POST', uploadPath(sessionId, 'empty', tokens.empty), {}, Buffer.from('x'))).status).toBe(500)
+    expect((await rawRequest(r.port, 'POST', uploadPath(sessionId, 'nothing', tokens.nothing), {}, Buffer.alloc(0))).status).toBe(200)
+    expect((await rawRequest(r.port, 'POST', uploadPath(sessionId, 'a', tokens.a), {}, whole)).status).toBe(200)
+    expect(await upload(r.port, uploadPath(sessionId, 'b', tokens.b), whole.length)).toBe(200)
+    expect(Object.fromEntries(r.failed)).toEqual({ empty: 'sha256' })
+    expect(readFileSync(r.done.get('b')!)).toEqual(whole)
+  })
+
+  test('the bytes held count: a waiting file whose original grew fails as it continues, and they are deleted', async () => {
+    const { r, proxy, big, bigPath, sessionId, token } = await sendAndBreak()
+    writeFileSync(bigPath, Buffer.concat([big, Buffer.from('x')]))
+    proxy.restore()
+    const t = target('127.0.0.1', proxy.port, r.fingerprint)
+    const held = await queryOffset(t, sessionId, 'big', token)
+    if (held.kind !== 'held') throw new Error('expected held')
+    const before = r.progress.get('big')!.length
+    expect((await uploadFrom(t, sessionId, 'big', token, bigPath, held.offset)).kind).toBe('failed')
+    expect(r.failed.get('big')).toBe('sha256')
+    expect(r.progress.get('big')).toHaveLength(before)
+    expect(readdirSync(r.dir)).toEqual([])
+    expect(await queryOffset(t, sessionId, 'big', token)).toEqual({ kind: 'status', status: 404 })
+  })
+})
+
 describe('the resume contract (ADR-0028)', () => {
   test('an offset other than the bytes held → 409 with the bytes held; an upload without one starts from the first byte', async () => {
     const { r, big, sessionId, token } = await sendAndBreak()

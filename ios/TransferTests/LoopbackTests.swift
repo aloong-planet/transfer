@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import Network
 import Testing
 @testable import Transfer
 
@@ -235,6 +236,86 @@ final class LoopbackTests: PeerServerDelegate {
         }
     }
 
+    // transfer-chat::REQ-008/AC-05: a file that comes with more bytes than stated ends there, whether its upload announces
+    // them or not, and nothing of it stays; one of exactly the stated size arrives
+    @Test(arguments: [true, false]) func aFileOfMoreBytesThanStatedEnds(announced: Bool) async throws {
+        try await withServer { address, _ in
+            for (stated, sent) in [(5, 6), (0, 1), (100_000, 3_000_000), (100_000, 100_000)] {
+                (failures, progress) = ([:], [])
+                let meta = FileMeta(id: "f", fileName: "\(stated).bin", size: Int64(stated), fileType: "x", resumeKey: "k\(sent)")
+                let sender = sender(address)
+                let answer = try JSONDecoder().decode(PrepareUploadResponse.self, from: await sender.offer(meta).body)
+                var upload = uploadRequest(address, answer, "POST")
+                // Given as a stream it has no length, so URLSession sends it chunked
+                if !announced { upload.httpBodyStream = InputStream(data: Data(count: sent)) }
+                let status = try await sender.send(upload, announced ? Data(count: sent) : nil).statusCode
+                if sent > stated {
+                    #expect(status == 500)
+                    #expect(failures["f"] == .larger)
+                    #expect(progress.allSatisfy { $0 <= stated })
+                    #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).isEmpty)
+                } else {
+                    #expect(status == 200)
+                    #expect(failures.isEmpty)
+                }
+                #expect(try FileManager.default.contentsOfDirectory(atPath: partialFolder.path).isEmpty)
+            }
+        }
+    }
+
+    // transfer-chat::REQ-008/AC-05: what a refused upload still sends is read only for a moment, so one that never ends is
+    // cut off
+    @Test(arguments: ["Content-Length: 10\r\n\r\n1", "Transfer-Encoding: chunked\r\n\r\n6\r\n123456\r\n"])
+    func aRefusedUploadThatNeverEndsIsCutOff(_ rest: String) async throws {
+        try await withServer { address, _ in
+            let answer = try await prepare(address, Data(count: 5))
+            let query = try #require(uploadRequest(address, answer, "POST").url?.query)
+            let tls = NWProtocolTLS.Options()
+            sec_protocol_options_set_verify_block(tls.securityProtocolOptions, { _, _, done in done(true) }, .global())
+            let connection = NWConnection(
+                host: "127.0.0.1", port: .init(rawValue: UInt16(address.port))!, using: NWParameters(tls: tls, tcp: .init())
+            )
+            defer { connection.cancel() }
+            connection.start(queue: .global())
+            let start = ContinuousClock.now
+            let request = "POST \(LocalSend.upload)?\(query) HTTP/1.1\r\n\(rest)"
+            connection.send(content: Data(request.utf8), completion: .idempotent)
+            var received = Data()
+            var ended = false
+            while !ended {
+                let (data, last) = await withCheckedContinuation { reply in
+                    connection.receive(minimumIncompleteLength: 1, maximumLength: 4096) { data, _, last, error in
+                        reply.resume(returning: (data, last || error != nil))
+                    }
+                }
+                received += data ?? Data()
+                ended = last
+            }
+            #expect(String(decoding: received, as: UTF8.self).hasPrefix("HTTP/1.1 500"))
+            // Left alone, it would last 30 seconds
+            #expect(start.duration(to: .now) < .seconds(15))
+        }
+    }
+
+    // transfer-chat::REQ-008/AC-05: what an upload announces is judged before it sends a byte
+    @Test func anUploadThatAnnouncesMoreThanStatedIsRefusedBeforeItSendsAByte() async throws {
+        try await withServer { address, _ in
+            let answer = try await prepare(address, Data(count: 5))
+            var upload = uploadRequest(address, answer, "POST")
+            upload.setValue("6", forHTTPHeaderField: "Content-Length")
+            var streams: (InputStream?, OutputStream?) = (nil, nil)
+            Stream.getBoundStreams(withBufferSize: 1024, inputStream: &streams.0, outputStream: &streams.1)
+            streams.1?.open()
+            defer { streams.1?.close() }
+            upload.httpBodyStream = streams.0
+            let sending = Task { [upload] in try? await send(upload) }
+            defer { sending.cancel() }
+            try await until("the file to fail") { failures["f"] != nil }
+            #expect(failures["f"] == .larger)
+            #expect(partials.isEmpty || !FileManager.default.fileExists(atPath: partials["f"]!.path))
+        }
+    }
+
     // MARK: Resuming (ADR-0028)
 
     private func sender(_ address: PeerAddress) -> RawSender { RawSender(port: address.port, as: own) }
@@ -435,6 +516,19 @@ final class LoopbackTests: PeerServerDelegate {
             #expect(failures["f"] == .checksum)
             #expect(!FileManager.default.fileExists(atPath: kept.path))
             #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).isEmpty)
+        }
+    }
+
+    // transfer-chat::REQ-008/AC-05: the bytes held count
+    @Test func aWaitingFileThatGrewFailsAsItContinues() async throws {
+        try await withServer { address, _ in
+            let data = Data(count: 300_000)
+            let answer = try await prepare(address, data)
+            _ = try await cutUpload(address, answer, data, at: 100_000)
+            let rest = try await send(uploadRequest(address, answer, "POST", offset: 100_000), Data(count: 200_001)).statusCode
+            #expect(rest == 500)
+            #expect(failures["f"] == .larger)
+            #expect(try FileManager.default.contentsOfDirectory(atPath: partialFolder.path).isEmpty)
         }
     }
 

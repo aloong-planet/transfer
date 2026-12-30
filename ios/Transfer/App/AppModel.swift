@@ -1008,7 +1008,7 @@ final class AppModel: PeerServerDelegate {
         guard let id = receiving.removeValue(forKey: key) ?? waitingReceives.removeValue(forKey: key) else { return }
         let problem: Message.ReceiveProblem = switch failure {
         case .storage: .storage
-        case .checksum: .checksum
+        case .checksum, .larger: .checksum
         case .interrupted: .interrupted
         case .cancelled: .cancelled
         }

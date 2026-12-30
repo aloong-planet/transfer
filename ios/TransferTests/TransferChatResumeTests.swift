@@ -138,6 +138,18 @@ extension WholeApp {
             }
         }
 
+        // transfer-chat::REQ-008/AC-05 on the phone as receiver: the waiting file grew at its sender; it shows that its
+        // check failed
+        @Test func aWaitingReceiveThatGrewFailsItsCheck() async throws {
+            try await withWaitingReceive { _, sender, answer, data, received in
+                _ = try await sender.send(sender.request(answer, "HEAD"))
+                let rest = try await sender.send(sender.request(answer, "POST", offset: 100_000), data.suffix(from: 100_000) + [0])
+                #expect(rest.statusCode == 500)
+                #expect(received()?.status == .receiveFailed(.checksum))
+                #expect(received()?.partialPath == nil)
+            }
+        }
+
         // transfer-chat::REQ-012/AC-06, REQ-013/AC-02 on the phone as receiver: the sender cancels the waiting file; it
         // shows as cancelled and its kept bytes go
         @Test func aWaitingReceiveTheSenderCancelsEnds() async throws {

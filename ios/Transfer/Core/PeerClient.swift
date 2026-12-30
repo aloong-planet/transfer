@@ -253,7 +253,8 @@ final class PeerClient: @unchecked Sendable {
     }
 
     /// Sends a waiting file from the bytes the receiver holds (transfer-chat::REQ-012/AC-02). The file goes as it is
-    /// now: one changed meanwhile fails the receiver's checksum (transfer-chat::REQ-013/AC-02).
+    /// now: one changed meanwhile fails the receiver's checksum (transfer-chat::REQ-013/AC-02) or, when it grew, its
+    /// size (transfer-chat::REQ-008/AC-05).
     func sendRest(
         of url: URL, _ target: Target, fileId: String, token: String, from offset: Int64,
         progress: @escaping @Sendable (Double) -> Void
