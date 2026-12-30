@@ -82,6 +82,15 @@ Applies to: the desktop app and the iPhone app, except where a rule names one of
 - discovery::REQ-006/AC-07: A file request is asked about, even where [transfer-chat::REQ-008/AC-02](transfer-chat.md) or [ios-client::REQ-003/AC-02](ios-client.md) receives it without asking, when its files and those of the requests whose transfers wait for their connection ([transfer-chat::REQ-012](transfer-chat.md)) are more than 30,000 together. A request that waits counts with all its files, also those that have arrived.
 - discovery::REQ-006/AC-08: Of what a file request tells of a file, only its id, `fileName`, `size`, `fileType`, `sha256` and `resumeKey` are kept while its transfer goes on or waits. A `sha256` or `resumeKey` that is not a string reads as missing, as does a `fileType` that is not a string or is longer than 128 characters.
 
+### discovery::REQ-007 This computer's address
+
+Applies to: the desktop app.
+
+- discovery::REQ-007/AC-01: Below this computer's name at the top of the sidebar stands the IPv4 address at which the other devices of the LAN reach it. On several networks at once, each address is there, in the order the system lists them, with ` · ` between two; when the line is too narrow for them, pointing at it shows them all. A port other than 53317 follows its address, as in `192.168.3.24:53318`, the form that [ios-client::REQ-001/AC-01](ios-client.md) takes.
+- discovery::REQ-007/AC-02: The addresses of the loopback, of proxies (`198.18/15`, `100.64/10`) and of VPNs are never shown; a VPN is told by the name of its interface, or by a network of a single address. That of a virtual machine's or container's network is shown only when there is no other, and a self-assigned one (`169.254/16`) only when there is neither.
+- discovery::REQ-007/AC-03: While there is no address to show, the line reads 未连接局域网 / No local network.
+- discovery::REQ-007/AC-04: The line follows a change of network, or of the port in use, within about 5 seconds.
+
 ## 失败模式与边界穷举
 
 标注:**〔测〕**=有自动化用例驱动;**〔实〕**=靠实测/抓包坐实(非自动化);**〔缺〕**=已知未覆盖。

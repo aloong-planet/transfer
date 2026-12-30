@@ -30,6 +30,8 @@ import type { RemoteDevice } from '@shared/types'
 
 const api = {
   getIdentity: (): Promise<IdentityInfo> => ipcRenderer.invoke(CMD.getIdentity),
+  /** This computer's addresses on the LAN; none while it is on no network */
+  getOwnAddresses: (): Promise<string[]> => ipcRenderer.invoke(CMD.getOwnAddresses),
   setAlias: (alias: string): Promise<void> => ipcRenderer.invoke(CMD.setAlias, alias),
   /** 设置远端设备备注(fingerprint→备注)。空串=删备注恢复默认名。返回 {ok} 供失败反馈。 */
   setRemoteAlias: (fingerprint: string, alias: string): Promise<{ ok: boolean }> =>

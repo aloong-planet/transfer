@@ -65,6 +65,21 @@ type ProgressMap = Record<string, { sent: number; total: number; bps: number | n
 /** The time between two drawings of messages that arrive or change (transfer-chat::REQ-020); the first is drawn at once */
 const REDRAW_MS = 100
 
+/** How often the window asks for this computer's address: nothing tells it that the network has changed */
+const OWN_ADDRESS_MS = 5_000
+
+/** This computer's addresses on the LAN in one line, empty while it is on no network; null until main has answered (discovery::REQ-007) */
+function useOwnAddress(): string | null {
+  const [address, setAddress] = useState<string | null>(null)
+  useEffect(() => {
+    const ask = (): void => void window.transfer.getOwnAddresses().then((a) => setAddress(a.join(' · ')))
+    ask()
+    const timer = setInterval(ask, OWN_ADDRESS_MS)
+    return () => clearInterval(timer)
+  }, [])
+  return address
+}
+
 type ThemePref = 'system' | 'light' | 'dark'
 
 /**
@@ -372,6 +387,7 @@ function Sidebar(props: {
 }): JSX.Element {
   const { identity, devices, peer, view, unread, themePref, onCycleTheme, onPick, onShowDownloads, onOpenSettings, update, onInstallUpdate } = props
   const { t } = useI18n()
+  const ownAddress = useOwnAddress()
   const online = devices.filter((d) => d.status !== 'offline')
   const offline = devices.filter((d) => d.status === 'offline')
   const themeIcon =
@@ -547,7 +563,15 @@ function Sidebar(props: {
           </button>
         </div>
       </div>
-      {identity && <div style={S.self}>{t('sidebar.self', { alias: identity.alias })}</div>}
+      {identity && (
+        <div style={S.self}>
+          {t('sidebar.self', { alias: identity.alias })}
+          {/* The title holds what a line too narrow for several addresses cuts off */}
+          <div data-testid="own-address" style={S.ownAddress} title={ownAddress || undefined}>
+            {ownAddress === '' ? t('sidebar.noOwnAddress') : (ownAddress ?? '\u00a0')}
+          </div>
+        </div>
+      )}
 
       <div
         className="tf-row"
@@ -1857,6 +1881,7 @@ const S: Record<string, React.CSSProperties> = {
   updateBox: { width: 26, height: 26, padding: 0, border: 0, background: 'none', display: 'grid', placeItems: 'center', cursor: 'default' },
   updateDot: { width: 20, height: 20, borderRadius: '50%', display: 'grid', placeItems: 'center' },
   self: { fontSize: 11, color: 'var(--muted)', margin: '3px 0 14px' },
+  ownAddress: { marginTop: 1, fontVariantNumeric: 'tabular-nums', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
   devHeader: { fontSize: 10, textTransform: 'uppercase', letterSpacing: '0.07em', color: 'var(--muted)', margin: '12px 4px 5px' },
   hint: { color: 'var(--muted)', fontSize: 12.5, padding: 8, lineHeight: 1.5 },
   devItem: { padding: '7px 9px', borderRadius: 8, cursor: 'pointer', marginBottom: 1 },
