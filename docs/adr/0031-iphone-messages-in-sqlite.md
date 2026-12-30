@@ -4,7 +4,7 @@
 
 ## Context
 
-Any device on the network can send the phone texts, so the number and the length of the messages have no limit, and iOS ends an app that takes too much memory. The app keeps every message until its device is removed, and has to find and change single ones while transfers go on.
+Any device on the network can send the phone texts, each up to megabytes long and as many as it likes, and iOS ends an app that takes too much memory. The app keeps every message until its device is removed, and has to find and change single ones while transfers go on.
 
 ## Options
 
@@ -17,19 +17,19 @@ Any device on the network can send the phone texts, so the number and the length
 
 ## Decision
 
-We choose **option 1**. The messages, and the receipts that let a sender confirm a file, are in one database. The app holds in memory only what is on screen or unfinished. What arrives is on disk before its sender is told that it did; the other changes are written together within half a second. The cancels and the devices, whose number is limited, stay JSON files.
+We choose **option 1**. The messages, and the receipts that let a sender confirm a file, are in one database. Of the messages in the database, the app holds in memory only the unfinished ones, the last of each conversation, and those it read last for the screen. What arrives is recorded on disk before its sender is told that it did, save a file that arrives while there is no room for its record (ios-client::REQ-006/AC-06); the other changes are written together within half a second. The cancels and the devices, whose number is limited, stay JSON files.
 
 ## Consequences
 
-- Positive: starting the app and saving a change cost the same however much has been received, and a flood of texts fills the phone's storage and not the app's memory.
-- Positive: a full disk loses nothing that was on it: what finds no room is refused to its sender, or written once there is room (ios-client::REQ-006/AC-05).
+- Positive: starting the app and saving a change do not read or write all the messages, and a flood of texts fills the phone's storage and not the app's memory.
+- Positive: a full disk loses nothing that was on it: what finds no room is refused to its sender, or written once there is room if the app is still open then (ios-client::REQ-006/AC-05).
 - Negative: nothing limits how large the database grows; only removing a device makes it smaller.
 - Negative: the SQL and the mapping of its columns are written by hand, and only tests find a mistake in them.
-- Negative: reads and writes run on the main thread, so a slow one stops the screen. Not yet verified: how long they take on an iPhone.
+- Negative: the app reads and writes its messages on the main thread, apart from the Files tab's reads, so a slow one there stops the screen. Not yet verified: how long they take on an iPhone.
 - Negative: a build from before this decision does not read the database, so going back to one shows empty conversations.
 - Negative: when the phone loses power, the last changes can be lost without a report; the app being ended loses none that were written.
 - Negative: whoever holds the unlocked phone can read the messages in the app, and they are part of the phone's backups.
-- Neutral: the desktop uses SQLite too (ADR-0003), with its own table.
+- Neutral: the desktop uses SQLite too (ADR-0003), with tables of its own.
 
 ## Sources
 

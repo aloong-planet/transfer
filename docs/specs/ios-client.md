@@ -41,7 +41,7 @@ A Transfer app for the iPhone that talks to Transfer on Windows and macOS over t
 
 ### ios-client::REQ-003 Receiving
 
-- ios-client::REQ-003/AC-01: Texts are accepted always, also while files are asked about or received ([transfer-chat::REQ-016/AC-03](transfer-chat.md)), except from a device the list has no room for (ios-client::REQ-001/AC-09). Files are asked about, wherever the user is in the app, with the sender, the number of files, their size and the first three names. Without an answer in 5 minutes the request expires.
+- ios-client::REQ-003/AC-01: Texts are accepted always, also while files are asked about or received ([transfer-chat::REQ-016/AC-03](transfer-chat.md)), except from a device the list has no room for (ios-client::REQ-001/AC-09) and while the phone cannot keep them (ios-client::REQ-006/AC-05). Files are asked about, wherever the user is in the app, with the sender, the number of files, their size and the first three names. Without an answer in 5 minutes the request expires.
 - ios-client::REQ-003/AC-02: With 自动接收文件 / Accept files automatically on (off by default), files are not asked about.
 - ios-client::REQ-003/AC-03: Received files are in the app's folder in the Files app. A taken name gets ` (1)`, ` (2)` and so on. A file whose SHA-256 differs from the sender's is not kept.
 - ios-client::REQ-003/AC-04: Tapping a received file, in its conversation or in the Files tab, opens its preview; a long press offers the system's share sheet.
@@ -64,8 +64,8 @@ A Transfer app for the iPhone that talks to Transfer on Windows and macOS over t
 - ios-client::REQ-006/AC-01: The phone keeps the identity computers know it by, the fingerprint of its certificate ([ADR-0002](../adr/0002-fingerprint-as-device-identity.md)), across restarts and updates of the app.
 - ios-client::REQ-006/AC-02: Conversations are kept across restarts, until the device is removed (ios-client::REQ-001/AC-06) or dropped (ios-client::REQ-001/AC-09).
 - ios-client::REQ-006/AC-03: A device in the list shows the number of messages received from it since its conversation was last open; opening the conversation clears it. The Chats tab shows the sum over all devices.
-- ios-client::REQ-006/AC-04: However many messages are kept, and however long their texts are, the app starts and opens a conversation without taking all of them into memory.
-- ios-client::REQ-006/AC-05: While the phone cannot keep another message, as when its storage is full, a text or a file request that arrives is answered 500 and shows nothing on the phone: it fails at its sender. The conversations show as before, also when the app starts then, and a text the user sends goes out and shows. It is kept once it can be; when the app closes before that, it is gone at the next start. The app goes back to taking what arrives without being started again.
+- ios-client::REQ-006/AC-04: However many messages are kept, and however long their texts are, the app starts and opens a conversation without taking all of them into memory, save for what an earlier version kept, until the app has taken it over (Implementation Decisions).
+- ios-client::REQ-006/AC-05: While the phone cannot keep another message, as when its storage is full, a text or a file request that arrives is answered 500, or 403 where ios-client::REQ-001/AC-09 says so, and nothing of it shows on the phone: it fails at its sender. The conversations show as before, also when the app starts then, and a text the user sends that does not go as a file (ios-client::REQ-002/AC-03) goes out and shows. It is kept once it can be; when the app closes before that, it is gone at the next start, and what the user removed meanwhile is back. The app goes back to taking what arrives without being started again.
 - ios-client::REQ-006/AC-06: A text or a file that its sender was told arrived shows as arrived at the next start, however soon after the answer the app ended. The phone losing power, or having no room to keep that, can lose the last ones.
 
 ### ios-client::REQ-007 Notifications
@@ -97,7 +97,7 @@ A Transfer app for the iPhone that talks to Transfer on Windows and macOS over t
 ### ios-client::REQ-010 The Files tab
 
 - ios-client::REQ-010/AC-01: The tab lists every file in the app's folder in the Files app, the folders the user made in it included, from all devices, newest first and grouped by day. A file still being received is not listed. Sent files are not listed.
-- ios-client::REQ-010/AC-02: A file shows its size, the device that sent it and the time it arrived. One the user put or moved there, or whose device was removed, shows no device; one without a message shows when it was put in its folder.
+- ios-client::REQ-010/AC-02: A file shows its size, the device that sent it and the time it arrived. One the user put or moved there, whose device was removed, or that has no message shows no device; one without a message shows when it was put in its folder.
 - ios-client::REQ-010/AC-03: 全部 / All, 图片与视频 / Photos & Videos, 文件 / Documents and 其他 / Other narrow the list by the file name's extension: documents are PDF, text, word processing, spreadsheets, presentations, e-books, archives and installers; audio and whatever is not recognized is other. Photos and videos are shown as a grid of pictures.
 - ios-client::REQ-010/AC-04: Search narrows the chosen kind to the files whose name, or whose device's name, contains what was typed. Among the files of one device it goes by the file name only.
 - ios-client::REQ-010/AC-05: A file deleted or added in the Files app is gone from or in the list when the user comes back to Transfer.
@@ -113,7 +113,7 @@ A Transfer app for the iPhone that talks to Transfer on Windows and macOS over t
 - The phone is on no Wi-Fi, wired or hotspot network: an address that cannot be reached, in adding a device or in sending, is reported as 手机没有连接 Wi-Fi / This phone isn't connected to Wi-Fi. A cable to a Mac does not count as a network.
 - Another app holds port 53317: the next free port is used and is the one stated to peers.
 - The computer's certificate is not the saved one: nothing is sent, and the message fails with 证书不匹配 / Certificate mismatch.
-- The file the conversations are kept in is damaged: once the app comes upon the damage, at the start or later, a new file with the messages that can still be read takes its place, and the damaged one stays beside it. When it cannot be opened at all, the conversations are empty. While there is no room for the new file, the messages that can still be read show, and ios-client::REQ-006/AC-05 applies. The devices and the received files are not affected.
+- The file the conversations are kept in is damaged: once the app comes upon the damage, at the start or later, a new file with the messages that can still be read takes its place, and the damaged one stays beside it. When it cannot be opened at all, the conversations are empty. While there is no room for the new file, the conversations show what the app can still find in the damaged one, some of them perhaps nothing, and ios-client::REQ-006/AC-05 applies. The devices and the received files stay; a file whose message cannot be read shows as one without a message (ios-client::REQ-010/AC-02).
 - The file the conversations are kept in is not damaged and cannot be opened: the conversations are empty until it can be, and ios-client::REQ-006/AC-05 applies.
 - The app is closed during a transfer: at the next start the message shows as failed, and a request that had no answer as expired.
 - The app is closed while a picked item is taken from the library: at the next start its message has failed with 传输中断 / Transfer interrupted, and ios-client::REQ-002/AC-14 applies.
@@ -125,7 +125,7 @@ Conversations are kept in an SQLite database in the app's Application Support fo
 
 | Column | Type | Meaning | In `messages.json` |
 |---|---|---|---|
-| `place` | integer, primary key | Greater for a message that came later, which gives a conversation its order; never used again | Its place in the array |
+| `place` | integer, primary key | Greater for a message that came later, which gives a conversation its order; never used again in the same file | Its place in the array |
 | `id` | text, unique | The message's UUID, in upper case | `id` |
 | `peer` | text | The other device's fingerprint | `peer` |
 | `direction` | text | `sent` or `received` | `direction` |
@@ -151,7 +151,7 @@ The `problem` of a sent message is `offline`, `timeout`, `refused`, `certificate
 | `storage`, `checksum`, `interrupted` | A received file | It could not be stored; its bytes are not the stated ones; it could not go on |
 | `cancelled` | A received file | Cancelled: while it waited, by either side, or with its whole transfer by its sender ([transfer-chat](transfer-chat.md), section B) |
 
-A row this version cannot read, such as one with another `status` or `problem`, is left out, and the others are read; for ios-client::REQ-001/AC-09 it is a message all the same. A column added later is optional.
+A row this version cannot read, such as one with another `status` or `problem`, is left out, and the others are read; for ios-client::REQ-001/AC-09 and in the count of ios-client::REQ-006/AC-03 it is a message all the same. A column added later is optional.
 
 The files that arrived whole (transfer-chat::REQ-012/AC-08) are the rows of the table `receipts`, whose key is `session` and `file`. Rows are kept and dropped as the desktop's table `kept_receipts` says ([transfer-chat](transfer-chat.md), Implementation Decisions).
 

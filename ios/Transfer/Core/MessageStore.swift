@@ -272,6 +272,8 @@ final class MessageStore {
 
     private static let unfinished = "status IN ('transferring', 'waiting', 'awaitingAnswer')"
 
+    /// Creates what is not there yet. A column added here later has to be added to the tables there are, too, which these
+    /// statements leave as they are, and before a repair copies from them.
     private static let schema = [
         """
         CREATE TABLE IF NOT EXISTS messages (
