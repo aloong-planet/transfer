@@ -24,8 +24,8 @@ import { extractText } from './text-message'
 import { FILE_LIST_BYTES, requestBodies, SMALL_BODY_BYTES } from './body'
 
 /**
- * Open connections, idle ones included (discovery::REQ-005/AC-05): with a small body on each they take some 280 MB. A sender
- * may open one for every file it sends
+ * Open connections, idle ones included (discovery::REQ-005/AC-05): with a small body on each they take some 280 MB. Transfer
+ * up to 1.3.1 opens one for every file it sends, and another app may
  */
 const MOST_CONNECTIONS = 2048
 /**

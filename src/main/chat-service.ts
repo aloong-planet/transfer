@@ -11,7 +11,8 @@ import { MessageStore, type CancelledUpload } from './db/messages'
 import { canResend, isTerminal, type ErrorReason, type Message } from '@shared/message'
 import { SettingsStore } from './settings'
 import { isTextMessage, isTextTooLarge } from './transfer/text-message'
-import type { CancelResult, FileOutcome, HeldResult, SendTarget, SendResult, SendTextResult, SentFile } from './transfer/http-client'
+import { foundGone, type CancelResult, type FileOutcome, type HeldResult, type SendTarget, type SendResult, type SendTextResult, type SentFile } from './transfer/http-client'
+import { tenAtATime } from './transfer/ten-at-a-time'
 
 export interface ChatSender {
   sendFiles: (
@@ -882,27 +883,29 @@ export class ChatService {
     const inProgress: AttachmentInProgress = { answered: Promise.resolve(), over: new Promise<void>((r) => (markOver = r)) }
     this.attachments.set(peerFp, inProgress)
     try {
-      await Promise.all(files.map((w) => this.resumeOne(target, w)))
+      // those not started go on waiting, for the next round
+      await tenAtATime(files, (w) => this.resumeOne(target, w))
     } finally {
       if (this.attachments.get(peerFp) === inProgress) this.attachments.delete(peerFp)
       markOver()
     }
   }
 
-  private async resumeOne(target: SendTarget, w: WaitingFile): Promise<void> {
-    if (this.waitingFiles.get(w.msgId) !== w) return
+  /** Gives whether the receiver was there; true too when it was not looked for */
+  private async resumeOne(target: SendTarget, w: WaitingFile): Promise<boolean> {
+    if (this.waitingFiles.get(w.msgId) !== w) return true
     // A file that can no longer be read fails here, as a file sent new would (section D), before its
     // receiver is asked: asking would take the receiver back for a transfer that cannot go on
     const unreadable = await this.d.sourceError(w.path)
     // meanwhile the app may have quit, or a round may have ended the file (its 24 hours)
-    if (this.stopped || this.waitingFiles.get(w.msgId) !== w) return
+    if (this.stopped || this.waitingFiles.get(w.msgId) !== w) return true
     if (unreadable) {
       this.waitingFiles.delete(w.msgId)
       this.fail(w.msgId, classifySendError({ message: unreadable, code: unreadable }))
-      return
+      return true
     }
     const held = await this.d.sender.queryOffset(target, w.sessionId, w.fileId, w.token)
-    if (this.stopped || this.waitingFiles.get(w.msgId) !== w) return
+    if (this.stopped || this.waitingFiles.get(w.msgId) !== w) return true
     if (held.kind !== 'held') {
       // 410: the receiver cancelled it (AC-06); 404: the receiver no longer knows it (AC-07).
       // Anything else (unreachable, busy, another address refused) waits for the next round.
@@ -911,7 +914,7 @@ export class ChatService {
         this.waitingFiles.delete(w.msgId)
         this.fail(w.msgId, reason)
       }
-      return
+      return held.kind !== 'unreachable'
     }
     // being transferred again: its stop no longer stands (the stopped_at column, transfer-chat data table)
     this.d.store.setStoppedAt(w.msgId, null)
@@ -927,9 +930,10 @@ export class ChatService {
     } finally {
       this.flowing.delete(w.msgId)
     }
-    if (this.stopped) return
+    if (this.stopped) return true
     // bytes flowed: a later stop counts its 24 hours from then
     this.applyOutcome(w.msgId, outcome, () => ({ ...w, stoppedAt: moved ? this.nowMs() : w.stoppedAt }))
+    return !foundGone(outcome)
   }
 
   /** Tells the receiver of a cancelled file; it has it once it answers 204, or 404 when it no longer knows the file */

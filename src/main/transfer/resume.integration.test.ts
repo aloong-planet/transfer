@@ -128,12 +128,18 @@ async function startReceiver(
 }
 
 /** A TCP proxy from 127.0.0.1 to the receiver that can cut every connection and refuse new ones */
-async function startProxy(toPort: number): Promise<{ port: number; cut: () => void; restore: () => void; slow: (ms: number) => void }> {
+async function startProxy(
+  toPort: number
+): Promise<{ port: number; cut: () => void; restore: () => void; slow: (ms: number) => void; refused: () => number }> {
   let refusing = false
+  let refused = 0
   let delayMs = 0
   const sockets = new Set<net.Socket>()
   const server = net.createServer((client) => {
-    if (refusing) return void client.destroy()
+    if (refusing) {
+      refused++
+      return void client.destroy()
+    }
     const upstream = net.connect(toPort, '127.0.0.1')
     for (const s of [client, upstream]) {
       sockets.add(s)
@@ -170,7 +176,8 @@ async function startProxy(toPort: number): Promise<{ port: number; cut: () => vo
     },
     slow: (ms) => {
       delayMs = ms
-    }
+    },
+    refused: () => refused
   }
 }
 
@@ -595,6 +602,76 @@ class PlainReceiver extends SessionManager {
     return res
   }
 }
+
+describe('a receiver that goes away in the middle of many files (transfer-chat::REQ-018)', () => {
+  test.each([
+    { which: 'resumes', outcome: 'waiting', plain: false },
+    { which: 'does not resume', outcome: 'failed', plain: true }
+  ])('one that $which: the files not started end as those whose connection broke, without trying each (AC-05)', async ({ outcome, plain }) => {
+    let proxy: Awaited<ReturnType<typeof startProxy>> | null = null
+    const Sessions = plain ? PlainReceiver : SessionManager
+    const r: Receiver = await startReceiver({
+      // Not so short that a slow machine reaches it before the files are on their way
+      sessions: new Sessions({ now: Date.now, idleTimeoutMs: 1500 }),
+      onProgress: (id) => {
+        if (id === 'f20') proxy!.cut()
+      }
+    })
+    proxy = await startProxy(r.port)
+    const path = writeTemp('f.bin', randomBytes(1000))
+    const files = Array.from({ length: 100 }, (_, i) => ({ id: `f${i}`, path }))
+    const ended: string[] = []
+    const res = await sendFiles(target('127.0.0.1', proxy.port, r.fingerprint), SENDER, files, undefined, undefined, undefined, (_s, f) =>
+      ended.push(f.fileId)
+    )
+    if (res.kind !== 'stopped') throw new Error(`expected stopped, got ${JSON.stringify(res)}`)
+    expect(res.files.map((f) => f.fileId)).toEqual(files.map((f) => f.id))
+    expect([...ended].sort()).toEqual(files.map((f) => f.id).sort())
+    expect(res.files.some((f) => f.outcome.kind === 'done')).toBe(true)
+    // Some after f20 may have overtaken it, not half of all
+    expect(new Set(res.files.slice(60).map((f) => f.outcome.kind))).toEqual(new Set([outcome]))
+    // The ten on their way break and nine more try, or a few more where an answer still came through in between
+    expect(proxy.refused()).toBeLessThan(30)
+    // The receiver ends every file as well, and is through with its folder before that is deleted
+    // (what PlainReceiver leaves out is only in its answer, so its files wait too)
+    await waitUntil(() => r.done.size + new Set(r.waiting).size === files.length, 8000)
+    if (plain) return
+    // Back again, every file continues
+    proxy.restore()
+    for (const { fileId, token } of res.files.filter((f) => f.outcome.kind === 'waiting')) {
+      const to = target('127.0.0.1', proxy.port, r.fingerprint)
+      const held = await queryOffset(to, res.sessionId, fileId, token)
+      if (held.kind !== 'held') throw new Error(`${fileId}: ${JSON.stringify(held)}`)
+      expect(await uploadFrom(to, res.sessionId, fileId, token, path, held.offset)).toEqual({ kind: 'done' })
+    }
+    expect(r.done.size).toBe(files.length)
+  }, 15_000)
+
+  test('a file that starts when the receiver already waits is not refused for good: it waits and continues too (AC-06)', async () => {
+    let ahead = 0
+    const sessions = new SessionManager({ now: () => Date.now() + ahead, idleTimeoutMs: 10_000 })
+    const arriving = new Set<string>()
+    const r = await startReceiver({
+      sessions,
+      onProgress: (id) => {
+        if (arriving.add(id).size < 10 || ahead > 0) return
+        // The receiver has heard nothing for its idle timeout; the connection is there again right away
+        ahead = 11_000
+        sessions.sweep()
+      }
+    })
+    const big = writeTemp('big.bin', randomBytes(16 * 1024 * 1024))
+    const small = writeTemp('small.bin', randomBytes(1000))
+    const files = Array.from({ length: 40 }, (_, i) => ({ id: `f${i}`, path: i < 10 ? big : small }))
+    const to = target('127.0.0.1', r.port, r.fingerprint)
+    const res = await sendFiles(to, SENDER, files)
+    if (res.kind !== 'stopped') throw new Error(`expected stopped, got ${JSON.stringify(res)}`)
+    expect(res.files.filter((f) => f.outcome.kind !== 'waiting')).toEqual([])
+    const { fileId, token } = res.files[10]
+    expect(await queryOffset(to, res.sessionId, fileId, token)).toEqual({ kind: 'held', offset: 0 })
+    expect(await uploadFrom(to, res.sessionId, fileId, token, small, 0)).toEqual({ kind: 'done' })
+  })
+})
 
 describe('with a peer that does not resume (transfer-chat::REQ-015)', () => {
   test('a plain transfer whose connection breaks fails as interrupted and its temporary file is deleted', async () => {
