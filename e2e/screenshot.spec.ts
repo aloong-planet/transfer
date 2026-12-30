@@ -1,4 +1,4 @@
-// e2e: the Shortcut section of Settings (spec screenshot, screenshot::REQ-001/AC-05).
+// e2e: the screenshot shortcut's row in Settings (spec screenshot, screenshot::REQ-001/AC-05).
 //
 // Guards the one wiring only the renderer shows: the saved combination was refused at startup, and Settings says so from
 // the moment it opens, in both interface languages, until a combination that registers is set. The decision of when the

@@ -65,14 +65,14 @@ const updateButton = (page: Page): Locator => page.getByTestId('btn-update')
 const section = (page: Page): Locator => page.getByTestId('updates-section')
 const line = (page: Page): Locator => section(page).getByRole('status')
 const checkNow = (page: Page): Locator => section(page).getByRole('button', { name: /^(Check Now|立即检查)$/ })
-const autoCheck = (page: Page): Locator => section(page).getByRole('checkbox', { name: 'Check for updates automatically' })
+const autoCheck = (page: Page): Locator => section(page).getByRole('switch', { name: 'Check for updates automatically' })
 
 async function openSettings(page: Page): Promise<void> {
   await page.getByTestId('btn-settings').click()
   await expect(section(page)).toBeVisible()
 }
 async function closeSettings(page: Page): Promise<void> {
-  await page.getByTestId('settings').getByRole('button', { name: 'Cancel', exact: true }).click()
+  await page.getByTestId('settings').getByRole('button', { name: 'Close', exact: true }).click()
   await expect(page.getByTestId('settings')).toHaveCount(0)
 }
 
@@ -85,6 +85,9 @@ async function sectionInView(page: Page): Promise<boolean> {
 
 const smallestWindow = (): Promise<void> =>
   running!.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.setSize(640, 600))
+
+/** What Settings shows with this in `settings.json` is taller than the smallest window: a notice stands under the receive folder */
+const tallSettings = { language: 'en', receiveDirNotice: true }
 
 const DANGER = 'rgb(220, 38, 38)' // --danger in the light theme
 
@@ -195,6 +198,7 @@ test('Check for Updates… opens Settings at the Updates section, also without a
   test.skip(process.platform !== 'darwin', 'only macOS has this menu item')
   const choose = (): Promise<void> =>
     running!.evaluate(({ Menu }) => Menu.getApplicationMenu()!.getMenuItemById('checkForUpdates')!.click())
+  save('settings.json', tallSettings)
   script({ check: 'upToDate', holdCheck: true })
   const page = await launch()
   await smallestWindow()
@@ -264,6 +268,10 @@ test('with a file unfinished an install asks first (app-update::REQ-002, app-upd
   await openSettings(page)
   await expect(line(page)).toHaveText('Version 1.4.0 is ready to install')
   await section(page).getByRole('button', { name: 'Install Now' }).click()
+  // Esc closes Settings only while nothing lies over it (settings::REQ-003/AC-02)
+  await expect(dialog).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(page.getByTestId('settings')).toBeVisible()
   await dialog.getByRole('button', { name: 'Install and Restart' }).click()
   await expect(line(page)).toHaveText('Installing update…')
   await expect(section(page).getByRole('button', { name: 'Install Now' })).toBeDisabled()
@@ -271,6 +279,7 @@ test('with a file unfinished an install asks first (app-update::REQ-002, app-upd
 })
 
 test('a failed install opens Settings with the reason, and the next check offers it again (app-update::REQ-005/AC-03, app-update::REQ-005/AC-04)', async () => {
+  save('settings.json', tallSettings)
   script({ check: 'found', version: '1.4.0', installFails: true })
   const page = await launch()
   await smallestWindow()
@@ -290,7 +299,7 @@ test('a run from source never checks, and says so (app-update::REQ-006)', async 
   const { version } = JSON.parse(readFileSync(join(process.cwd(), 'package.json'), 'utf8')) as { version: string }
   const page = await launch({ scripted: false })
   await openSettings(page)
-  await expect(section(page)).toHaveText(`UpdatesCurrent version:${version}Updates are not checked when running from source.`)
+  await expect(section(page)).toHaveText(`UpdatesCurrent version${version} · Not checked when running from source`)
   await expect(section(page).locator('input, button')).toHaveCount(0)
   const item = await running!.evaluate(({ Menu }) => Menu.getApplicationMenu()!.getMenuItemById('checkForUpdates'))
   expect(item).toBeNull()
@@ -298,13 +307,14 @@ test('a run from source never checks, and says so (app-update::REQ-006)', async 
   expect(existsSync(file('last-run-version.json'))).toBe(false)
 })
 
-test('Settings taller than the window scrolls between its title and its buttons (app-update::REQ-003/AC-05)', async () => {
+test('Settings taller than the window scrolls under its title and its close button (app-update::REQ-003/AC-05)', async () => {
+  save('settings.json', tallSettings)
   script({ check: 'upToDate' })
   const page = await launch()
   await smallestWindow()
   await openSettings(page)
   const settings = page.getByTestId('settings')
-  const fixed = [settings.getByRole('heading'), settings.getByRole('button', { name: 'Save' })]
+  const fixed = [settings.getByRole('heading', { name: 'Settings' }), settings.getByRole('button', { name: 'Close' })]
   const places = async (): Promise<unknown[]> => Promise.all(fixed.map((part) => part.boundingBox()))
   const before = await places()
   const rows = page.getByTestId('settings-rows')

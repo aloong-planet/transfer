@@ -32,6 +32,6 @@ Not part of the design; do not implement.
   - App update (Not checked, Checking, Up to date, Check failed) and Update found (Downloading, Ready, Installing, Install failed): one choice between the two groups. They follow the check, the download and the install.
   - This copy: Downloaded, App Store, Run from source. It follows how the app was installed.
   - Files: None in progress, Being transferred. While files are in progress, Install Now asks first.
-  - Window: Default size, Smallest size. It is the size of the app's window.
+  - Window: Default size, Smallest size. It is the size of the app's window, drawn without its title bar.
 - The space around the app window is page chrome.
 - The Language select writes the interface language to the gallery's shared settings, so every other prototype page follows it. The page shows the language in effect; "Follow System" stays selectable, and the page never simulates a system language. The mode (light or dark) comes from the gallery's settings; this page has no control for it.

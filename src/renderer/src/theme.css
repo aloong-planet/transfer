@@ -45,12 +45,27 @@
   /* 阴影 */
   --shadow-sm: 0 1px 2px rgba(20, 22, 26, 0.04);
   --shadow-md: 0 4px 16px -6px rgba(20, 22, 26, 0.12);
+  --shadow-lg: 0 24px 60px -16px rgba(20, 22, 26, 0.42), 0 2px 8px rgba(20, 22, 26, 0.1);
 
   /* 染色玻璃浮控(消息流「跳到最新」按钮):无描边,靠半透明紫底 + 背景模糊 + 柔影浮起 */
   --glass: rgba(138, 103, 171, 0.32);
   --glass-hover: rgba(138, 103, 171, 0.5);
   --glass-shadow: 0 4px 14px -5px rgba(138, 103, 171, 0.55);
   --glass-shadow-hover: 0 6px 18px -5px rgba(138, 103, 171, 0.7);
+
+  /* Settings: the switch while off, and the fills of the rows' icon tiles. Each fill is dark enough for a white icon,
+     so light and dark share one set; --on-fill is that white, and the switch's knob */
+  --switch-off: #c9cdd3;
+  --on-fill: #ffffff;
+  --knob-shadow: 0 1px 3px rgba(20, 22, 26, 0.3);
+  --tile-green: linear-gradient(180deg, #2cab69, #178a4e);
+  --tile-blue: linear-gradient(180deg, #4a96f7, #1f73e8);
+  --tile-violet: linear-gradient(180deg, #a07cc6, #805ba6);
+  --tile-amber: linear-gradient(180deg, #dd8a2a, #bd6812);
+  --tile-indigo: linear-gradient(180deg, #7387ea, #4d62cf);
+  --tile-teal: linear-gradient(180deg, #2a9ea6, #127a84);
+  --tile-slate: linear-gradient(180deg, #8c939e, #69707b);
+  --tile-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.32), 0 1px 2px rgba(20, 22, 26, 0.18);
 }
 
 /* ── 系统偏好深色 ── */
@@ -88,11 +103,24 @@
 
     --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.3);
     --shadow-md: 0 6px 20px -8px rgba(0, 0, 0, 0.5);
+    --shadow-lg: 0 24px 60px -12px rgba(0, 0, 0, 0.8);
 
     --glass: rgba(160, 132, 199, 0.38);
     --glass-hover: rgba(160, 132, 199, 0.54);
     --glass-shadow: 0 4px 14px -5px rgba(0, 0, 0, 0.6);
     --glass-shadow-hover: 0 6px 18px -5px rgba(0, 0, 0, 0.75);
+
+    --switch-off: #4a4e55;
+    --on-fill: #ffffff;
+    --knob-shadow: 0 1px 3px rgba(20, 22, 26, 0.3);
+    --tile-green: linear-gradient(180deg, #2cab69, #178a4e);
+    --tile-blue: linear-gradient(180deg, #4a96f7, #1f73e8);
+    --tile-violet: linear-gradient(180deg, #a07cc6, #805ba6);
+    --tile-amber: linear-gradient(180deg, #dd8a2a, #bd6812);
+    --tile-indigo: linear-gradient(180deg, #7387ea, #4d62cf);
+    --tile-teal: linear-gradient(180deg, #2a9ea6, #127a84);
+    --tile-slate: linear-gradient(180deg, #8c939e, #69707b);
+    --tile-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.32), 0 1px 2px rgba(20, 22, 26, 0.18);
   }
 }
 
@@ -124,10 +152,23 @@
   --track: rgba(20, 22, 26, 0.09);
   --shadow-sm: 0 1px 2px rgba(20, 22, 26, 0.04);
   --shadow-md: 0 4px 16px -6px rgba(20, 22, 26, 0.12);
+  --shadow-lg: 0 24px 60px -16px rgba(20, 22, 26, 0.42), 0 2px 8px rgba(20, 22, 26, 0.1);
   --glass: rgba(138, 103, 171, 0.32);
   --glass-hover: rgba(138, 103, 171, 0.5);
   --glass-shadow: 0 4px 14px -5px rgba(138, 103, 171, 0.55);
   --glass-shadow-hover: 0 6px 18px -5px rgba(138, 103, 171, 0.7);
+
+  --switch-off: #c9cdd3;
+  --on-fill: #ffffff;
+  --knob-shadow: 0 1px 3px rgba(20, 22, 26, 0.3);
+  --tile-green: linear-gradient(180deg, #2cab69, #178a4e);
+  --tile-blue: linear-gradient(180deg, #4a96f7, #1f73e8);
+  --tile-violet: linear-gradient(180deg, #a07cc6, #805ba6);
+  --tile-amber: linear-gradient(180deg, #dd8a2a, #bd6812);
+  --tile-indigo: linear-gradient(180deg, #7387ea, #4d62cf);
+  --tile-teal: linear-gradient(180deg, #2a9ea6, #127a84);
+  --tile-slate: linear-gradient(180deg, #8c939e, #69707b);
+  --tile-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.32), 0 1px 2px rgba(20, 22, 26, 0.18);
 }
 
 :root[data-theme='dark'] {
@@ -157,10 +198,23 @@
   --track: rgba(255, 255, 255, 0.1);
   --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.3);
   --shadow-md: 0 6px 20px -8px rgba(0, 0, 0, 0.5);
+  --shadow-lg: 0 24px 60px -12px rgba(0, 0, 0, 0.8);
   --glass: rgba(160, 132, 199, 0.38);
   --glass-hover: rgba(160, 132, 199, 0.54);
   --glass-shadow: 0 4px 14px -5px rgba(0, 0, 0, 0.6);
   --glass-shadow-hover: 0 6px 18px -5px rgba(0, 0, 0, 0.75);
+
+  --switch-off: #4a4e55;
+  --on-fill: #ffffff;
+  --knob-shadow: 0 1px 3px rgba(20, 22, 26, 0.3);
+  --tile-green: linear-gradient(180deg, #2cab69, #178a4e);
+  --tile-blue: linear-gradient(180deg, #4a96f7, #1f73e8);
+  --tile-violet: linear-gradient(180deg, #a07cc6, #805ba6);
+  --tile-amber: linear-gradient(180deg, #dd8a2a, #bd6812);
+  --tile-indigo: linear-gradient(180deg, #7387ea, #4d62cf);
+  --tile-teal: linear-gradient(180deg, #2a9ea6, #127a84);
+  --tile-slate: linear-gradient(180deg, #8c939e, #69707b);
+  --tile-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.32), 0 1px 2px rgba(20, 22, 26, 0.18);
 }
 
 html,
@@ -272,6 +326,62 @@ body {
 .tf-link-btn-warn:hover {
   color: var(--warn);
 }
+/* ── Settings (Settings.tsx) ── */
+.tf-set button,
+.tf-set select,
+.tf-set input {
+  font-family: inherit;
+}
+.tf-set :focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.tf-set-row:not(:last-child) > .tf-set-row-main {
+  border-bottom: 1px solid var(--line);
+}
+.tf-set-tile {
+  color: var(--on-fill);
+  box-shadow: var(--tile-shadow);
+}
+/* A number field without its step buttons, which would push the centred number aside */
+.tf-set-number {
+  appearance: textfield;
+}
+.tf-set-number::-webkit-inner-spin-button {
+  display: none;
+}
+/* A setting that is on or off and takes effect at once */
+.tf-switch {
+  appearance: none;
+  flex: none;
+  width: 38px;
+  height: 22px;
+  margin: 0;
+  border-radius: 11px;
+  background: var(--switch-off);
+  cursor: pointer;
+  transition: background 0.15s ease;
+}
+.tf-switch::before {
+  content: '';
+  display: block;
+  width: 18px;
+  height: 18px;
+  margin: 2px;
+  border-radius: 50%;
+  background: var(--on-fill);
+  box-shadow: var(--knob-shadow);
+  transition: transform 0.15s ease;
+}
+.tf-switch:checked {
+  background: var(--accent);
+}
+.tf-switch:checked::before {
+  transform: translateX(16px);
+}
+.tf-switch:hover {
+  filter: brightness(0.96);
+}
 /* The update button at the top of the sidebar (app-update::REQ-001): a filled circle in the accent colour, its glyph in the
  * card colour. The circle's colours are here because the hover of the button around it changes one of them; its geometry
  * stays with the component (App.tsx, updateDot). */
@@ -311,7 +421,8 @@ body {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  * {
+  *,
+  *::before {
     transition: none !important;
     animation: none !important;
   }

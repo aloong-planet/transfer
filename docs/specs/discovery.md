@@ -44,8 +44,8 @@
 
 ### discovery::REQ-002 The offline-retention setting
 
-- discovery::REQ-002/AC-01: Settings has a 离线设备保留: / Keep offline devices: selector, in the 设备发现 / Device Discovery section, for how long an offline device stays in the list. Its choices, in order, are 10 分钟 / 30 分钟 / 1 小时 / 6 小时 / 12 小时 / 1 天 / 从不 (10 minutes / 30 minutes / 1 hour / 6 hours / 12 hours / 1 day / Never), and 1 hour is the default. A full list can drop an offline device sooner (discovery::REQ-006/AC-02).
-- discovery::REQ-002/AC-02: A choice applies at once, without Save, and 取消 / Cancel does not revert it.
+- discovery::REQ-002/AC-01: Settings has a 离线设备保留 / Keep offline devices selector, with the hint 超过这个时间就从设备列表移除 / Removed from the device list after this long, for how long an offline device stays in the list. Its choices, in order, are 10 分钟 / 30 分钟 / 1 小时 / 6 小时 / 12 小时 / 1 天 / 从不 (10 minutes / 30 minutes / 1 hour / 6 hours / 12 hours / 1 day / Never), and 1 hour is the default. A full list can drop an offline device sooner (discovery::REQ-006/AC-02).
+- discovery::REQ-002/AC-02: A choice applies at once, to the devices already offline as well.
 - discovery::REQ-002/AC-03: The choice is stored in `settings.json` as `offlineKeepMinutes`, in whole minutes, 0 meaning never; a missing or invalid stored value counts as 60.
 
 ### discovery::REQ-003 Transfers are encrypted

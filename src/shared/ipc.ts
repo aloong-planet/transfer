@@ -236,7 +236,7 @@ export interface AutoAcceptSettings {
   maxBytes: number
 }
 
-/** 接收文件夹的当前状态(设置页「存储」分区展示用) */
+/** 接收文件夹的当前状态(设置页「接收文件夹」一行展示用) */
 export interface ReceiveDirInfo {
   /**
    * 当前接收文件夹的**展示路径**——已解开符号链接。

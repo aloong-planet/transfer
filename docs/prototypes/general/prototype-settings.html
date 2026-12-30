@@ -34,9 +34,9 @@
   body { margin: 0 }
   .page { box-sizing: border-box; min-height: 100vh; padding: 24px 24px 130px; display: flex; justify-content: center;
     align-items: flex-start; background: var(--pg-bg) }
-  /* The app's default window size, and the smallest the user can make it */
-  .page > .win { width: 900px; height: 640px; flex: none; border-radius: 10px }
-  .page > .win.min { width: 640px; height: 600px }
+  /* The app's default window, 900×640, and the smallest the user can make it, 640×600, each without the title bar's 28 */
+  .page > .win { width: 900px; height: 612px; flex: none; border-radius: 10px }
+  .page > .win.min { width: 640px; height: 572px }
 
   /* The conversation behind the dialog: context only, the mask dims and blurs it */
   .main { flex: 1; display: flex; flex-direction: column; align-items: flex-start; gap: 9px; padding: 16px 18px }
@@ -45,19 +45,19 @@
 
   /* ── The dialog: the title's line stays, the groups under it scroll when the window is too short for them ── */
   /* 560 leaves room on both sides in the main window at its narrowest (640) */
-  .set{width:560px;max-height:calc(100% - 24px);box-sizing:border-box;display:flex;flex-direction:column;
+  .set{width:560px;max-height:calc(100% - 12px);box-sizing:border-box;display:flex;flex-direction:column;
     background:var(--bg);color:var(--ink);border:1px solid var(--line);border-radius:16px;box-shadow:var(--dialog-shadow)}
-  .set-head{flex:none;display:flex;align-items:center;justify-content:space-between;padding:13px 22px 9px 24px}
+  .set-head{flex:none;display:flex;align-items:center;justify-content:space-between;padding:12px 22px 8px 24px}
   .set-head h3{margin:0;font-size:17px;line-height:28px;font-weight:680}
   /* The button's box ends 6px outside the boxes below, so that its cross lines up with their edge */
   .x{width:28px;height:28px;margin-right:-6px;padding:0;border:none;border-radius:8px;display:grid;place-items:center;
     background:none;color:var(--ink-2);cursor:pointer}
   .x:hover{background:var(--hover);color:var(--ink)}
   /* The scrollbar's 9px come out of the right padding, so the boxes keep one width with and without it */
-  .set-body{min-height:0;overflow-y:auto;scrollbar-gutter:stable;padding:0 12px 18px 21px}
+  .set-body{min-height:0;overflow-y:auto;scrollbar-gutter:stable;padding:0 12px 14px 21px}
 
   /* ── Groups of rows. The dialog is the grey ground and each box is white on it ── */
-  .gh{margin:13px 2px 7px;font-size:13px;line-height:18px;font-weight:650}
+  .gh{margin:12px 2px 7px;font-size:13px;line-height:18px;font-weight:650}
   .gh:first-child{margin-top:0}
   .group{background:var(--card);border:1px solid var(--line);border-radius:12px;overflow:hidden}
   .gr{display:flex;align-items:center;gap:12px;padding-left:14px}
@@ -93,10 +93,10 @@
     background:var(--card);color:var(--ink);font-size:12.5px;font-weight:500}
   .win .num{width:72px;padding:0 6px;text-align:center;appearance:textfield}
   .num::-webkit-inner-spin-button{display:none}
-  .selw{position:relative;width:124px;color:var(--ink-2)}
+  .selw{position:relative;width:132px;color:var(--ink-2)}
   .win .sel{appearance:none;width:100%;padding:0 26px 0 11px;cursor:pointer}
   .selw svg{position:absolute;right:9px;top:7px;pointer-events:none}
-  .win .rec{width:124px;padding:0 6px;text-align:center;font-weight:600;cursor:pointer}
+  .win .rec{width:132px;padding:0 6px;text-align:center;font-weight:600;cursor:pointer}
   .win .rec.on{border-color:var(--accent);color:var(--accent);font-weight:500}
   .btn{padding:0 12px;white-space:nowrap;cursor:pointer}
   .btn:hover:not(:disabled),.sel:hover,.rec:hover{filter:brightness(.96)}

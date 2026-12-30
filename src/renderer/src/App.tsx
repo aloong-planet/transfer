@@ -9,12 +9,10 @@ import type { RemoteDevice } from '@shared/types'
 import { isImageFile } from '@shared/ipc'
 import { pickImageItemIndices } from '@shared/clipboard-image'
 import { atMostEvery } from '@shared/at-most-every'
-import { eventToAccelerator, acceleratorRejectReason } from '@shared/accelerator'
 import { addUnread, removeUnread, shouldCountUnread, totalUnread } from '@shared/unread'
-import { OFFLINE_KEEP_PRESETS } from '@shared/offline-keep'
 import { isTerminal, isTransferring, canRespond, canResend } from '@shared/message'
 import type { ErrorReason } from '@shared/message'
-import { isUpdateInFlight, updateAction, updateLineText, type UpdateState } from '@shared/update'
+import { isUpdateInFlight, type UpdateState } from '@shared/update'
 import { failedLabelKey } from '@shared/i18n/failed-label'
 import { regionFormatFromSearch, regionFormats, type RegionFormats } from '@shared/i18n/region-format'
 import type {
@@ -22,13 +20,11 @@ import type {
   UiMessage,
   AutoAcceptSettings,
   ProgressPayload,
-  PreparingPayload,
-  ReceiveDirInfo,
-  UpdatesView,
-  LangPref
+  PreparingPayload
 } from '@shared/ipc'
 import { ErrorBoundary } from './ErrorBoundary'
 import { useI18n } from './i18n'
+import { modalMask, SettingsDialog } from './Settings'
 import { useUpdates, useUpdatesRequest } from './use-updates'
 import type { TFn } from '@shared/i18n/t'
 import type { TKey } from '@shared/i18n/dict'
@@ -40,8 +36,6 @@ import {
   CameraIcon,
   PaperclipIcon,
   InboxIcon,
-  FolderOpenIcon,
-  TriangleAlertIcon,
   FileImageIcon,
   FileVideoIcon,
   FileAudioIcon,
@@ -152,10 +146,10 @@ export function App(): JSX.Element {
       setUpdatesRequest((n) => n + 1)
     }, [])
   )
-  const closeSettings = (): void => {
+  const closeSettings = useCallback((): void => {
     setShowSettings(false)
     setUpdatesRequest(0)
-  }
+  }, [])
   /** The confirmation before an install that would interrupt files (app-update::REQ-002) */
   const [confirmingInstall, setConfirmingInstall] = useState(false)
   const installUpdate = async (): Promise<void> => {
@@ -339,18 +333,19 @@ export function App(): JSX.Element {
         </ErrorBoundary>
       </div>
       {showSettings && (
-        <SettingsModal
-          value={auto}
+        <SettingsDialog
+          autoAccept={auto}
           updates={updates}
           updatesRequest={updatesRequest}
+          covered={confirmingInstall}
+          onSetAutoAccept={(s) => {
+            // Shown at once; main takes the same values
+            setAuto((shown) => ({ ...shown, ...s }))
+            void window.transfer.setAutoAccept(s)
+          }}
           onSetAutoCheck={setAutoCheck}
           onInstallUpdate={installUpdate}
           onClose={closeSettings}
-          onSave={async (s) => {
-            const next = await window.transfer.setAutoAccept(s)
-            setAuto(next)
-            closeSettings()
-          }}
         />
       )}
       {confirmingInstall && (
@@ -1378,111 +1373,6 @@ function ImageThumb({ msg }: { msg: UiMessage }): JSX.Element {
 }
 
 /**
- * 截图快捷键录制:显示当前键;点输入框进"按下快捷键…"态,捕获组合键。
- * 捕获到合法 accelerator 即调 setShortcut 立即生效(成功即显示,失败红字提示,无需额外保存)。
- * Esc / 失焦退出录制,不改键。
- * When the system refused the saved combination at startup (another application holds it), Settings shows the notice
- * of a refused change from the moment it opens, until a combination that registers is set; a message the section
- * shows itself (the choosing guidance, a refused change) takes its place meanwhile (screenshot::REQ-001/AC-05).
- */
-function ShortcutRecorder(): JSX.Element {
-  const { t } = useI18n()
-  const [accel, setAccel] = useState<string | null>(null) // 当前生效的键(null=加载中)
-  const [recording, setRecording] = useState(false)
-  const [hint, setHint] = useState<string | null>(null) // 提示(录制引导 / 冲突 / 非法)
-  const [hintErr, setHintErr] = useState(false) // hint 是否红字(错误)
-  const [conflict, setConflict] = useState(false) // the system refused the saved combination at startup
-
-  useEffect(() => {
-    window.transfer.getShortcut().then((s) => {
-      setAccel(s.accel)
-      setConflict(s.conflict)
-    })
-  }, [])
-
-  const onKeyDown = (e: React.KeyboardEvent): void => {
-    if (!recording) return
-    e.preventDefault()
-    e.stopPropagation()
-    if (e.key === 'Escape') {
-      setRecording(false)
-      setHint(null)
-      return
-    }
-    const info = {
-      ctrlKey: e.ctrlKey,
-      metaKey: e.metaKey,
-      altKey: e.altKey,
-      shiftKey: e.shiftKey,
-      key: e.key
-    }
-    const next = eventToAccelerator(info)
-    if (!next) {
-      // 未构成合法快捷键:给引导,继续等
-      const reason = acceleratorRejectReason(info)
-      setHintErr(false)
-      setHint(
-        reason === 'need-modifier'
-          ? t('shortcut.hintNeedModifier')
-          : reason === 'unsupported'
-            ? t('shortcut.hintUnsupported')
-            : t('shortcut.hintContinue')
-      )
-      return
-    }
-    // 合法 → 立即试生效
-    setRecording(false)
-    setHint(t('shortcut.saving'))
-    setHintErr(false)
-    window.transfer.setShortcut(next).then((r) => {
-      if (r.ok) {
-        setAccel(r.accel)
-        setConflict(false)
-        setHint(null)
-      } else {
-        setHintErr(true)
-        setHint(r.reason === 'conflict' ? t('shortcut.errConflict') : t('shortcut.errInvalid'))
-      }
-    })
-  }
-
-  const showConflict = hint === null && conflict
-  const shownHint = showConflict ? t('shortcut.errConflict') : hint
-  const shownHintErr = showConflict || hintErr
-
-  return (
-    <div style={S.settingRow}>
-      <span style={{ flexShrink: 0 }}>{t('shortcut.captureLabel')}</span>
-      <button
-        className="tf-btn"
-        style={{ ...S.shortcutBox, ...(recording ? S.shortcutBoxRec : {}) }}
-        onClick={() => {
-          setRecording(true)
-          setHint(t('shortcut.recordGuideEsc'))
-          setHintErr(false)
-        }}
-        onKeyDown={onKeyDown}
-        onBlur={() => {
-          // 仅在"仍处录制态"时因失焦取消(清引导提示);已捕获后 setShortcut 的
-          // 成功/冲突结果不能被 blur 清掉(捕获时已 setRecording(false),故用它区分)。
-          if (recording) {
-            setRecording(false)
-            setHint(null)
-          }
-        }}
-      >
-        {recording ? t('shortcut.recordGuide') : (accel ?? '…')}
-      </button>
-      {shownHint && (
-        <span style={{ ...S.shortcutHint, color: shownHintErr ? 'var(--danger)' : 'var(--muted)' }}>
-          {shownHint}
-        </span>
-      )}
-    </div>
-  )
-}
-
-/**
  * The update button (app-update::REQ-001): there while an update is on its way, and a button only once it can be installed.
  */
 function UpdateButton(props: { update: UpdateState; onInstall: () => void }): JSX.Element | null {
@@ -1548,7 +1438,7 @@ function ProgressRing(props: { percent: number }): JSX.Element {
 function InstallConfirm(props: { onCancel: () => void; onInstall: () => void }): JSX.Element {
   const { t } = useI18n()
   return (
-    <div style={S.modalMask} data-testid="install-confirm-mask" onClick={props.onCancel}>
+    <div style={modalMask} data-testid="install-confirm-mask" onClick={props.onCancel}>
       <div
         role="alertdialog"
         aria-modal
@@ -1569,247 +1459,6 @@ function InstallConfirm(props: { onCancel: () => void; onInstall: () => void }):
           </button>
           <button onClick={props.onInstall} style={{ ...S.btn, ...S.btnPrimary }}>
             {t('update.confirm.install')}
-          </button>
-        </div>
-      </div>
-    </div>
-  )
-}
-
-/** The Updates section of Settings (app-update::REQ-003, app-update::REQ-004, app-update::REQ-006). All of it takes effect at once, without Save */
-function UpdatesSection(props: {
-  updates: UpdatesView
-  onSetAutoCheck: (on: boolean) => void
-  onInstall: () => void
-}): JSX.Element {
-  const { t } = useI18n()
-  const { copy, version, autoCheck, state } = props.updates
-  const { action, enabled } = updateAction(state.phase)
-  const line = updateLineText(props.updates)
-  return (
-    <section data-testid="updates-section">
-      <div style={S.settingSectionTitle}>{t('settings.sectionUpdates')}</div>
-      {copy === 'self' && (
-        <>
-          <label style={S.settingRow}>
-            <input type="checkbox" checked={autoCheck} onChange={(e) => props.onSetAutoCheck(e.target.checked)} />
-            {t('settings.update.auto')}
-          </label>
-          <div style={S.langHint}>{t('settings.update.autoHint')}</div>
-        </>
-      )}
-      <div style={S.settingRow}>
-        <span>{t('settings.update.currentVersion')}</span>
-        <span style={{ fontVariantNumeric: 'tabular-nums' }}>{version}</span>
-      </div>
-      {copy === 'self' && (
-        <div style={{ ...S.receiveDirActions, alignItems: 'baseline' }}>
-          <button
-            className="tf-link-btn"
-            style={{ flexShrink: 0 }}
-            disabled={!enabled}
-            onClick={() => (action === 'install' ? props.onInstall() : void window.transfer.checkForUpdates())}
-          >
-            {action === 'install' ? t('settings.update.installNow') : t('settings.update.checkNow')}
-          </button>
-          <span role="status" style={{ fontSize: 12, color: line?.danger ? 'var(--danger)' : 'var(--ink-2)' }}>
-            {line && t(line.key, line.version === undefined ? undefined : { version: line.version })}
-          </span>
-        </div>
-      )}
-      {copy === 'store' && <div style={S.langHint}>{t('settings.update.byStore')}</div>}
-      {copy === 'source' && <div style={S.langHint}>{t('settings.update.fromSource')}</div>}
-    </section>
-  )
-}
-
-function SettingsModal(props: {
-  value: AutoAcceptSettings
-  updates: UpdatesView | null
-  /** A change asks for the Updates section to be scrolled into view; 0: Settings was opened as usual */
-  updatesRequest: number
-  onSetAutoCheck: (on: boolean) => void
-  onInstallUpdate: () => void
-  onClose: () => void
-  onSave: (s: Partial<AutoAcceptSettings>) => void
-}): JSX.Element {
-  const { t, pref: langPref, setPref: setLangPref } = useI18n()
-  const [enabled, setEnabled] = useState(props.value.enabled)
-  const [mb, setMb] = useState(Math.round(props.value.maxBytes / (1024 * 1024)))
-  const [recvDir, setRecvDir] = useState<ReceiveDirInfo | null>(null)
-  /** 刚改过接收文件夹 → 提示旧文件仍在原处。只在本次开着设置页期间显示,不持久化 */
-  const [justMoved, setJustMoved] = useState(false)
-  const [offlineKeep, setOfflineKeep] = useState<number | null>(null)
-  useEffect(() => {
-    window.transfer.getReceiveDir().then(setRecvDir)
-    window.transfer.getOfflineKeep().then(setOfflineKeep)
-  }, [])
-  // The Updates section is the last one, so the end of the rows shows it. Again once the receive folder is known: its
-  // notice makes the rows above taller.
-  const rowsRef = useRef<HTMLDivElement | null>(null)
-  const rowsComplete = recvDir !== null && props.updates !== null
-  useLayoutEffect(() => {
-    const rows = rowsRef.current
-    if (props.updatesRequest > 0 && rows) rows.scrollTop = rows.scrollHeight
-  }, [props.updatesRequest, rowsComplete])
-  return (
-    <div style={S.modalMask} onClick={props.onClose}>
-      <div style={S.settings} data-testid="settings" onClick={(e) => e.stopPropagation()}>
-        <h3 style={S.settingsTitle}>{t('settings.title')}</h3>
-
-        <div ref={rowsRef} style={S.settingsRows} data-testid="settings-rows">
-          <div style={{ ...S.settingSectionTitle, marginTop: 0 }}>{t('settings.sectionReceive')}</div>
-          <label style={S.settingRow}>
-            <input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} />
-            {t('settings.autoAcceptLabel')}
-          </label>
-          <label style={{ ...S.settingRow, opacity: enabled ? 1 : 0.5 }}>
-            {t('settings.maxSizeLabel')}
-            <input
-              type="number"
-              value={mb}
-              disabled={!enabled}
-              onChange={(e) => setMb(Math.max(0, Number(e.target.value)))}
-              style={S.numInput}
-            />
-            MB
-          </label>
-
-          <div style={S.settingSectionTitle}>{t('settings.sectionStorage')}</div>
-          <div style={S.storageRow}>
-            <span style={S.storageLabel}>{t('settings.receiveDirLabel')}</span>
-            {/*
-              <bdi> 隔离文本方向。外层 storagePath 是 direction:rtl —— 那是为了让省略号落在
-              **左边**(路径太长时省掉前缀、保留末尾的文件夹名,信息量在末尾)。代价是开头的 "/"
-              属中性字符,会被双向算法重排到末尾,显示成 "Users/me/Downloads/"。
-              包一层 bdi 让路径自成左到右段落,截断仍归外层管。
-              改成整体左到右不行:省略号会跟着跑到右边,把末尾文件夹名截掉。
-            */}
-            <span style={S.storagePath} title={recvDir?.path ?? ''}>
-              <bdi>{recvDir?.path ?? '…'}</bdi>
-            </span>
-            <button
-              className="tf-icon-btn"
-              data-testid="btn-open-receive-dir"
-              style={S.storageIconBtn}
-              title={t('settings.openFolderTitle')}
-              onClick={() => window.transfer.openReceiveDir()}
-            >
-              <FolderOpenIcon size={15} />
-            </button>
-          </div>
-          {/*
-            三个操作都**立即生效**,不跟随本页的「保存」——与同页的语言、离线设备保留一致。
-            「保存」只管自动接收开关与大小上限。
-          */}
-          <div style={S.receiveDirActions}>
-            <button
-              className="tf-link-btn"
-              data-testid="btn-change-receive-dir"
-              onClick={async () => {
-                // changed 由 main 判定:只有它同时看得到改动前后的选择。
-                // 在这儿比较展示路径也能得出近似答案,但那是第二处判定,会与 main 的口径漂移。
-                const { info, changed } = await window.transfer.pickReceiveDir()
-                setRecvDir(info)
-                setJustMoved(changed)
-              }}
-            >
-              {t('settings.receiveDir.change')}
-            </button>
-            {/* 已经是默认目录时不出现:那个按钮点了什么也不会发生 */}
-            {recvDir && !recvDir.isDefault && (
-              <button
-                className="tf-link-btn"
-                data-testid="btn-reset-receive-dir"
-                onClick={async () => {
-                  setRecvDir(await window.transfer.resetReceiveDir())
-                  setJustMoved(false)
-                }}
-              >
-                {t('settings.receiveDir.reset')}
-              </button>
-            )}
-          </div>
-          {recvDir?.notice && (
-            <div style={S.receiveDirNotice} data-testid="receive-dir-notice">
-              <TriangleAlertIcon size={14} />
-              <div>
-                <div style={S.receiveDirNoticeTitle}>{t('settings.receiveDir.noticeTitle')}</div>
-                <div style={S.receiveDirNoticeBody}>{t('settings.receiveDir.noticeBody')}</div>
-                <button
-                  className="tf-link-btn tf-link-btn-warn"
-                  data-testid="btn-dismiss-receive-dir-notice"
-                  style={S.receiveDirDismiss}
-                  onClick={async () => setRecvDir(await window.transfer.dismissReceiveDirNotice())}
-                >
-                  {t('settings.receiveDir.dismiss')}
-                </button>
-              </div>
-            </div>
-          )}
-          {justMoved && (
-            <div style={S.receiveDirMoved} data-testid="receive-dir-moved">
-              {t('settings.receiveDir.movedNote')}
-            </div>
-          )}
-
-          <div style={S.settingSectionTitle}>{t('settings.sectionShortcut')}</div>
-          <ShortcutRecorder />
-
-          <div style={S.settingSectionTitle}>{t('settings.sectionDiscovery')}</div>
-          <div style={S.settingRow}>
-            <span style={S.storageLabel}>{t('settings.offlineKeepLabel')}</span>
-            <select
-              value={offlineKeep ?? ''}
-              disabled={offlineKeep === null}
-              onChange={(e) => {
-                const minutes = Number(e.target.value)
-                setOfflineKeep(minutes)
-                void window.transfer.setOfflineKeep(minutes).then(setOfflineKeep)
-              }}
-              style={S.langSelect}
-            >
-              {OFFLINE_KEEP_PRESETS.map((p) => (
-                <option key={p.minutes} value={p.minutes}>
-                  {t(p.labelKey as TKey)}
-                </option>
-              ))}
-            </select>
-          </div>
-          <div style={S.langHint}>{t('settings.offlineKeepHint')}</div>
-
-          <div style={S.settingSectionTitle}>{t('settings.sectionLanguage')}</div>
-          <div style={S.settingRow}>
-            <select
-              value={langPref}
-              onChange={(e) => setLangPref(e.target.value as LangPref)}
-              style={S.langSelect}
-            >
-              <option value="system">{t('settings.lang.system')}</option>
-              <option value="zh">{t('settings.lang.zh')}</option>
-              <option value="en">{t('settings.lang.en')}</option>
-            </select>
-          </div>
-          {langPref === 'system' && <div style={S.langHint}>{t('settings.lang.systemHint')}</div>}
-
-          {props.updates && (
-            <UpdatesSection
-              updates={props.updates}
-              onSetAutoCheck={props.onSetAutoCheck}
-              onInstall={props.onInstallUpdate}
-            />
-          )}
-        </div>
-
-        <div style={{ ...S.modalActions, padding: '0 24px' }}>
-          <button onClick={props.onClose} style={S.btn}>
-            {t('common.cancel')}
-          </button>
-          <button
-            onClick={() => props.onSave({ enabled, maxBytes: mb * 1024 * 1024 })}
-            style={{ ...S.btn, ...S.btnPrimary }}
-          >
-            {t('common.save')}
           </button>
         </div>
       </div>
@@ -2031,39 +1680,10 @@ const S: Record<string, React.CSSProperties> = {
   inputIconBtn: { width: 34, height: 34, border: 'none', background: 'none', cursor: 'pointer', opacity: 0.55, display: 'grid', placeItems: 'center', padding: 0, color: 'var(--ink)', flexShrink: 0 },
   textarea: { flex: 1, border: '1px solid var(--line-strong)', borderRadius: 10, padding: '8px 12px', fontSize: 13, resize: 'none', fontFamily: 'inherit', maxHeight: 120, background: 'var(--bg)', color: 'var(--ink)', outline: 'none' },
   sendBtn: { width: 34, height: 34, border: 'none', borderRadius: '50%', background: 'var(--accent-soft)', color: 'var(--accent)', cursor: 'pointer', fontSize: 14, display: 'grid', placeItems: 'center', flexShrink: 0 },
-  // Above the full-size picture and its menu (2000, 2001): the application menu can open Settings over them
-  modalMask: { position: 'fixed', inset: 0, zIndex: 2002, background: 'rgba(0,0,0,0.4)', display: 'flex', alignItems: 'center', justifyContent: 'center', backdropFilter: 'blur(2px)' },
-  // Settings: the title and the buttons stay, the rows between them scroll (app-update::REQ-003/AC-05). The scrollbar's 9px
-  // come out of the rows' right padding and are kept free without a scrollbar too, so the rows never change their width.
-  settings: { background: 'var(--card)', color: 'var(--ink)', borderRadius: 14, padding: '24px 0', width: 430, maxHeight: 'calc(100% - 32px)', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', border: '1px solid var(--line)', boxShadow: 'var(--shadow-md)' },
-  settingsTitle: { margin: '0 0 16px', padding: '0 24px' },
-  settingsRows: { overflowY: 'auto', scrollbarGutter: 'stable', padding: '0 15px 0 24px', minHeight: 0 },
   modalActions: { display: 'flex', gap: 8, justifyContent: 'flex-end', marginTop: 16 },
   confirm: { background: 'var(--card)', color: 'var(--ink)', borderRadius: 14, padding: 24, width: 340, boxSizing: 'border-box', border: '1px solid var(--line)', boxShadow: 'var(--shadow-md)' },
   confirmTitle: { fontSize: 14, margin: '0 0 8px' },
   confirmBody: { margin: 0, lineHeight: 1.55, color: 'var(--ink-2)' },
-  settingRow: { display: 'flex', alignItems: 'center', gap: 8, margin: '10px 0', fontSize: 13 },
-  settingSectionTitle: { fontSize: 12, fontWeight: 600, color: 'var(--muted)', letterSpacing: '0.03em', margin: '16px 0 4px' },
-  storageRow: { display: 'flex', alignItems: 'center', gap: 6, margin: '8px 0', fontSize: 12 },
-  storageLabel: { flexShrink: 0, color: 'var(--ink)' },
-  storagePath: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: 'var(--muted)', direction: 'rtl', textAlign: 'left' },
-  // 同 iconBtn:background 归 .tf-icon-btn 管
-  storageIconBtn: { flexShrink: 0, border: 'none', cursor: 'pointer', color: 'var(--muted)', width: 22, height: 22, borderRadius: 6, padding: 0, display: 'grid', placeItems: 'center' },
-  // 接收文件夹的操作行与两个提示块。**不缩进**,左对齐到弹层内边距——与同页的 langHint 一致;
-  // 标签宽度随语言变(中文「接收文件夹:」比英文 "Receive folder:" 窄),固定 px 缩进必错位。
-  // 颜色与交互态归 .tf-link-btn(见 theme.css),这里只管几何。
-  receiveDirActions: { display: 'flex', gap: 14, margin: '-2px 0 4px' },
-  receiveDirNotice: { display: 'flex', gap: 7, margin: '6px 0 4px', padding: '8px 10px', borderRadius: 7, background: 'var(--warn-soft)', border: '1px solid var(--warn)', color: 'var(--warn)' },
-  receiveDirNoticeTitle: { fontSize: 12, fontWeight: 600 },
-  receiveDirNoticeBody: { fontSize: 11.5, marginTop: 2, opacity: 0.92, lineHeight: 1.45 },
-  receiveDirDismiss: { marginTop: 5 },
-  receiveDirMoved: { margin: '6px 0 4px', padding: '8px 10px', borderRadius: 7, fontSize: 11.5, lineHeight: 1.45, background: 'var(--accent-soft)', color: 'var(--ink-2)' },
-  shortcutBox: { minWidth: 120, padding: '4px 12px', border: '1px solid var(--line-strong)', borderRadius: 6, background: 'var(--bg)', color: 'var(--ink)', cursor: 'pointer', fontSize: 12, fontFamily: 'ui-monospace, monospace', textAlign: 'center' },
-  shortcutBoxRec: { borderColor: 'var(--accent)', color: 'var(--accent)' },
-  shortcutHint: { fontSize: 11, flex: 1, minWidth: 0 },
-  langSelect: { padding: '4px 10px', border: '1px solid var(--line-strong)', borderRadius: 6, background: 'var(--bg)', color: 'var(--ink)', cursor: 'pointer', fontSize: 12.5 },
-  langHint: { fontSize: 11, color: 'var(--muted)', margin: '-2px 0 4px' },
-  numInput: { width: 80, padding: '4px 8px', border: '1px solid var(--line-strong)', borderRadius: 6, background: 'var(--bg)', color: 'var(--ink)' },
   btn: { padding: '6px 16px', border: '1px solid var(--line-strong)', borderRadius: 8, background: 'var(--card)', color: 'var(--ink)', cursor: 'pointer', fontSize: 13 },
   btnPrimary: { border: '1px solid var(--accent-soft)', background: 'var(--accent-soft)', color: 'var(--accent)' }
 }

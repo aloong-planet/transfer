@@ -179,6 +179,17 @@ NSUnderlyingError=... NSPOSIXErrorDomain Code=163 "Launchd job spawn failed"
 两者的差别不只是签名:development profile 会登记设备、entitlement 的实际授予也可能不同,
 所以 `mas-dev` 上的绿**不能直接外推**到正式包。涉及权限边界的结论要在 TestFlight 上复核。
 
+### 接收文件夹:改了这块逻辑,就在沙盒包上手动核三条
+
+书签的保存与跨重启解析、容器符号链接的解析都要真实的沙盒容器,自动化测试里没有对应的用例。
+三条在 2026-08-23 的 Mac App Store 构建上都成立。
+
+| 验什么 | 怎么看 |
+|---|---|
+| 展示路径解开了容器符号链接 | 设置页「接收文件夹」下显示的是 `/Users/<me>/Downloads`,不是 `…/Containers/…` |
+| 系统选择器返回真实路径而非容器路径 | 选定后看 `settings.json` 里存下的值 |
+| 沙盒授权跨重启有效 | 选目录 → 退出 → 重启,目录没有被判失效退回。再抹掉存下的书签重启一次,这次必须退回默认并告知:不做这一步,选中一个沙盒本来就能写的目录会给出同样的绿 |
+
 ## 用 TestFlight 测正式版
 
 **没有"上传到 TestFlight"这个动作**:build 传到 App Store Connect 之后,自动出现在

@@ -15,7 +15,7 @@ import type { Lang } from './t'
 const zh = {
   // common:跨处复用的通用词
   'common.cancel': '取消',
-  'common.save': '保存',
+  'common.close': '关闭',
   'common.openFolder': '打开所在文件夹',
   'common.settings': '设置',
   'common.accept': '接收',
@@ -100,11 +100,11 @@ const zh = {
   // settings:设置弹窗
   'settings.title': '设置',
   'settings.sectionReceive': '接收',
-  'settings.autoAcceptLabel': '启用自动接收(文本消息始终自动接收)',
-  'settings.maxSizeLabel': '自动接收文件大小上限:',
-  'settings.sectionStorage': '存储',
+  'settings.autoAcceptLabel': '自动接收文件',
+  'settings.autoAcceptHint': '文本消息始终自动接收',
+  'settings.maxSizeLabel': '自动接收文件大小上限',
   // 从「文件:」改名而来:加了可选功能之后,得说清这是**接收**用的文件夹
-  'settings.receiveDirLabel': '接收文件夹:',
+  'settings.receiveDirLabel': '接收文件夹',
   'settings.openFolderTitle': '打开文件夹',
   'settings.receiveDir.change': '更改…',
   'settings.receiveDir.reset': '恢复默认',
@@ -113,13 +113,11 @@ const zh = {
   'settings.receiveDir.noticeBody':
     '之前选择的文件夹不可用(可能已被删除、改名,或所在磁盘已移除)。新收到的文件存到上面这个文件夹。',
   'settings.receiveDir.dismiss': '知道了',
-  'settings.sectionShortcut': '快捷键',
-  'settings.sectionDiscovery': '设备发现',
-  'settings.sectionLanguage': '语言',
+  'settings.sectionGeneral': '通用',
 
   // settings.offlineKeep:离线设备保留时长下拉
-  'settings.offlineKeepLabel': '离线设备保留:',
-  'settings.offlineKeepHint': '离线设备灰置底保留多久后从列表移除',
+  'settings.offlineKeepLabel': '离线设备保留',
+  'settings.offlineKeepHint': '超过这个时间就从设备列表移除',
   'settings.offlineKeep.min10': '10 分钟',
   'settings.offlineKeep.min30': '30 分钟',
   'settings.offlineKeep.hour1': '1 小时',
@@ -129,6 +127,7 @@ const zh = {
   'settings.offlineKeep.never': '从不',
 
   // settings.lang:语言选择器
+  'settings.languageLabel': '语言',
   'settings.lang.system': '跟随系统',
   'settings.lang.zh': '中文',
   'settings.lang.en': 'English',
@@ -137,8 +136,8 @@ const zh = {
   // settings.update: the Updates section of Settings (app-update::REQ-003, app-update::REQ-004, app-update::REQ-006)
   'settings.sectionUpdates': '更新',
   'settings.update.auto': '自动检查更新',
-  'settings.update.autoHint': '有新版本时在后台下载。下载完成后,点侧栏顶部的更新按钮安装并重启;不点则在退出时安装。',
-  'settings.update.currentVersion': '当前版本:',
+  'settings.update.autoHint': '有新版本时在后台下载,退出 Transfer 时安装',
+  'settings.update.currentVersion': '当前版本',
   'settings.update.checkNow': '立即检查',
   'settings.update.installNow': '立即安装',
   'settings.update.checking': '正在检查…',
@@ -147,8 +146,8 @@ const zh = {
   'settings.update.downloading': '发现新版本 {version},正在下载',
   'settings.update.ready': '版本 {version} 已下载,可以安装',
   'settings.update.installFailed': '无法安装更新',
-  'settings.update.byStore': '此版本由 App Store 更新。',
-  'settings.update.fromSource': '从源码运行时不检查更新。',
+  'settings.update.byStore': '由 App Store 更新',
+  'settings.update.fromSource': '从源码运行时不检查更新',
 
   // update: the update button and the confirmation before an install (app-update::REQ-001, app-update::REQ-002)
   'update.downloading': '正在下载更新 {percent}%',
@@ -159,9 +158,9 @@ const zh = {
   'update.confirm.install': '安装并重启',
 
   // shortcut:截图快捷键录制
-  'shortcut.captureLabel': '截图:',
-  'shortcut.recordGuideEsc': '按下快捷键…(Esc 取消)',
-  'shortcut.recordGuide': '按下快捷键…',
+  'shortcut.captureLabel': '截图快捷键',
+  'shortcut.waiting': '按下快捷键…',
+  'shortcut.waitingHint': '按 Esc 取消',
   'shortcut.saving': '保存中…',
   'shortcut.hintNeedModifier': '普通键需配合 Cmd/Ctrl/Alt/Shift',
   'shortcut.hintUnsupported': '不支持该按键,请换一个',
@@ -277,7 +276,7 @@ export type TKey = keyof typeof zh
 // en 必须实现同一组键(缺键编译报错)
 const en: Record<TKey, string> = {
   'common.cancel': 'Cancel',
-  'common.save': 'Save',
+  'common.close': 'Close',
   'common.openFolder': 'Show in Folder',
   'common.settings': 'Settings',
   'common.accept': 'Accept',
@@ -352,10 +351,10 @@ const en: Record<TKey, string> = {
 
   'settings.title': 'Settings',
   'settings.sectionReceive': 'Receiving',
-  'settings.autoAcceptLabel': 'Enable auto-accept (text messages always auto-accepted)',
-  'settings.maxSizeLabel': 'Auto-accept file size limit:',
-  'settings.sectionStorage': 'Storage',
-  'settings.receiveDirLabel': 'Receive folder:',
+  'settings.autoAcceptLabel': 'Auto-accept files',
+  'settings.autoAcceptHint': 'Text messages are always accepted',
+  'settings.maxSizeLabel': 'Auto-accept file size limit',
+  'settings.receiveDirLabel': 'Receive folder',
   'settings.openFolderTitle': 'Open Folder',
   'settings.receiveDir.change': 'Change…',
   'settings.receiveDir.reset': 'Reset to Default',
@@ -365,12 +364,10 @@ const en: Record<TKey, string> = {
   'settings.receiveDir.noticeBody':
     'The folder you chose is unavailable (it may have been deleted, renamed, or its disk removed). New files go to the folder shown above.',
   'settings.receiveDir.dismiss': 'Got it',
-  'settings.sectionShortcut': 'Shortcut',
-  'settings.sectionDiscovery': 'Device Discovery',
-  'settings.sectionLanguage': 'Language',
+  'settings.sectionGeneral': 'General',
 
-  'settings.offlineKeepLabel': 'Keep offline devices:',
-  'settings.offlineKeepHint': 'How long offline devices stay greyed-out before being removed from the list',
+  'settings.offlineKeepLabel': 'Keep offline devices',
+  'settings.offlineKeepHint': 'Removed from the device list after this long',
   'settings.offlineKeep.min10': '10 minutes',
   'settings.offlineKeep.min30': '30 minutes',
   'settings.offlineKeep.hour1': '1 hour',
@@ -379,16 +376,16 @@ const en: Record<TKey, string> = {
   'settings.offlineKeep.day1': '1 day',
   'settings.offlineKeep.never': 'Never',
 
+  'settings.languageLabel': 'Language',
   'settings.lang.system': 'Follow System',
   'settings.lang.zh': '中文',
   'settings.lang.en': 'English',
-  'settings.lang.systemHint': 'Changing the system language takes effect after restarting the app',
+  'settings.lang.systemHint': 'Restart Transfer after changing the system language',
 
   'settings.sectionUpdates': 'Updates',
   'settings.update.auto': 'Check for updates automatically',
-  'settings.update.autoHint':
-    'New versions download in the background. When one is ready, click the update button at the top of the sidebar to install it and restart; otherwise it installs when you quit.',
-  'settings.update.currentVersion': 'Current version:',
+  'settings.update.autoHint': 'Downloads in the background, installs when you quit Transfer',
+  'settings.update.currentVersion': 'Current version',
   'settings.update.checkNow': 'Check Now',
   'settings.update.installNow': 'Install Now',
   'settings.update.checking': 'Checking…',
@@ -397,8 +394,8 @@ const en: Record<TKey, string> = {
   'settings.update.downloading': 'Version {version} is downloading',
   'settings.update.ready': 'Version {version} is ready to install',
   'settings.update.installFailed': 'Couldn’t install the update',
-  'settings.update.byStore': 'The App Store updates this version.',
-  'settings.update.fromSource': 'Updates are not checked when running from source.',
+  'settings.update.byStore': 'Updated by the App Store',
+  'settings.update.fromSource': 'Not checked when running from source',
 
   'update.downloading': 'Downloading update {percent}%',
   'update.ready': 'Version {version} is downloaded (click to install and restart)',
@@ -408,9 +405,9 @@ const en: Record<TKey, string> = {
     'Some files have not finished transferring. Installing the update restarts Transfer and interrupts them; they will have to be sent again.',
   'update.confirm.install': 'Install and Restart',
 
-  'shortcut.captureLabel': 'Screenshot:',
-  'shortcut.recordGuideEsc': 'Press a shortcut… (Esc to cancel)',
-  'shortcut.recordGuide': 'Press a shortcut…',
+  'shortcut.captureLabel': 'Screenshot shortcut',
+  'shortcut.waiting': 'Press a shortcut…',
+  'shortcut.waitingHint': 'Esc to cancel',
   'shortcut.saving': 'Saving…',
   'shortcut.hintNeedModifier': 'Regular keys need Cmd/Ctrl/Alt/Shift',
   'shortcut.hintUnsupported': 'This key is not supported, try another',

@@ -12,7 +12,7 @@ The main window follows the system's appearance, or the user fixes it to light o
 
 - theme::REQ-001/AC-01: The preference has three values: follow the system (the default), light and dark. Following the system gives the main window the system's light or dark appearance.
 - theme::REQ-001/AC-02: A button in the header of the device list shows the current value as 跟随系统 / 浅色 / 深色 (Follow System / Light / Dark), with the tooltip 主题:{label}(点击切换) / Theme: {label} (click to switch). Each click moves to the next value in the order follow the system, light, dark, and back to following the system.
-- theme::REQ-001/AC-03: A change applies to the main window at once, without Save, and is saved.
+- theme::REQ-001/AC-03: A change applies to the main window at once and is saved.
 - theme::REQ-001/AC-04: The value is stored in `settings.json` as `theme`, one of `system`, `light` and `dark`; a missing or unrecognised value counts as `system`.
 
 ## Out of Scope
