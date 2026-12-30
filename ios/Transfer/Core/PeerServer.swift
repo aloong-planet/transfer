@@ -23,7 +23,7 @@ protocol PeerServerDelegate: AnyObject {
     func shouldAccept(_ files: [String: FileMeta], from info: DeviceInfo, session: String, asks: Bool) async -> Bool
     func fileProgress(session: String, fileId: String, received: Int64, total: Int64)
     func fileReceived(session: String, fileId: String, at url: URL)
-    func fileFailed(session: String, fileId: String, _ failure: ReceiveFailure)
+    func filesFailed(session: String, fileIds: [String], _ failure: ReceiveFailure)
     /// The bytes of a file from a sender that resumes are being kept at `url`, in the app's own data
     func partialKept(session: String, fileId: String, at url: URL)
     /// The files stopped and wait for their connection (transfer-chat::REQ-012/AC-01)
@@ -100,7 +100,7 @@ final class PeerServer {
         for stopped in result.cleared + result.expired {
             // transfer-chat::REQ-012/AC-05, transfer-chat::REQ-013/AC-01: past the wait limit the kept bytes go
             stopped.partials.forEach { try? FileManager.default.removeItem(at: $0) }
-            for fileId in stopped.fileIds { delegate?.fileFailed(session: stopped.sessionId, fileId: fileId, .interrupted) }
+            delegate?.filesFailed(session: stopped.sessionId, fileIds: stopped.fileIds, .interrupted)
         }
     }
 
@@ -109,7 +109,7 @@ final class PeerServer {
     private func senderCancelled(_ id: String) {
         guard let stopped = sessions.cancel(id, now: now()) else { return }
         stopped.partials.forEach { try? FileManager.default.removeItem(at: $0) }
-        for fileId in stopped.fileIds { delegate?.fileFailed(session: id, fileId: fileId, .cancelled) }
+        delegate?.filesFailed(session: id, fileIds: stopped.fileIds, .cancelled)
     }
 
     func handle(_ request: HTTPRequest) async -> HTTPResponse {
@@ -340,11 +340,12 @@ final class PeerServer {
             sessions.endUpload(id, fileId: fileId)
             if sessions.resumes(id) {
                 // This file ends alone; the other files go on (transfer-chat section C)
-                if sessions.fileFailed(id, fileId: fileId, now: now()) { delegate.fileFailed(session: id, fileId: fileId, failure) }
+                if sessions.fileFailed(id, fileId: fileId, now: now()) { delegate.filesFailed(session: id, fileIds: [fileId], failure) }
             } else if sessions.session?.id == id {
                 // A plain sender gives the whole batch up after one failure, so the rest will not come either
                 let missing = sessions.end(id, now: now()) ?? []
-                for other in missing { delegate.fileFailed(session: id, fileId: other, other == fileId ? failure : .interrupted) }
+                delegate.filesFailed(session: id, fileIds: missing.filter { $0 == fileId }, failure)
+                delegate.filesFailed(session: id, fileIds: missing.filter { $0 != fileId }, .interrupted)
             }
             // A file that is too large may go on for ever
             return HTTPResponse(status: 500, body: Self.message("Failed to receive file"), closes: failure == .larger)
@@ -379,7 +380,7 @@ final class PeerServer {
         }
         // transfer-chat::REQ-013/AC-02: the bytes held go at once
         if let partial { try? FileManager.default.removeItem(at: partial) }
-        delegate.fileFailed(session: query.session, fileId: query.file, .cancelled)
+        delegate.filesFailed(session: query.session, fileIds: [query.file], .cancelled)
         return HTTPResponse(status: 204)
     }
 

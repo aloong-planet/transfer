@@ -85,6 +85,46 @@ extension WholeApp {
             }
         }
 
+        // ios-client::REQ-001/AC-06, AC-09: with its conversation goes what is kept of the files that did not arrive
+        @Test func whatIsKeptOfAFileGoesWithItsDevice() async throws {
+            let kept = AppFolders.incoming.appendingPathComponent(UUID().uuidString)
+            try Data("half".utf8).write(to: kept)
+            defer { try? FileManager.default.removeItem(at: kept) }
+            var file = Message(direction: .received, peer: "p", content: .file(name: "a", size: 9, path: nil), status: .receiveFailed(.interrupted))
+            (file.partialPath, file.stoppedAt) = (kept.lastPathComponent, Date())
+            try await withSaved([device("p", ago: 1)], [file]) { model in
+                #expect(FileManager.default.fileExists(atPath: kept.path))
+                model.removeDevice(try #require(model.device("p")))
+                #expect(!FileManager.default.fileExists(atPath: kept.path))
+            }
+        }
+
+        // ios-client::REQ-001/AC-04, ios-client::REQ-004/AC-01
+        @Test func onlySoManyDevicesAreLookedForAtATimeAndNoneOffTheNetwork() async throws {
+            let identity = try Identity.loadOrCreate(
+                tag: Data("com.aloongplanet.transfer.ios.tests.stub-receiver".utf8), label: "Transfer test stub receiver"
+            )
+            let gate = Gate()
+            let server = HTTPServer(identity: identity.secIdentity) { _ in
+                await gate.pass()
+                return HTTPResponse(status: 200)
+            }
+            let port = try await server.start(port: 54_617)
+            defer { server.stop() }
+            // One certificate goes by many spellings of its fingerprint
+            let plain = Fingerprint.normalized(identity.fingerprint)
+            let saved = (0..<40).map { Device(fingerprint: plain + String(repeating: ":", count: $0), name: "\($0)", address: "127.0.0.1", port: port) }
+            try await withSaved(saved) { model in
+                try await until("the first ones") { gate.came >= 32 }
+                try await Task.sleep(for: .milliseconds(300))
+                #expect(gate.came == 32)
+                model.enterBackground()
+                try await Task.sleep(for: .milliseconds(500))
+                #expect(gate.came == 32)
+                gate.open()
+            }
+        }
+
         // ios-client::REQ-001/AC-09: nothing comes from a device the full list has no room for, but the user can add it
         @Test func aListFullOfUsedDevicesTakesOnlyWhatTheUserAdds() async throws {
             let stub = try StubReceiver(statesMarker: true)

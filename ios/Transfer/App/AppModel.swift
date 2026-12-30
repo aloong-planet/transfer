@@ -203,9 +203,9 @@ final class AppModel: PeerServerDelegate {
     /// waiting go with its transfer, at the server.
     private func dropExpiredPartials(now: Date) {
         for message in messages {
-            guard let path = message.partialPath, case .receiveFailed = message.status else { continue }
+            guard message.partialPath != nil, case .receiveFailed = message.status else { continue }
             if let stopped = message.stoppedAt, !LocalSend.waitIsOver(since: stopped, at: now) { continue }
-            try? FileManager.default.removeItem(at: AppFolders.incoming.appendingPathComponent(path))
+            discardPartial(message)
             update(message.id) { $0.partialPath = nil }
         }
     }
@@ -424,7 +424,7 @@ final class AppModel: PeerServerDelegate {
         }
         for device in devices where probing.insert(device.fingerprint).inserted {
             Task {
-                await (device.isUsed ? probes.used : probes.unused).run { await self.probe(device.fingerprint) }
+                await (device.isUsed ? probes.used : probes.unused).run(first: device.isOnline) { await self.probe(device.fingerprint) }
                 probing.remove(device.fingerprint)
             }
         }
@@ -434,6 +434,9 @@ final class AppModel: PeerServerDelegate {
     private func probe(_ fingerprint: String) async {
         guard let device = device(fingerprint) else { return }
         for host in device.isOnline ? [device.address] : device.hosts {
+            // It waited its turn, and the last address its time: the phone can have left the network meanwhile
+            // (ios-client::REQ-004/AC-01), and the device the list
+            guard httpServer != nil, self.device(fingerprint) != nil else { return }
             guard let info = try? await client.register(
                 at: PeerAddress(host: host, port: device.port), fingerprint: device.fingerprint, as: selfInfo
             ) else { continue }
@@ -519,14 +522,15 @@ final class AppModel: PeerServerDelegate {
     private func remove(_ gone: [Device]) {
         let gone = Set(gone.map(\.fingerprint))
         devices.removeAll { gone.contains($0.fingerprint) }
-        for message in messages where message.direction == .sent && gone.contains(message.peer) {
+        for message in messages where gone.contains(message.peer) {
+            if case .receiveFailed = message.status { discardPartial(message) }
+            guard message.direction == .sent else { continue }
             waitingSends[message.id] = nil
             takes.removeValue(forKey: message.id)?.cancel()
             taking[message.id] = nil
             discardOutgoing(message)
         }
         if messages.contains(where: { gone.contains($0.peer) }) { list.remove { gone.contains($0.peer) } }
-        gone.forEach(client.forget)
         scheduleSave()
     }
 
@@ -831,10 +835,9 @@ final class AppModel: PeerServerDelegate {
         for (peer, files) in byPeer where !resumingPeers.contains(peer) && device(peer)?.isOnline == true {
             resumingPeers.insert(peer)
             let resumed = lanes.resume(to: peer) { [weak self] address in
-                await withTaskGroup(of: Void.self) { group in
-                    for (id, waiting) in files {
-                        group.addTask { await self?.resumeOne(id, waiting, at: address) }
-                    }
+                let round = ResumeRound()
+                _ = await results(of: files.map { ($0.key, $0.value) }, atATime: PeerClient.filesAtATime) { id, waiting in
+                    await self?.resumeOne(id, waiting, at: address, round)
                 }
             }
             Task {
@@ -844,8 +847,8 @@ final class AppModel: PeerServerDelegate {
         }
     }
 
-    private func resumeOne(_ id: UUID, _ waiting: WaitingSend, at address: PeerAddress) async {
-        guard waitingSends[id] == waiting else { return }
+    private func resumeOne(_ id: UUID, _ waiting: WaitingSend, at address: PeerAddress, _ round: ResumeRound) async {
+        guard waitingSends[id] == waiting, !round.isOver, httpServer != nil else { return }
         // A file that can no longer be read fails here, before its receiver is taken back for it
         guard FileManager.default.fileExists(atPath: waiting.url.path) else {
             waitingSends[id] = nil
@@ -853,6 +856,7 @@ final class AppModel: PeerServerDelegate {
         }
         let target = PeerClient.Target(address: address, fingerprint: waiting.peer, session: waiting.session)
         let held = await client.heldBytes(target, fileId: waiting.fileId, token: waiting.token)
+        if held == .unreachable { round.isOver = true }
         guard waitingSends[id] == waiting else { return }
         let offset: Int64
         switch held.step {
@@ -1033,18 +1037,21 @@ final class AppModel: PeerServerDelegate {
         transfersChanged()
     }
 
-    func fileFailed(session: String, fileId: String, _ failure: ReceiveFailure) {
-        let key = "\(session)/\(fileId)"
-        guard let id = receiving.removeValue(forKey: key) ?? waitingReceives.removeValue(forKey: key) else { return }
+    func filesFailed(session: String, fileIds: [String], _ failure: ReceiveFailure) {
         let problem: Message.ReceiveProblem = switch failure {
         case .storage: .storage
         case .checksum, .larger: .checksum
         case .interrupted: .interrupted
         case .cancelled: .cancelled
         }
-        // The server deletes the bytes of a file that fails while the app runs
-        update(id) { $0.partialPath = nil }
-        finish(id, .receiveFailed(problem))
+        for fileId in fileIds {
+            let key = "\(session)/\(fileId)"
+            guard let id = receiving.removeValue(forKey: key) ?? waitingReceives.removeValue(forKey: key) else { continue }
+            // The server deletes the bytes of a file that fails while the app runs
+            update(id) { $0.partialPath = nil }
+            finish(id, .receiveFailed(problem))
+        }
+        // Once for all of them: it saves every message
         transfersChanged()
     }
 
@@ -1153,6 +1160,10 @@ final class AppModel: PeerServerDelegate {
         if let url = message.fileURL { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
     }
 
+    private func discardPartial(_ message: Message) {
+        if let path = message.partialPath { try? FileManager.default.removeItem(at: AppFolders.incoming.appendingPathComponent(path)) }
+    }
+
     private func scheduleSave() {
         guard saveTask == nil else { return }
         saveTask = Task {
@@ -1169,20 +1180,33 @@ final class AppModel: PeerServerDelegate {
     }
 }
 
-/// Runs what it is given a few at a time, in the order it was given
+/// Runs what it is given a few at a time, in the order it was given, and what is to go first before the rest
 @MainActor
 final class Slots {
     private var free: Int
-    private var waiting: [CheckedContinuation<Void, Never>] = []
+    private var first: [CheckedContinuation<Void, Never>] = []
+    private var rest: [CheckedContinuation<Void, Never>] = []
 
     init(_ count: Int) { free = count }
 
-    func run(_ work: () async -> Void) async {
-        if free > 0 { free -= 1 } else { await withCheckedContinuation { waiting.append($0) } }
+    func run(first goesFirst: Bool = false, _ work: () async -> Void) async {
+        if free > 0 {
+            free -= 1
+        } else {
+            await withCheckedContinuation { if goesFirst { first.append($0) } else { rest.append($0) } }
+        }
         await work()
         // The place goes to the next in line
-        if waiting.isEmpty { free += 1 } else { waiting.removeFirst().resume() }
+        if !first.isEmpty { first.removeFirst().resume() } else if !rest.isEmpty { rest.removeFirst().resume() } else { free += 1 }
     }
+}
+
+/// One look at the waiting files of a device. It is over once the device is found out of reach: each of the files left
+/// would otherwise try for `connectTimeout` in its turn.
+@MainActor
+private final class ResumeRound {
+    nonisolated init() {}
+    var isOver = false
 }
 
 /// Where a waiting sent file goes on: its receiver's transfer, its file and its token there

@@ -165,7 +165,7 @@ final class StubReceiver: PeerServerDelegate {
     }
     func fileProgress(session: String, fileId: String, received: Int64, total: Int64) {}
     func fileReceived(session: String, fileId: String, at url: URL) { received.append(url) }
-    func fileFailed(session: String, fileId: String, _ failure: ReceiveFailure) { failures.append(failure) }
+    func filesFailed(session: String, fileIds: [String], _ failure: ReceiveFailure) { failures += fileIds.map { _ in failure } }
     func partialKept(session: String, fileId: String, at url: URL) {}
     func filesWaiting(session: String, fileIds: [String], since: Date) {}
     func filesResumed(session: String, fileIds: [String]) {}

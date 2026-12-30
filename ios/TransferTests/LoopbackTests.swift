@@ -73,7 +73,7 @@ final class LoopbackTests: PeerServerDelegate {
     private func uploadAnswered() { uploadsAnswered += 1 }
     func fileProgress(session: String, fileId: String, received: Int64, total: Int64) { progress.append(received) }
     func fileReceived(session: String, fileId: String, at url: URL) { received[fileId] = url }
-    func fileFailed(session: String, fileId: String, _ failure: ReceiveFailure) { failures[fileId] = failure }
+    func filesFailed(session: String, fileIds: [String], _ failure: ReceiveFailure) { fileIds.forEach { failures[$0] = failure } }
     func partialKept(session: String, fileId: String, at url: URL) { partials[fileId] = url }
     func filesWaiting(session: String, fileIds: [String], since: Date) { waiting += fileIds }
     func filesResumed(session: String, fileIds: [String]) { resumed += fileIds }

@@ -1,6 +1,6 @@
 # ADR-0026: The iPhone app is a native client of the same protocol and reaches computers at saved addresses
 
-- Status: Accepted (2026-12-17)
+- Status: Accepted (2026-12-30)
 
 ## Context
 
@@ -13,10 +13,11 @@ The iPhone should exchange texts and files with Transfer on Windows and macOS. T
 3. Scan the subnet, as the official LocalSend app does when multicast finds nothing — rejected for ADR-0005's reason.
 4. Announce the desktop over Bonjour, which iOS allows without the entitlement — deferred: it needs a desktop release on every computer. Reconsider if Apple withdraws the entitlement.
 5. Use the official LocalSend app on the phone — rejected: the owner asked for an app of Transfer's own, and interoperation with third-party LocalSend apps is not established.
+6. Keep every device the phone has met — rejected: any device on the network can put itself, and made-up ones, in the list, which would grow without end and be called every few seconds.
 
 ## Decision
 
-We choose **option 1**. The phone keeps every device it has met and registers with each at regular intervals while it is open; registering also lists the phone on the computer. A saved device is recognised by its certificate's fingerprint, whatever address it is found at. The desktop's code and protocol stay as they are.
+We choose **option 1**. The phone keeps the devices it meets, 500 at most, and registers with each at regular intervals while it is open; registering also lists the phone on the computer. When the list is full, a new device takes the place of one the user has never used; one the user added or whose conversation they opened stays until they remove it. A saved device is recognised by its certificate's fingerprint, whatever address it is found at. The desktop's code and protocol stay as they are.
 
 ## Consequences
 
@@ -26,6 +27,7 @@ We choose **option 1**. The phone keeps every device it has met and registers wi
 - Negative: announcements depend on an entitlement that Apple grants to one App ID. Where they fail, the user types each computer's address or name once.
 - Negative: not yet verified: that with the entitlement the phone's multicasts go out and it hears the computers' announcements.
 - Negative: the protocol now has two implementations, in TypeScript and in Swift.
+- Negative: once every device of a full list is one the user has used, a new computer is not listed by itself and what it sends is refused, until the user types its address.
 - Neutral: the saved addresses remain as the fallback.
 
 ## Sources

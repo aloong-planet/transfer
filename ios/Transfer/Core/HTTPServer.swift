@@ -12,7 +12,13 @@ final class HTTPServer: @unchecked Sendable {
     private let queue = DispatchQueue(label: "transfer.http", attributes: .concurrent)
     private let lock = NSLock()
     private var listener: NWListener?
-    private var connections: [ObjectIdentifier: NWConnection] = [:]
+    private struct Open {
+        let connection: NWConnection
+        /// Since when no request of it is being answered, as a place in the order of such moments; nil while one is
+        var restsSince: Int?
+    }
+    private var connections: [ObjectIdentifier: Open] = [:]
+    private var rests = 0
     private let maxConnections: Int
     private let bodies: BodyReading
     /// Called when a running listener dies, which iOS does to listening sockets around suspension
@@ -23,7 +29,7 @@ final class HTTPServer: @unchecked Sendable {
         handler: @escaping Handler
     ) {
         self.identity = identity
-        self.maxConnections = maxConnections
+        self.maxConnections = OpenFiles.connections(upTo: maxConnections)
         self.bodies = bodies
         self.handler = handler
     }
@@ -79,7 +85,7 @@ final class HTTPServer: @unchecked Sendable {
     func stop() {
         let (listener, open) = lock.withLock {
             defer { self.listener = nil; connections = [:] }
-            return (self.listener, Array(connections.values))
+            return (self.listener, connections.values.map(\.connection))
         }
         listener?.cancel()
         open.forEach { $0.cancel() }
@@ -90,18 +96,15 @@ final class HTTPServer: @unchecked Sendable {
         // An address can carry its interface ("192.168.3.5%en0")
         let remoteIP = String("\(host)".split(separator: "%").first ?? "")
         let id = ObjectIdentifier(connection)
-        // discovery::REQ-005/AC-05
-        let isTaken = lock.withLock {
-            guard connections.count < maxConnections else { return false }
-            connections[id] = connection
-            return true
-        }
-        guard isTaken else { return connection.cancel() }
+        guard takes(connection, id) else { return connection.cancel() }
         connection.start(queue: queue)
         Task { [handler, bodies, weak self] in
             let stream = HTTPStream(connection, bodies)
             while let request = try? await stream.nextRequest(remoteIP: remoteIP) {
+                self?.setRests(id, false)
                 let response = await handler(request)
+                // Also while the peer takes its time with the answer or with what is left of the body
+                self?.setRests(id, true)
                 do {
                     try await stream.send(response)
                     if response.closes {
@@ -118,6 +121,31 @@ final class HTTPServer: @unchecked Sendable {
         }
     }
 
+    /// Whether there is room for one more connection. When there is none, the one that has rested longest goes for it: one
+    /// device could otherwise keep all the others out with connections it does nothing with (discovery::REQ-005/AC-05).
+    private func takes(_ connection: NWConnection, _ id: ObjectIdentifier) -> Bool {
+        let (isTaken, gone): (Bool, NWConnection?) = lock.withLock {
+            var gone: NWConnection?
+            if connections.count >= maxConnections {
+                let resting = connections.lazy.compactMap { id, open in open.restsSince.map { (id: id, since: $0) } }
+                guard let longest = resting.min(by: { $0.since < $1.since }) else { return (false, nil) }
+                gone = connections.removeValue(forKey: longest.id)?.connection
+            }
+            rests += 1
+            connections[id] = Open(connection: connection, restsSince: rests)
+            return (true, gone)
+        }
+        gone?.cancel()
+        return isTaken
+    }
+
+    private func setRests(_ id: ObjectIdentifier, _ isResting: Bool) {
+        lock.withLock {
+            rests += 1
+            connections[id]?.restsSince = isResting ? rests : nil
+        }
+    }
+
     /// Reads what is left of an answered request's body before its connection is closed, for two seconds at most:
     /// closed with bytes unread, the connection can break before the peer has the answer.
     private static func dropRest(of body: HTTPBody, _ connection: NWConnection) async {
@@ -127,6 +155,27 @@ final class HTTPServer: @unchecked Sendable {
         }
         try? await body.drain()
         cut.cancel()
+    }
+}
+
+/// The files the app can have open at a time, connections among them
+enum OpenFiles {
+    /// Left for the app's own files and for its connections to other devices
+    private static let spare = 512
+
+    /// How many connections the app can hold, `most` at most. iOS starts an app with room for few open files, 256, so more
+    /// is asked for first; without it, too many connections would leave none for the file being received.
+    static func connections(upTo most: Int) -> Int {
+        var limit = rlimit()
+        guard getrlimit(RLIMIT_NOFILE, &limit) == 0 else { return min(most, 128) }
+        let wanted = rlim_t(most + spare)
+        if limit.rlim_cur < wanted {
+            var raised = limit
+            raised.rlim_cur = min(wanted, limit.rlim_max)
+            if setrlimit(RLIMIT_NOFILE, &raised) == 0 { limit = raised }
+        }
+        let files = Int(clamping: limit.rlim_cur)
+        return min(most, files - min(spare, files / 2))
     }
 }
 
@@ -184,19 +233,33 @@ enum HTTPError: Error {
 /// (discovery::REQ-005/AC-02)
 final class BodyReading: @unchecked Sendable {
     fileprivate let time: TimeInterval
+    private let together: Int
     private let lock = NSLock()
     private var held = 0
 
-    init(time: TimeInterval = LocalSend.bodyTime) { self.time = time }
+    init(time: TimeInterval = LocalSend.bodyTime, together: Int = LocalSend.maxBodiesTogether) {
+        (self.time, self.together) = (time, together)
+    }
 
     func take(_ bytes: Int) throws {
         try lock.withLock {
-            guard held + bytes <= LocalSend.maxBodiesTogether else { throw HTTPError.noRoom }
+            guard held + bytes <= together else { throw HTTPError.noRoom }
             held += bytes
         }
     }
 
     func give(_ bytes: Int) { lock.withLock { held -= bytes } }
+}
+
+extension NWConnection {
+    /// Returns once the bytes are on their way, which a peer that takes none puts off
+    func write(_ data: Data) async throws {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            send(content: data, completion: .contentProcessed { error in
+                if let error { continuation.resume(throwing: error) } else { continuation.resume() }
+            })
+        }
+    }
 }
 
 /// The bytes of one connection, read in order by one task.
@@ -209,6 +272,8 @@ final class HTTPStream: @unchecked Sendable {
     private var used = 0
     /// When a body read whole has to be there
     fileprivate var deadline: DispatchTime?
+    /// Called whenever bytes arrive
+    var onBytes: (() -> Void)?
     private static let maxHead = 16 * 1024
 
     init(_ connection: NWConnection, _ bodies: BodyReading) {
@@ -216,11 +281,13 @@ final class HTTPStream: @unchecked Sendable {
         self.bodies = bodies
     }
 
-    /// The next request, or nil when the peer has closed the connection between requests.
-    func nextRequest(remoteIP: String) async throws -> HTTPRequest? {
+    /// The next head, its first line apart from its fields, whose names are in lower case; nil when the peer has closed the
+    /// connection
+    private func nextHead() async throws -> (start: String, headers: [String: String])? {
         var head: Data?
         while head == nil {
             if let end = buffer.range(of: Data("\r\n\r\n".utf8), in: used..<buffer.count) {
+                guard end.lowerBound - used <= Self.maxHead else { throw HTTPError.tooLarge }
                 head = Data(buffer[used..<end.lowerBound])
                 used = end.upperBound
             } else {
@@ -230,24 +297,54 @@ final class HTTPStream: @unchecked Sendable {
             }
         }
         let lines = String(decoding: head!, as: UTF8.self).components(separatedBy: "\r\n")
-        let start = lines[0].split(separator: " ")
-        guard start.count == 3, let url = URLComponents(string: String(start[1])) else { throw HTTPError.malformed }
         var headers: [String: String] = [:]
         for line in lines.dropFirst() {
             guard let colon = line.firstIndex(of: ":") else { continue }
             headers[line[..<colon].lowercased()] = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
         }
-        let framing: HTTPBody.Framing
-        if headers["transfer-encoding"]?.lowercased().contains("chunked") == true {
-            framing = .chunked
-        } else if let text = headers["content-length"] {
-            guard let length = Int64(text), length >= 0 else { throw HTTPError.malformed }
-            framing = .length(length)
-        } else {
-            framing = .length(0)
+        return (lines[0], headers)
+    }
+
+    /// How the end of the body behind a head is told; nil when the head does not say
+    private static func framing(_ headers: [String: String]) throws -> HTTPBody.Framing? {
+        if headers["transfer-encoding"]?.lowercased().contains("chunked") == true { return .chunked }
+        guard let text = headers["content-length"] else { return nil }
+        guard let length = Int64(text), length >= 0 else { throw HTTPError.malformed }
+        return .length(length)
+    }
+
+    /// The answer to the request made on this connection, with a body of `limit` bytes at most
+    func answer(toHead: Bool, upTo limit: Int) async throws -> HTTPAnswer {
+        while true {
+            guard let (start, headers) = try await nextHead() else { throw HTTPError.closed }
+            let line = start.split(separator: " ")
+            guard line.count > 1, line[0].hasPrefix("HTTP/1."), let status = Int(line[1]) else { throw HTTPError.malformed }
+            // Only the one after these is the answer
+            if (100..<200).contains(status) { continue }
+            var all = Data(), endsWithConnection = false
+            if !toHead, status != 204, status != 304 {
+                let framing = try Self.framing(headers)
+                endsWithConnection = framing == nil
+                let body = HTTPBody(self, framing ?? .untilClosed)
+                while let part = try await body.next() {
+                    guard all.count + part.count <= limit else { throw HTTPError.tooLarge }
+                    all.append(part)
+                }
+            }
+            let staysOpen = line[0] == "HTTP/1.1" && headers["connection"]?.lowercased() != "close" && !endsWithConnection
+            // More than the answer is no answer to anything
+            return HTTPAnswer(status: status, headers: headers, body: all, keepsConnection: staysOpen && used == buffer.count)
         }
+    }
+
+    /// The next request, or nil when the peer has closed the connection between requests.
+    func nextRequest(remoteIP: String) async throws -> HTTPRequest? {
+        guard let (line, headers) = try await nextHead() else { return nil }
+        let start = line.split(separator: " ")
+        guard start.count == 3, let url = URLComponents(string: String(start[1])) else { throw HTTPError.malformed }
+        let framing = try Self.framing(headers) ?? .length(0)
         if headers["expect"]?.lowercased() == "100-continue" {
-            try await write(Data("HTTP/1.1 100 Continue\r\n\r\n".utf8))
+            try await connection.write(Data("HTTP/1.1 100 Continue\r\n\r\n".utf8))
         }
         return HTTPRequest(
             method: String(start[0]),
@@ -267,7 +364,7 @@ final class HTTPStream: @unchecked Sendable {
         if response.status != 204 { head += "Content-Length: \(response.body.count)\r\n" }
         for (name, value) in response.headers.sorted(by: { $0.key < $1.key }) { head += "\(name): \(value)\r\n" }
         if response.closes { head += "Connection: close\r\n" }
-        try await write(Data((head + "\r\n").utf8) + response.body)
+        try await connection.write(Data((head + "\r\n").utf8) + response.body)
     }
 
     /// Up to `limit` bytes that have arrived, waiting for at least one. Throws when the connection ends first.
@@ -296,10 +393,11 @@ final class HTTPStream: @unchecked Sendable {
     }
 
     /// Appends what arrives next; false at the end of the stream. With `idle`, gives up on a connection that stays
-    /// silent that long: the time between bytes, never the length of the transfer (ADR-0020). Throws at the `deadline`.
+    /// silent that long: the time between bytes, never the length of the transfer (ADR-0020). Throws at the `deadline`,
+    /// which then stands instead: a connection that is given up gets no answer.
     private func fill(idle: TimeInterval?, upTo most: Int = 256 * 1024) async throws -> Bool {
         let connection = self.connection
-        let watchdog = idle.map { seconds in
+        let watchdog = (deadline == nil ? idle : nil).map { seconds in
             let item = DispatchWorkItem { connection.cancel() }
             DispatchQueue.global().asyncAfter(deadline: .now() + seconds, execute: item)
             return item
@@ -332,41 +430,39 @@ final class HTTPStream: @unchecked Sendable {
             used = 0
         }
         buffer.append(data)
+        onBytes?()
         return true
-    }
-
-    private func write(_ data: Data) async throws {
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            connection.send(content: data, completion: .contentProcessed { error in
-                if let error { continuation.resume(throwing: error) } else { continuation.resume() }
-            })
-        }
     }
 }
 
-/// One request's body, handed out piece by piece as it arrives.
+/// The body of one request or answer, handed out piece by piece as it arrives.
 final class HTTPBody: @unchecked Sendable {
     enum Framing {
         case length(Int64)
         case chunked
+        /// All that comes until the peer closes the connection
+        case untilClosed
     }
 
     private let stream: HTTPStream
     private let chunked: Bool
+    private let endsWithConnection: Bool
     /// Bytes left of the body, or of the current chunk when chunked
     private var remaining: Int64
     private var finished: Bool
     private var readAnyChunk = false
-    /// The length the peer declared; nil when chunked
+    /// The length the peer declared, if any
     let declaredLength: Int64?
 
     init(_ stream: HTTPStream, _ framing: Framing) {
         self.stream = stream
         switch framing {
         case .length(let length):
-            (chunked, remaining, finished, declaredLength) = (false, length, length == 0, length)
+            (chunked, endsWithConnection, remaining, finished, declaredLength) = (false, false, length, length == 0, length)
         case .chunked:
-            (chunked, remaining, finished, declaredLength) = (true, 0, false, nil)
+            (chunked, endsWithConnection, remaining, finished, declaredLength) = (true, false, 0, false, nil)
+        case .untilClosed:
+            (chunked, endsWithConnection, remaining, finished, declaredLength) = (false, true, .max, false, nil)
         }
     }
 
@@ -385,7 +481,11 @@ final class HTTPBody: @unchecked Sendable {
             }
             remaining = length
         }
-        let data = try await stream.read(upTo: remaining)
+        let data: Data
+        do { data = try await stream.read(upTo: remaining) } catch HTTPError.closed where endsWithConnection {
+            finished = true
+            return nil
+        }
         remaining -= Int64(data.count)
         if !chunked && remaining == 0 { finished = true }
         return data
