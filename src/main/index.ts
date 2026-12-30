@@ -256,7 +256,7 @@ function currentReceiveDir(): string {
 }
 
 /**
- * 设置页「存储」分区要的三项。
+ * 设置页「接收文件夹」一行要的三项。
  *
  * 取目录不改状态(见 currentReceiveDir),所以这里读设置的先后无所谓——
  * 界面看到的失效告知总是**上一次复验**下的结论,不是这一刻探测的结果。
@@ -462,8 +462,7 @@ function registerIpc(): void {
     return settings!.setAutoAccept(s).autoAccept
   })
   // ── 接收文件夹 ──
-  // 三个写操作都**立即生效**,不跟随该页的「保存」——与同页的语言、离线设备保留一致
-  // (那两个也是选完即生效;跟随保存的只有自动接收开关与大小上限)。
+  // 三个写操作都**立即生效**(settings::REQ-002)
   handle(CMD.getReceiveDir, (): ReceiveDirInfo => receiveDirInfo())
 
   handle(CMD.openReceiveDir, async (): Promise<void> => {

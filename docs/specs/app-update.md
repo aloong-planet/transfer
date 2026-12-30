@@ -35,7 +35,7 @@ As a user who does not want Transfer to go online by itself, I want to turn auto
 As a user, whether or not automatic checks are on, I want to ask for a check and be told what it found, so that I know where I stand.
 
 - app-update::US-003/AC-01: 立即检查 / Check Now in Settings makes a check and shows its outcome in the result line (app-update::REQ-004).
-- app-update::US-003/AC-02: On macOS, 检查更新… / Check for Updates… in the application menu, directly below 关于 Transfer / About Transfer, opens Settings scrolled to the Updates section, opening the main window first when it is closed, and does there what 立即检查 / Check Now does.
+- app-update::US-003/AC-02: On macOS, 检查更新… / Check for Updates… in the application menu, directly below 关于 Transfer / About Transfer, opens Settings scrolled to the Updates group, opening the main window first when it is closed, and does there what 立即检查 / Check Now does.
 - app-update::US-003/AC-03: A check by hand that finds an app update starts the download, as an automatic one does.
 - app-update::US-003/AC-04: A check asked for while an update is downloading, downloaded or installing makes no request; the result line shows that state.
 - app-update::US-003/AC-05: A check asked for while another check is running starts no second request; the result line shows the outcome of the one running.
@@ -65,13 +65,13 @@ As a user, I want to be offered the kind of release I installed, so that I do no
 - app-update::REQ-002/AC-03: 取消 / Cancel leaves the update downloaded and the files untouched.
 - app-update::REQ-002/AC-04: With no such file, a click installs without asking.
 
-### app-update::REQ-003 The Updates section in Settings
+### app-update::REQ-003 The Updates group in Settings
 
-- app-update::REQ-003/AC-01: 更新 / Updates is the last section of Settings. Its first row is the checkbox 自动检查更新 / Check for updates automatically, with the hint 有新版本时在后台下载。下载完成后,点侧栏顶部的更新按钮安装并重启;不点则在退出时安装。 / New versions download in the background. When one is ready, click the update button at the top of the sidebar to install it and restart; otherwise it installs when you quit.
-- app-update::REQ-003/AC-02: The checkbox is on in a fresh installation, takes effect at once without Save, and is kept across restarts; Cancel in Settings does not undo it.
-- app-update::REQ-003/AC-03: Its second row shows 当前版本: / Current version: and the running version, with one action and the result line below. The action is 立即检查 / Check Now, unavailable while a check runs or an update downloads; once an update is downloaded it is 立即安装 / Install Now, unavailable while it installs.
+- app-update::REQ-003/AC-01: 更新 / Updates is the last group of Settings ([settings::REQ-001/AC-02](settings.md)). Its first row is the switch 自动检查更新 / Check for updates automatically, with the hint 有新版本时在后台下载,退出 Transfer 时安装 / Downloads in the background, installs when you quit Transfer.
+- app-update::REQ-003/AC-02: The switch is on in a fresh installation and is kept across restarts.
+- app-update::REQ-003/AC-03: Its second row is 当前版本 / Current version, with the running version under the name and one action at the right. The result line follows the version, separated from it by “ · ” when it has something to say. The action is 立即检查 / Check Now, unavailable while a check runs or an update downloads; once an update is downloaded it is 立即安装 / Install Now, unavailable while it installs.
 - app-update::REQ-003/AC-04: 立即安装 / Install Now does what a click on the update button does (app-update::US-001/AC-03). Whichever is clicked, the update installs once.
-- app-update::REQ-003/AC-05: When Settings is taller than the window, its title and its Cancel and Save buttons stay in place and the rows between them scroll.
+- app-update::REQ-003/AC-05: When Settings is taller than the window, its title and its close button stay in place and the rows under them scroll.
 
 ### app-update::REQ-004 The result line
 
@@ -85,7 +85,7 @@ As a user, I want to be offered the kind of release I installed, so that I do no
 
 - app-update::REQ-005/AC-01: A failed automatic check shows nothing.
 - app-update::REQ-005/AC-02: A failed download, whichever check started it, shows nothing; the update button goes.
-- app-update::REQ-005/AC-03: When an install the user clicked fails while the app is still running, the update button goes and the app opens Settings scrolled to the Updates section, where the line reads 无法安装更新 / Couldn’t install the update in the danger colour.
+- app-update::REQ-005/AC-03: When an install the user clicked fails while the app is still running, the update button goes and the app opens Settings scrolled to the Updates group, where the line reads 无法安装更新 / Couldn’t install the update in the danger colour.
 - app-update::REQ-005/AC-04: After any failure the next check, automatic or by hand, looks and downloads again.
 
 ### app-update::REQ-006 Copies that do not update themselves
@@ -93,7 +93,7 @@ As a user, I want to be offered the kind of release I installed, so that I do no
 Applies to: the Mac App Store version and a run from source.
 
 - app-update::REQ-006/AC-01: They make no update check and contact GitHub for no update.
-- app-update::REQ-006/AC-02: Their Updates section holds the current version and one line below it: 此版本由 App Store 更新。 / The App Store updates this version. or 从源码运行时不检查更新。 / Updates are not checked when running from source. It has no checkbox and no action, and the application menu has no 检查更新… / Check for Updates….
+- app-update::REQ-006/AC-02: Their Updates group holds the current version alone, followed in the result line's place by 由 App Store 更新 / Updated by the App Store or 从源码运行时不检查更新 / Not checked when running from source. It has no switch and no action, and the application menu has no 检查更新… / Check for Updates….
 
 ### app-update::REQ-007 The schedule
 

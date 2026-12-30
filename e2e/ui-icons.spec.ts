@@ -100,7 +100,7 @@ test('设置页的目录按钮是内联 SVG,不是字符图标', async () => {
       const r = el.getBoundingClientRect()
       return { w: Math.round(r.width), h: Math.round(r.height), display: s.display, place: s.placeItems }
     })
-    expect(box).toMatchObject({ w: 22, h: 22, display: 'grid' })
+    expect(box).toMatchObject({ w: 28, h: 28, display: 'grid' })
     expect(box.place).toContain('center')
 
     expect(l.errors).toEqual([])
@@ -187,7 +187,7 @@ test('每个 .tf-icon-btn 的 hover 底色都真的生效(内联未压死 :hover
     const doc = (await cdp.send('DOM.getDocument', { depth: -1 })) as { root: { nodeId: number } }
 
     /**
-     * 逐个验,不验一处推断其余:三个按钮的内联 style 各不相同(iconBtn 26x26 / storageIconBtn 22x22),
+     * 逐个验,不验一处推断其余:三个按钮的内联 style 各不相同(侧栏的 26x26,设置页的 28x28),
      * 而"内联是否含 background"正是本条要守的不变量,只能逐个看。
      */
     const checkHover = async (testId: string): Promise<void> => {

@@ -1,11 +1,12 @@
 // e2e:接收文件夹(spec receive-dir)。
 //
-// 这里只守**一条只有渲染层才暴露的接线**:三个操作立即生效——改完不点「保存」也算数。
-// 单测看不到它:决策与归一化都在 main 侧,是否落盘取决于渲染端有没有把「保存」当必经之路,
-// 而那只有真的点一遍界面才知道。同页的自动接收开关恰恰是相反语义(必须点保存),
-// 两者外观上毫无区别,写错了不会有任何东西变红。
+// 这里只守**一条只有渲染层才暴露的接线**:三个操作立即生效,点完就已落盘。
+// 单测看不到它:决策与归一化都在 main 侧,渲染端有没有当场调用,只有真的点一遍界面才知道。
 //
 // 另守一条端到端链路:预置一个不存在的目录 → 启动时的检测应自己退回默认并置告知。
+//
+// 没有用例的:选中一个不可写的目录当场被拒(A3),以 root 运行时没有"不可写"这回事;沙盒里才有的行为,
+// 在沙盒包上手动核,见 docs/ops/mas-submission.md。
 //
 // 运行不打扰使用者:每个用例独立 userData + TRANSFER_E2E_QUIET(见 ui-icons.spec.ts 的说明)。
 import {
@@ -72,7 +73,7 @@ async function openSettings(l: Launched): Promise<void> {
   await page.getByTestId('btn-open-receive-dir').waitFor()
 }
 
-test('「恢复默认」立即落盘,不需要点「保存」', async () => {
+test('「恢复默认」立即落盘', async () => {
   const custom = mkdtempSync(join(tmpdir(), 'my-recv-'))
   const l = await launch({ receiveDir: custom, receiveDirNotice: false })
   try {
@@ -84,7 +85,7 @@ test('「恢复默认」立即落盘,不需要点「保存」', async () => {
     await page.getByTestId('btn-reset-receive-dir').click()
     await expect(page.getByTestId('btn-reset-receive-dir')).toHaveCount(0) // 已是默认 → 按钮消失
 
-    // **不点保存**,直接读盘
+    // 不关设置页,直接读盘
     expect(settingsOnDisk(l.userData).receiveDir).toBeNull()
   } finally {
     await close(l)
@@ -92,7 +93,7 @@ test('「恢复默认」立即落盘,不需要点「保存」', async () => {
   }
 })
 
-test('「知道了」立即落盘,不需要点「保存」', async () => {
+test('「知道了」立即落盘', async () => {
   const l = await launch({ receiveDir: null, receiveDirNotice: true })
   try {
     await openSettings(l)
@@ -165,9 +166,7 @@ test('告知不点「知道了」就关掉设置页,下次打开仍在(D2)', asy
     const page = await l.app.firstWindow()
     await expect(page.getByTestId('receive-dir-notice')).toBeVisible()
 
-    // 关掉设置页再开。这个弹层靠**点遮罩**关闭,没有 Escape 处理——
-    // 用 Escape 的话它不会关,后续点击被遮罩挡住,表现成超时而不是断言失败。
-    // 弹层居中,(5,5) 必落在遮罩上。
+    // 关掉设置页再开。弹层居中,(5,5) 必落在遮罩上。
     await page.mouse.click(5, 5)
     await expect(page.getByTestId('btn-open-receive-dir')).toHaveCount(0) // 确认真的关了
     await page.getByTestId('btn-settings').click()

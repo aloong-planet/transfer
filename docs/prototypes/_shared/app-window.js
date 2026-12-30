@@ -62,7 +62,7 @@ window.AppWindow = (() => {
       `<div class="sb-brand"><strong>Transfer</strong><div class="sb-tools">${updateButton(c, o.update)}` +
       `<button type="button" class="sb-btn" title="${c.themeTip}">${icon('theme', 16)}</button>` +
       `<button type="button" class="sb-btn" title="${c.settings}"${goto}>${icon('settings', 16)}</button></div></div>` +
-      `<div class="sb-self">${c.selfName}</div>` +
+      `<div class="sb-self">${c.selfName}<div class="sb-addr">192.168.3.12</div></div>` +
       `<div class="sb-entry">${icon('inbox', 16)}${c.receivedFiles}</div>` +
       `<div class="sb-group">${c.onlineGroup}</div>` +
       device(0, c.deviceLiving, 'macOS · 192.168.3.24') + device(1, c.deviceWork, c.deviceWorkSub) +
@@ -82,7 +82,7 @@ window.AppWindow = (() => {
     const mask = document.createElement('div')
     mask.className = 'mask'
     mask.dataset.sharedBlock = 'update-confirm'
-    mask.innerHTML = `<div class="dlg small" role="alertdialog" aria-label="${c.confirmTitle}"><h3>${c.confirmTitle}</h3><p>${c.confirmBody}</p>` +
+    mask.innerHTML = `<div class="dlg" role="alertdialog" aria-label="${c.confirmTitle}"><h3>${c.confirmTitle}</h3><p>${c.confirmBody}</p>` +
       `<div class="dlg-foot"><button type="button" class="dlg-btn" data-answer="cancel">${c.cancel}</button><button type="button" class="dlg-btn p" data-answer="install">${c.confirmInstall}</button></div></div>`
     mask.onclick = (e) => {
       const answer = e.target === mask ? 'cancel' : e.target.closest('[data-answer]')?.dataset.answer

@@ -22,7 +22,7 @@ We choose **option 1**.
 - The displayed path resolves symlinks and the path written to does not: both reach the same place, and resolving the written path only adds authorisation variables in the sandbox.
 - A folder that has failed, by being deleted, renamed, losing its disk or failing to resolve its sandbox authorisation, is replaced by the default and the old path is not kept. The four causes are not told apart, since a failed resolution cannot tell its cause and distinguishing them would create a branch that cannot be tested; the user is told through a persisted flag, cleared when the user dismisses the notice or chooses a folder again.
 - The fallback is decided after a re-check, never on a single failed probe, so that a transient failure does not discard the user's choice; the timing is in `docs/specs/receive-dir.md`.
-- Changing the folder, restoring the default and dismissing the notice take effect at once, and Cancel does not undo them, since choosing a folder is a heavy modal action and a notice already read should not come back.
+- Changing the folder, restoring the default and dismissing the notice take effect at once, since choosing a folder is a heavy modal action and a notice already read should not come back.
 - Developer ID builds and Mac App Store builds behave alike, so the user need not know which one is installed; only the sandboxed build stores a security-scoped bookmark.
 
 ## Consequences
@@ -34,5 +34,6 @@ We choose **option 1**.
 
 ## Sources
 
-- `docs/specs/receive-dir.md`: the behaviour, and its sandbox check, measured on the Mac App Store build on 2026-08-23, that the container's `Downloads` is a symlink to the real `~/Downloads`.
+- `docs/specs/receive-dir.md`: the behaviour.
+- `docs/ops/mas-submission.md`: the checks on a sandboxed build. Measured on the Mac App Store build on 2026-08-23, the container's `Downloads` is a symlink to the real `~/Downloads`.
 - The App Store review's two points under Guideline 2.4.5(i).

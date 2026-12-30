@@ -277,6 +277,13 @@ test.describe.serial('image copy', () => {
     await menu().getByText('复制图片', { exact: true }).dispatchEvent('click')
     await expect.poll(async () => (await readClipboard()).width).toBe(100)
     await expect(viewer()).toBeVisible()
+
+    // The application menu can open Settings over the picture; its Esc is not the picture's (settings::REQ-003/AC-03)
+    await page.getByTestId('btn-settings').dispatchEvent('click')
+    await expect(page.getByTestId('settings')).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(page.getByTestId('settings')).toHaveCount(0)
+    await expect(viewer()).toBeVisible()
     await page.keyboard.press('Escape')
     await expect(viewer()).toHaveCount(0)
   })
