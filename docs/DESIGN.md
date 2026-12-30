@@ -585,7 +585,7 @@ settings.ts            # 自动接收开关+阈值(持久化,复用 identity.jso
 
 - **拖拽拿路径**:`File.path` 在 Electron 32 移除 → `webUtils.getPathForFile(file)`。**必须在 preload 调用**(contextBridge 暴露),且只能传**原始** `e.dataTransfer.files` 的 File(重建/克隆/过 IPC 传 File 会丢磁盘背书→返回空串)。`dragover` 必须 `preventDefault()` 否则 drop 不触发。preload 当场把 File[]→string[],只过 string[]。
 - **上传进度**(undici/fetch 无内置):`fs.createReadStream(path)` → `Readable.toWeb()` → `TransformStream`(透传 chunk + 累加 byteLength) → 当 fetch body,**`duplex:'half'` 必填** + 手动带 `Content-Length`。计数发生在传输层拉取 chunk 时(backpressure 驱动)= 真实已发送字节。**已实测**:2MB 往返,32 个渐进进度点、字节/hash 一致。
-- **接收进度**:`receive-file.ts` 已有的 `stream.on('data')`(算 hash)里顺手累加 `chunk.length` 即可,total 取请求里声明的文件大小。
+- **接收进度**:`receive-file.ts` 每写下一块、算 hash 时顺手累加 `chunk.length` 即可,total 取请求里声明的文件大小。
 
 ### 12.2 需求1:设备在线/离线
 
@@ -599,7 +599,7 @@ settings.ts            # 自动接收开关+阈值(持久化,复用 identity.jso
 ### 12.3 需求4:真实进度(改动传输层)
 
 - **发送方**:`http-client.sendFiles` 的 upload 从"`readFile` 整块 body"改为"`createReadStream` + `Readable.toWeb` + `TransformStream` 计数 + `duplex:'half'` + `Content-Length`"。每块回调 `onProgress(fileId, sent, total)`。
-- **接收方**:`receive-file` 的 `stream.on('data')` 累加 received,回调 `onProgress(received, total)`(total 为声明的文件大小)。http-server 透传到 ChatService。
+- **接收方**:`receive-file` 每写下一块累加 received,回调 `onProgress(received, total)`(total 为声明的文件大小)。http-server 透传到 ChatService。
 - **进度不落库**(§11.3 已定):走 IPC `transfer:progress { messageId, sent, total, direction, elapsedMs }` 实时推 UI,DB 只存最终 status 与终态结果。`elapsedMs` 是已用时长,由主进程算(起点只有它知道)。ChatService 维护 fileId→messageId 已有(`recvFileMsg`),发送方 fileId=msgId 直接用。
 - **节流**(实现):`emitProgress` 按 messageId 每 **100ms** 最多推一次;**首帧永远推**(用 `has()` 判空,区分"从未推"与"t=0 推")、**100%(`sent>=total`)强制推**(终态不丢完成帧)。
 - **节流状态清理**(2-C 修复,防泄漏):节流用的 `lastProgressAt` Map,在**任意消息进入终态**(done/failed/rejected/expired)时于 `upsert` 处统一 `delete`。覆盖发送失败/拒绝/超时、接收 `total=0` 降级等**没有 100% 完成帧**的所有路径。`ChatService.upsert` 是唯一收口点。

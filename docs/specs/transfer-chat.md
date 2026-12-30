@@ -99,7 +99,7 @@ The thumbnail's tooltip reads 点击查看原图 · 右键或长按可复制、�
 - transfer-chat::REQ-008/AC-02: With auto-accept on, a request is received without asking when each of its files is no larger than the size limit, which is 100 MB (100 × 1024 × 1024 bytes) until changed. One file over the limit makes the whole request wait for the user.
 - transfer-chat::REQ-008/AC-03: Settings has the checkbox 启用自动接收(文本消息始终自动接收) / Enable auto-accept (text messages always auto-accepted) and the number input 自动接收文件大小上限: / Auto-accept file size limit:, in MB, greyed out while the checkbox is off; a negative number counts as 0. They apply when the user presses 保存 / Save, and 取消 / Cancel discards them.
 - transfer-chat::REQ-008/AC-04: The settings are stored in `settings.json` as `autoAccept`, with `enabled` and `maxBytes` (in bytes).
-- transfer-chat::REQ-008/AC-05: On the desktop and on the iPhone alike, a file sent with more bytes than the size its request stated, by which it was accepted, fails with 文件校验失败 / File verification failed as soon as this shows, and nothing of it is kept.
+- transfer-chat::REQ-008/AC-05: On the desktop and on the iPhone alike, the receiver fails a not yet received file sent with more bytes than the size its request stated, with 文件校验失败 / File verification failed, as soon as this shows. It keeps none of it, answers 500, and reads and drops what still arrives, cutting the upload off after 2 s.
 
 ### transfer-chat::REQ-009 No cap on file size, nor on count beyond the request's limits
 
