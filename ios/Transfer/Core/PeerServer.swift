@@ -3,6 +3,8 @@ import Foundation
 
 enum ReceiveFailure: Error {
     case checksum, storage, interrupted
+    /// The sender sends more bytes of the file than it stated
+    case larger
     /// The sender cancelled the file (transfer-chat::REQ-012/AC-06)
     case cancelled
 }
@@ -305,7 +307,8 @@ final class PeerServer {
                 let missing = sessions.end(id, now: now()) ?? []
                 for other in missing { delegate.fileFailed(session: id, fileId: other, other == fileId ? failure : .interrupted) }
             }
-            return .message(500, "Failed to receive file")
+            // Of a file that is too large the rest is not read
+            return HTTPResponse(status: 500, body: Self.message("Failed to receive file"), closes: failure == .larger)
         }
     }
 
@@ -396,11 +399,14 @@ final class PeerServer {
     /// Writes the body into the held bytes in the app's own data, after the ones `held` covers, and moves the file to
     /// the receive folder once complete and verified, so a file never shows its content half written. The checksum
     /// covers the whole file: it goes on from `held`'s, and `held` ends up covering every byte written. The held bytes
-    /// stay where they are when this throws: the caller decides whether they are kept.
+    /// stay where they are when this throws: the caller decides whether they are kept. They never become more than the
+    /// size the file was accepted by (transfer-chat::REQ-008/AC-05).
     private nonisolated static func store(
         _ body: HTTPBody, as meta: FileMeta, into held: inout SessionManager.Held, in directory: URL,
         progress: @Sendable (Int64) async -> Void
     ) async throws -> URL {
+        // What the body announces is judged before any of it is taken; one that announces nothing, as its bytes arrive
+        if let announced = body.declaredLength, announced > max(0, meta.size) - held.count { throw ReceiveFailure.larger }
         let files = FileManager.default
         let partial = held.url
         let target: URL
@@ -421,6 +427,7 @@ final class PeerServer {
 
         do {
             _ = try await consume(body, from: held.count, progress: progress) { data in
+                guard held.count + Int64(data.count) <= meta.size else { throw ReceiveFailure.larger }
                 do { try handle.write(contentsOf: data) } catch { throw ReceiveFailure.storage }
                 held.digest.update(data: data)
                 held.count += Int64(data.count)

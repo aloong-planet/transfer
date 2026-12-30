@@ -30,7 +30,7 @@ describe('receiving a file (electron-security::REQ-001)', () => {
     dir = mkdtempSync(join(tmpdir(), 'transfer-receive-order-'))
     const content = Buffer.from('a received file, complete')
     const seen: Array<{ path: string; partial: string; finalSize: number }> = []
-    const result = await receiveFileToDir(Readable.from([content]), 'doc.txt', dir, undefined, undefined, 0, async (path) => {
+    const result = await receiveFileToDir(Readable.from([content]), 'doc.txt', dir, content.length, undefined, async (path) => {
       seen.push({ path, partial: readFileSync(path, 'utf8'), finalSize: statSync(join(dir, 'doc.txt')).size })
     })
     expect(seen).toHaveLength(1)
@@ -50,7 +50,7 @@ describe('receiving a file (electron-security::REQ-001)', () => {
         else this.destroy(new Error('aborted'))
       }
     })
-    await expect(receiveFileToDir(stream, 'doc.txt', dir, undefined, undefined, 0, async () => {})).rejects.toThrow('aborted')
+    await expect(receiveFileToDir(stream, 'doc.txt', dir, 100, undefined, async () => {})).rejects.toThrow('aborted')
     expect(readdirSync(dir)).toEqual([])
   })
 
@@ -58,7 +58,7 @@ describe('receiving a file (electron-security::REQ-001)', () => {
     dir = mkdtempSync(join(tmpdir(), 'transfer-receive-order-'))
     const wrong = '0'.repeat(64)
     await expect(
-      receiveFileToDir(Readable.from([Buffer.from('a received file')]), 'doc.txt', dir, wrong, undefined, 0, async () => {})
+      receiveFileToDir(Readable.from([Buffer.from('a received file')]), 'doc.txt', dir, 100, wrong, async () => {})
     ).rejects.toThrow('sha256 mismatch')
     expect(readdirSync(dir)).toEqual([])
   })
@@ -82,7 +82,7 @@ describe('a partial file held while its transfer waits', () => {
     dir = mkdtempSync(join(tmpdir(), 'transfer-partial-'))
     const whole = Buffer.from('0123456789abcdefghij')
     const p = await reservePartial('doc.txt', dir)
-    const err = await appendToPartial(breaking(whole.subarray(0, 8)), p, 0).catch((e: unknown) => e)
+    const err = await appendToPartial(breaking(whole.subarray(0, 8)), p, 0, whole.length).catch((e: unknown) => e)
     expect(err).toBeInstanceOf(ReceiveError)
     expect((err as ReceiveError).kind).toBe('connection')
     expect(await heldBytes(p)).toBe(8)
@@ -91,7 +91,7 @@ describe('a partial file held while its transfer waits', () => {
     expect(readFileSync(join(dir, parts[0])).toString()).toBe('01234567')
 
     const progress: number[] = []
-    await appendToPartial(Readable.from([whole.subarray(8)]), p, 8, (received) => progress.push(received), whole.length)
+    await appendToPartial(Readable.from([whole.subarray(8)]), p, 8, whole.length, (received) => progress.push(received))
     expect(progress.at(-1)).toBe(whole.length)
     const res = await completePartial(p, sha(whole), async () => {})
     expect(readFileSync(res.path).toString()).toBe(whole.toString())
@@ -103,8 +103,8 @@ describe('a partial file held while its transfer waits', () => {
     dir = mkdtempSync(join(tmpdir(), 'transfer-partial-'))
     const whole = Buffer.from('fresh content')
     const p = await reservePartial('doc.txt', dir)
-    await appendToPartial(breaking(Buffer.from('old bytes')), p, 0).catch(() => {})
-    await appendToPartial(Readable.from([whole]), p, 0)
+    await appendToPartial(breaking(Buffer.from('old bytes')), p, 0, whole.length).catch(() => {})
+    await appendToPartial(Readable.from([whole]), p, 0, whole.length)
     expect(await heldBytes(p)).toBe(whole.length)
     const res = await completePartial(p, sha(whole), async () => {})
     expect(readFileSync(res.path).toString()).toBe('fresh content')
@@ -113,8 +113,8 @@ describe('a partial file held while its transfer waits', () => {
   it('a completed file whose hash differs from the sender\'s fails and nothing is kept (REQ-013/AC-02)', async () => {
     dir = mkdtempSync(join(tmpdir(), 'transfer-partial-'))
     const p = await reservePartial('doc.txt', dir)
-    await appendToPartial(breaking(Buffer.from('first ')), p, 0).catch(() => {})
-    await appendToPartial(Readable.from([Buffer.from('changed')]), p, 6)
+    await appendToPartial(breaking(Buffer.from('first ')), p, 0, 13).catch(() => {})
+    await appendToPartial(Readable.from([Buffer.from('changed')]), p, 6, 13)
     const err = await completePartial(p, sha(Buffer.from('first second')), async () => {}).catch((e: unknown) => e)
     expect((err as ReceiveError).kind).toBe('sha256')
     expect(readdirSync(dir)).toEqual([])
@@ -123,7 +123,7 @@ describe('a partial file held while its transfer waits', () => {
   it('discarding a partial deletes its bytes and its reserved name', async () => {
     dir = mkdtempSync(join(tmpdir(), 'transfer-partial-'))
     const p = await reservePartial('doc.txt', dir)
-    await appendToPartial(breaking(Buffer.from('some bytes')), p, 0).catch(() => {})
+    await appendToPartial(breaking(Buffer.from('some bytes')), p, 0, 100).catch(() => {})
     await discardPartial(p)
     expect(readdirSync(dir)).toEqual([])
   })
@@ -133,7 +133,7 @@ describe('a partial file held while its transfer waits', () => {
     const p = await reservePartial('doc.txt', dir)
     // the .part path taken by a folder: opening it for writing fails as a disk error does
     mkdirSync(p.partPath)
-    const err = await appendToPartial(Readable.from([Buffer.from('x')]), p, 0).catch((e: unknown) => e)
+    const err = await appendToPartial(Readable.from([Buffer.from('x')]), p, 0, 1).catch((e: unknown) => e)
     expect((err as ReceiveError).kind).toBe('disk')
   })
 })
@@ -154,7 +154,7 @@ describe('a partial file kept across a restart', () => {
     const whole = Buffer.from('0123456789abcdefghij')
     const p = await adoptPartial(await keptOnDisk(whole, 8))
     expect(await heldBytes(p)).toBe(8)
-    await appendToPartial(Readable.from([whole.subarray(8)]), p, 8)
+    await appendToPartial(Readable.from([whole.subarray(8)]), p, 8, whole.length)
     const res = await completePartial(p, sha(whole), async () => {})
     expect(res.fileName).toBe('doc.txt')
     expect(readFileSync(join(dir, 'doc.txt')).toString()).toBe('0123456789abcdefghij')
@@ -168,7 +168,7 @@ describe('a partial file kept across a restart', () => {
     unlinkSync(join(dir, 'doc.txt'))
     writeFileSync(join(dir, 'doc.txt'), 'someone else')
     const p = await adoptPartial(partPath)
-    await appendToPartial(Readable.from([whole.subarray(8)]), p, 8)
+    await appendToPartial(Readable.from([whole.subarray(8)]), p, 8, whole.length)
     const res = await completePartial(p, sha(whole), async () => {})
     expect(res.fileName).toBe('doc (1).txt')
     expect(readFileSync(join(dir, 'doc.txt'), 'utf8')).toBe('someone else')

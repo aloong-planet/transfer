@@ -235,6 +235,35 @@ final class LoopbackTests: PeerServerDelegate {
         }
     }
 
+    // transfer-chat::REQ-008/AC-05: a file that comes with more bytes than stated ends there, whether its upload announces
+    // them or not, and nothing of it stays; one of exactly the stated size arrives
+    @Test(arguments: [true, false]) func aFileOfMoreBytesThanStatedEnds(announced: Bool) async throws {
+        try await withServer { address, _ in
+            for (stated, sent) in [(5, 6), (0, 1), (100_000, 3_000_000), (100_000, 100_000)] {
+                (failures, progress) = ([:], [])
+                let meta = FileMeta(id: "f", fileName: "\(stated).bin", size: Int64(stated), fileType: "x", resumeKey: "k\(sent)")
+                let sender = sender(address)
+                let answer = try JSONDecoder().decode(PrepareUploadResponse.self, from: await sender.offer(meta).body)
+                var upload = uploadRequest(address, answer, "POST")
+                // Given as a stream it has no length, so URLSession sends it chunked
+                if !announced { upload.httpBodyStream = InputStream(data: Data(count: sent)) }
+                // The sender reads the refusal, or finds the connection closed
+                let status = try? await sender.send(upload, announced ? Data(count: sent) : nil).statusCode
+                if sent > stated {
+                    #expect(status == nil || status == 500)
+                    try await until("the file to fail") { failures["f"] != nil }
+                    #expect(failures["f"] == .larger)
+                    #expect(progress.allSatisfy { $0 <= stated })
+                    #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).isEmpty)
+                } else {
+                    #expect(status == 200)
+                    #expect(failures.isEmpty)
+                }
+                #expect(try FileManager.default.contentsOfDirectory(atPath: partialFolder.path).isEmpty)
+            }
+        }
+    }
+
     // MARK: Resuming (ADR-0028)
 
     private func sender(_ address: PeerAddress) -> RawSender { RawSender(port: address.port, as: own) }
@@ -435,6 +464,20 @@ final class LoopbackTests: PeerServerDelegate {
             #expect(failures["f"] == .checksum)
             #expect(!FileManager.default.fileExists(atPath: kept.path))
             #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).isEmpty)
+        }
+    }
+
+    // transfer-chat::REQ-008/AC-05: the bytes held count
+    @Test func aWaitingFileThatGrewFailsAsItContinues() async throws {
+        try await withServer { address, _ in
+            let data = Data(count: 300_000)
+            let answer = try await prepare(address, data)
+            _ = try await cutUpload(address, answer, data, at: 100_000)
+            let rest = try? await send(uploadRequest(address, answer, "POST", offset: 100_000), Data(count: 200_001)).statusCode
+            #expect(rest == nil || rest == 500)
+            try await until("the file to fail") { failures["f"] != nil }
+            #expect(failures["f"] == .larger)
+            #expect(try FileManager.default.contentsOfDirectory(atPath: partialFolder.path).isEmpty)
         }
     }
 

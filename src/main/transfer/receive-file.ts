@@ -31,10 +31,10 @@ export interface ReceiveResult {
   sha256: string
 }
 
-/** Why receiving a file failed: the sender's connection broke, the disk refused the bytes, or the hash differs */
+/** Why receiving a file failed: the sender's connection broke, the disk refused the bytes, the hash differs, or the file is larger than stated */
 export class ReceiveError extends Error {
   constructor(
-    readonly kind: 'connection' | 'disk' | 'sha256',
+    readonly kind: 'connection' | 'disk' | 'sha256' | 'size',
     message: string,
     readonly code?: string
   ) {
@@ -125,22 +125,23 @@ export async function heldBytes(p: PartialFile): Promise<number> {
  * Writes a request body to the partial file: from the first byte when `offset` is 0, which drops any bytes
  * held before (ADR-0028), otherwise after the `offset` bytes held, which the caller has checked.
  * A broken request keeps what was written. Rejects with a ReceiveError: `connection` when the body
- * stopped, `disk` when writing failed.
+ * stopped, `disk` when writing failed, `size` when it goes on past `size`, of which nothing is written.
  */
 export async function appendToPartial(
   stream: Readable,
   p: PartialFile,
   offset: number,
-  /** 接收进度回调(§12.3):bytes held so far of the whole file, and its size (0 when unknown) */
-  onProgress?: (received: number, total: number) => void,
-  total = 0
+  /** What the sender stated, by which the file was accepted: the file never grows beyond it (transfer-chat::REQ-008/AC-05) */
+  size: number,
+  /** 接收进度回调(§12.3):bytes held so far of the whole file, and its size */
+  onProgress?: (received: number, total: number) => void
 ): Promise<void> {
   const prev = written.get(p)
   if (prev) await prev.busy.catch(() => {})
   const w: Written =
     offset > 0 && prev ? prev : { hash: createHash('sha256'), bytes: 0, busy: Promise.resolve() }
   written.set(p, w)
-  const run = writeBody(stream, p.partPath, offset > 0 ? 'a' : 'w', w, onProgress, total)
+  const run = writeBody(stream, p.partPath, offset > 0 ? 'a' : 'w', w, size, onProgress)
   w.busy = run
   await run
 }
@@ -150,8 +151,8 @@ async function writeBody(
   partPath: string,
   flags: 'a' | 'w',
   w: Written,
-  onProgress: ((received: number, total: number) => void) | undefined,
-  total: number
+  size: number,
+  onProgress: ((received: number, total: number) => void) | undefined
 ): Promise<void> {
   let fh: FileHandle
   try {
@@ -165,11 +166,12 @@ async function writeBody(
   let diskFailure: unknown = null
   const out = new Writable({
     write(chunk: Buffer, _enc, cb) {
+      if (w.bytes + chunk.length > size) return cb(larger(size))
       writeAll(fh, chunk).then(
         () => {
           w.hash.update(chunk)
           w.bytes += chunk.length
-          onProgress?.(w.bytes, total) // §12.3:与 hash 消费同一 chunk,零额外成本
+          onProgress?.(w.bytes, size) // §12.3:与 hash 消费同一 chunk,零额外成本
           cb()
         },
         (err: unknown) => {
@@ -183,6 +185,7 @@ async function writeBody(
     await pipeline(stream, out)
   } catch (err) {
     if (diskFailure) throw diskError(diskFailure)
+    if (err instanceof ReceiveError) throw err
     const code = (err as NodeJS.ErrnoException).code
     throw new ReceiveError('connection', (err as Error).message, code)
   } finally {
@@ -196,6 +199,11 @@ async function writeAll(fh: FileHandle, chunk: Buffer): Promise<void> {
     const { bytesWritten } = await fh.write(chunk, off, chunk.length - off)
     off += bytesWritten
   }
+}
+
+/** The failure of a file whose sender sends more bytes of it than the `size` it stated */
+export function larger(size: number): ReceiveError {
+  return new ReceiveError('size', `more bytes than the ${size} stated`)
 }
 
 function diskError(err: unknown): ReceiveError {
@@ -262,16 +270,15 @@ export async function receiveFileToDir(
   stream: Readable,
   rawFileName: string,
   receiveDir: string,
+  /** As appendToPartial's */
+  size: number,
   expectedSha256?: string,
-  /** 接收进度回调(§12.3);total 从 Content-Length 头,未知则传 0 */
-  onProgress?: (received: number, total: number) => void,
-  total = 0,
   /** Quarantines the complete partial file before it gets its final name (electron-security::REQ-001) */
   quarantine: (path: string) => Promise<void> = quarantineReceivedFile
 ): Promise<ReceiveResult> {
   const p = await reservePartial(rawFileName, receiveDir)
   try {
-    await appendToPartial(stream, p, 0, onProgress, total)
+    await appendToPartial(stream, p, 0, size)
   } catch (err) {
     await discardPartial(p)
     throw err

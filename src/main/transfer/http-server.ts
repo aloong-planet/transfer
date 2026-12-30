@@ -13,6 +13,7 @@ import {
   completePartial,
   discardPartial,
   heldBytes,
+  larger,
   ReceiveError,
   reservePartial,
   type PartialFile
@@ -363,23 +364,25 @@ export function createHttpServer(deps: HttpServerDeps): FastifyInstance {
             .send({ message: 'Upload-Offset differs from the bytes held' })
         }
       }
+      // What it announces is judged before any of it is taken; one that announces nothing, as its bytes arrive
+      const size = decision.fileMeta.size
+      if (wanted + Number(req.headers['content-length']) > size) throw larger(size)
       if (!partial) {
         partial = await reservePartial(decision.fileMeta.fileName, deps.receiveDir())
         deps.sessions.holdPartial(sessionId, fileId, partial)
         if (deps.sessions.keeps(sessionId, fileId)) deps.onPartialReserved?.(fileId, partial.partPath)
       }
-      const total = decision.fileMeta.size || wanted + (Number(req.headers['content-length']) || 0)
       await appendToPartial(
         req.raw,
         partial,
         wanted,
-        (received, tot) => {
+        size,
+        (received, total) => {
           // 字节在流动 = 会话不空闲。放在这里而不是 app-core 的进度处理里:
           // 空闲判定属传输层,且这里是唯一能拿到"确实收到了字节"的位置(见 SessionManager.touch)
           deps.sessions.touch(sessionId)
-          deps.onFileProgress?.(fileId, received, tot)
-        },
-        total
+          deps.onFileProgress?.(fileId, received, total)
+        }
       )
       const res = await completePartial(partial, decision.fileMeta.sha256)
       // S3:落盘期间会话可能已被 cancel。markReceived 校验 sessionId,
@@ -407,9 +410,11 @@ export function createHttpServer(deps: HttpServerDeps): FastifyInstance {
       // cancel, a timeout), which reports its files.
       if (deps.sessions.onUploadFailed(sessionId, fileId).failed) {
         // ③-C:通知对应消息转 failed,不留"已接收"假象
-        const reason: ReceiveFailure = kind === 'sha256' ? 'sha256' : kind === 'disk' ? 'enospc' : 'interrupted'
+        const reason: ReceiveFailure = kind === 'sha256' || kind === 'size' ? 'sha256' : kind === 'disk' ? 'enospc' : 'interrupted'
         deps.onFilesFailed?.([fileId], reason)
       }
+      // The rest of the body is not read
+      if (kind === 'size') reply.header('connection', 'close')
       return reply.code(500).send({ message: 'Failed to receive file' })
     } finally {
       done()
