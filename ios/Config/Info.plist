@@ -2,9 +2,9 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-	<!-- Peers present self-signed certificates, which App Transport Security refuses whatever the app decides. Every
-	     request checks the certificate against the peer's fingerprint instead (PeerClient), and the app talks to
-	     nothing but peers. -->
+	<!-- For the tests, which act as peers through URLSession: peers present self-signed certificates, which App Transport
+	     Security refuses whatever the app decides. The app's own requests are not subject to it, talk to nothing but peers,
+	     and check each certificate against the peer's fingerprint (HTTPClient). -->
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsArbitraryLoads</key>

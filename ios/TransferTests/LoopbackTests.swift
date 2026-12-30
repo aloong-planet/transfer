@@ -1,6 +1,5 @@
 import CryptoKit
 import Foundation
-import Network
 import Testing
 @testable import Transfer
 
@@ -30,6 +29,12 @@ final class LoopbackTests: PeerServerDelegate {
     /// The id of a file whose uploads wait in `uploading` while the others go on
     var holdsFile: String?
     var uploading: [CheckedContinuation<Void, Never>] = []
+    /// The senders are in the device list, or have room there
+    var isListed = true
+    /// Whether each file request was to be asked about even where files are accepted automatically
+    var askedAnyway: [Bool] = []
+    /// The files of the last request asked about
+    var offered: [String: FileMeta] = [:]
     var texts: [String] = []
     var received: [String: URL] = [:]
     var failures: [String: ReceiveFailure] = [:]
@@ -53,7 +58,10 @@ final class LoopbackTests: PeerServerDelegate {
 
     func peerRegistered(_ info: DeviceInfo, address: String) { texts.append("\(info.alias)@\(address)") }
     func textReceived(_ text: String, from info: DeviceInfo) { texts.append(text) }
-    func shouldAccept(_ files: [String: FileMeta], from info: DeviceInfo, session: String) async -> Bool {
+    func lists(_ info: DeviceInfo, address: String) -> Bool { isListed }
+    func shouldAccept(_ files: [String: FileMeta], from info: DeviceInfo, session: String, asks: Bool) async -> Bool {
+        askedAnyway.append(asks)
+        offered = files
         guard answersLater else { return accepts }
         return await withCheckedContinuation { asking.append($0) }
     }
@@ -65,16 +73,20 @@ final class LoopbackTests: PeerServerDelegate {
     private func uploadAnswered() { uploadsAnswered += 1 }
     func fileProgress(session: String, fileId: String, received: Int64, total: Int64) { progress.append(received) }
     func fileReceived(session: String, fileId: String, at url: URL) { received[fileId] = url }
-    func fileFailed(session: String, fileId: String, _ failure: ReceiveFailure) { failures[fileId] = failure }
+    func filesFailed(session: String, fileIds: [String], _ failure: ReceiveFailure) { fileIds.forEach { failures[$0] = failure } }
     func partialKept(session: String, fileId: String, at url: URL) { partials[fileId] = url }
     func filesWaiting(session: String, fileIds: [String], since: Date) { waiting += fileIds }
     func filesResumed(session: String, fileIds: [String]) { resumed += fileIds }
-    func fileTakenOver(session: String, fileId: String) {}
+    func filesTakenOver(_ files: [(session: String, fileId: String)]) {}
     func receiptsChanged(_ receipts: [KeptReceipt]) {}
     /// Kept bytes the next resend claims, and the time the server reads them until, as a long read of them takes
     var claim: (url: URL, readUntil: Date)?
 
-    func claimKept(fingerprint: String, meta: FileMeta) -> URL? {
+    func keptFiles(fingerprint: String, _ files: [String: FileMeta]) -> [String: Message.ID] {
+        claim == nil ? [:] : files.mapValues { _ in UUID() }
+    }
+
+    func claimKept(_ file: Message.ID) -> URL? {
         guard let claim else { return nil }
         self.claim = nil
         routes?.now = { claim.readUntil }
@@ -270,13 +282,8 @@ final class LoopbackTests: PeerServerDelegate {
         try await withServer { address, _ in
             let answer = try await prepare(address, Data(count: 5))
             let query = try #require(uploadRequest(address, answer, "POST").url?.query)
-            let tls = NWProtocolTLS.Options()
-            sec_protocol_options_set_verify_block(tls.securityProtocolOptions, { _, _, done in done(true) }, .global())
-            let connection = NWConnection(
-                host: "127.0.0.1", port: .init(rawValue: UInt16(address.port))!, using: NWParameters(tls: tls, tcp: .init())
-            )
+            let connection = rawConnection(to: address.port)
             defer { connection.cancel() }
-            connection.start(queue: .global())
             let start = ContinuousClock.now
             let request = "POST \(LocalSend.upload)?\(query) HTTP/1.1\r\n\(rest)"
             connection.send(content: Data(request.utf8), completion: .idempotent)
@@ -313,6 +320,106 @@ final class LoopbackTests: PeerServerDelegate {
             try await until("the file to fail") { failures["f"] != nil }
             #expect(failures["f"] == .larger)
             #expect(partials.isEmpty || !FileManager.default.fileExists(atPath: partials["f"]!.path))
+        }
+    }
+
+    // MARK: What a request may take
+
+    private func post(_ path: String, _ body: Data, to address: PeerAddress, announced: Bool = true) async throws -> Int {
+        var request = URLRequest(url: URL(string: "https://127.0.0.1:\(address.port)\(path)")!)
+        request.httpMethod = "POST"
+        // Given as a stream it has no length, so URLSession sends it chunked
+        if !announced { request.httpBodyStream = InputStream(data: body) }
+        return try await sender(address).send(request, announced ? body : nil).statusCode
+    }
+
+    // discovery::REQ-005/AC-01: a body over its limit is refused before anything in it is looked at
+    @Test(arguments: [true, false]) func aBodyOverItsLimitIsRefused(announced: Bool) async throws {
+        try await withServer { address, _ in
+            let info = String(decoding: try JSONEncoder().encode(own), as: UTF8.self)
+            for (path, body, limit) in [
+                (LocalSend.register, info, LocalSend.maxSmallBody),
+                (LocalSend.prepareUpload, #"{"info":\#(info),"files":{"f":{"fileName":"a","size":1,"fileType":"text","preview":"hi"}}}"#, LocalSend.maxFileList)
+            ] {
+                let body = Data(body.utf8)
+                // JSON may end in spaces
+                #expect(try await post(path, body + Data(repeating: 32, count: limit - body.count), to: address, announced: announced) < 300)
+                #expect(texts.count == 1)
+                let status = try await post(path, body + Data(repeating: 32, count: limit - body.count + 1), to: address, announced: announced)
+                #expect(status == 413)
+                #expect(texts.count == 1)
+                texts = []
+            }
+        }
+    }
+
+    private func names(_ count: Int, _ prefix: String = "f") -> [String: FileMeta] {
+        Dictionary(uniqueKeysWithValues: (0..<count).map { index in
+            ("\(prefix)\(index)", FileMeta(id: "", fileName: "a", size: 1, fileType: "x", resumeKey: "\(prefix)\(index)"))
+        })
+    }
+
+    private func offer(_ files: [String: FileMeta], to address: PeerAddress) async throws -> Int {
+        try await post(LocalSend.prepareUpload, JSONEncoder().encode(PrepareUploadRequest(info: own, files: files)), to: address)
+    }
+
+    // discovery::REQ-006/AC-05, AC-07: a request names 30,000 files at most, and is asked about once more than that would
+    // wait together
+    @Test func aRequestNamesSoManyFilesAtMostAndMoreThanThatDoNotWaitUnasked() async throws {
+        try await withServer { address, _ in
+            let tooMany = try await offer(names(30_001), to: address)
+            #expect(tooMany == 413)
+            #expect(askedAnyway.isEmpty)
+            for (count, prefix, isAsked) in [(20_000, "f", false), (10_000, "g", false), (1, "h", true)] {
+                let status = try await offer(names(count, prefix), to: address)
+                #expect(status == 200)
+                #expect(askedAnyway.last == isAsked)
+                idleOut()
+            }
+            #expect(waiting.count == 30_001)
+        }
+    }
+
+    // discovery::REQ-006/AC-08: a text that comes with a file is not kept with it
+    @Test func aTextThatComesWithAFileIsNotKept() async throws {
+        try await withServer { address, _ in
+            let file = FileMeta(id: "f", fileName: "a.txt", size: 100_000, fileType: "x", sha256: "s", preview: "a text", resumeKey: "k")
+            let answer = try await sender(address).offer(file)
+            #expect(answer.status == 200)
+            #expect(offered["f"]?.fileName == "a.txt")
+            #expect(offered["f"]?.preview == nil)
+        }
+    }
+
+    // ios-client::REQ-001/AC-09: what a device sends that the list has no room for is refused
+    @Test func whatComesFromADeviceThatIsNotListedIsRefused() async throws {
+        try await withServer { address, fingerprint in
+            isListed = false
+            await #expect(throws: SendFailure.rejected) {
+                try await client.sendText("x", to: address, fingerprint: fingerprint, as: own)
+            }
+            let files = [try file("a.txt", Data("a".utf8))]
+            await #expect(throws: SendFailure.rejected) {
+                try await client.sendFiles(files, to: address, fingerprint: fingerprint, as: own) { _, _ in }
+            }
+            #expect(texts.isEmpty)
+            #expect(askedAnyway.isEmpty)
+        }
+    }
+
+    // transfer-chat::REQ-018/AC-06: a file whose upload starts when the receiver already waits is refused with 403, and
+    // waits too
+    @Test func aFileThatStartsWhenItsReceiverWaitsWaitsToo() async throws {
+        try await withServer { address, fingerprint in
+            holdsUploads = true
+            let files = [try file("late.bin", Data(count: 10))]
+            let sending = Task { try await client.sendFiles(files, to: address, fingerprint: fingerprint, as: own) { _, _ in } }
+            try await until("the upload") { uploading.count == 1 }
+            idleOut()
+            #expect(waiting == ["late.bin"])
+            uploading[0].resume()
+            guard case .stopped(_, let ended) = try await sending.value else { return #expect(Bool(false), "the send ended") }
+            #expect(ended["late.bin"]?.outcome == .waiting)
         }
     }
 
@@ -573,8 +680,9 @@ final class LoopbackTests: PeerServerDelegate {
             // end of it
             try await until("the receiver's end of the cut upload") { uploadsAnswered == 1 }
             idleOut()
-            let target = PeerClient.Target(address: address, fingerprint: fingerprint, session: session)
-            let held = await client.heldBytes(target, fileId: "waits.bin", token: stopped.token)
+            let held = await client.linked(to: address, fingerprint) {
+                await client.heldBytes(.init(link: $0, session: session), fileId: "waits.bin", token: stopped.token)
+            }
             guard case .held(let offset) = held else {
                 Issue.record("not held: \(held)")
                 return
@@ -582,8 +690,10 @@ final class LoopbackTests: PeerServerDelegate {
             try #require(offset > 0)
             progress = []
             let fractions = Fractions()
-            let outcome = await client.sendRest(of: outgoing.url, target, fileId: "waits.bin", token: stopped.token, from: offset) {
-                fractions.add($0)
+            let outcome = await client.linked(to: address, fingerprint) {
+                await client.sendRest(
+                    of: outgoing.url, .init(link: $0, session: session), fileId: "waits.bin", token: stopped.token, from: offset
+                ) { fractions.add($0) }
             }
             #expect(outcome == .done)
             #expect(try Data(contentsOf: #require(received["waits.bin"])) == data)
@@ -598,10 +708,12 @@ final class LoopbackTests: PeerServerDelegate {
     // transfer-chat::REQ-012/AC-06, AC-07 on the phone as sender: the receiver's answers end a waiting file
     @Test func theReceiversAnswerAboutAWaitingFile() async throws {
         try await withServer { address, fingerprint in
-            let target = PeerClient.Target(address: address, fingerprint: fingerprint, session: "unknown")
-            #expect(await client.heldBytes(target, fileId: "f", token: "t") == .status(404))
-            let away = PeerClient.Target(address: PeerAddress(host: "127.0.0.1", port: 1), fingerprint: fingerprint, session: "s")
-            #expect(await client.heldBytes(away, fileId: "f", token: "t") == .unreachable)
+            for (place, answer) in [(address, HeldAnswer.status(404)), (PeerAddress(host: "127.0.0.1", port: 1), .unreachable)] {
+                let held = await client.linked(to: place, fingerprint) {
+                    await client.heldBytes(.init(link: $0, session: "unknown"), fileId: "f", token: "t")
+                }
+                #expect(held == answer)
+            }
         }
     }
 

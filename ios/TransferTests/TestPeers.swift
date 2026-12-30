@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import Network
 import Testing
 @testable import Transfer
 
@@ -37,6 +38,8 @@ final class StubReceiver: PeerServerDelegate {
     private(set) var events: [String] = []
     /// How the files that failed here failed, in order
     private(set) var failures: [ReceiveFailure] = []
+    /// The times a device registered with it
+    private(set) var registrations = 0
     /// The cancels of waiting files that reached it (DELETE upload)
     private(set) var deletes = 0
     private var textWaiters: [() -> Void] = []
@@ -144,15 +147,16 @@ final class StubReceiver: PeerServerDelegate {
         events.append("upload")
     }
 
-    func peerRegistered(_ info: DeviceInfo, address: String) {}
+    func peerRegistered(_ info: DeviceInfo, address: String) { registrations += 1 }
     func textReceived(_ text: String, from info: DeviceInfo) {
         texts.append(text)
         events.append("text")
         textWaiters.forEach { $0() }
         textWaiters = []
     }
-    func shouldAccept(_ files: [String: FileMeta], from info: DeviceInfo, session: String) async -> Bool {
-        asks.append(files.values.map(\.fileName))
+    func lists(_ info: DeviceInfo, address: String) -> Bool { true }
+    func shouldAccept(_ files: [String: FileMeta], from info: DeviceInfo, session: String, asks: Bool) async -> Bool {
+        self.asks.append(files.values.map(\.fileName))
         resumeKeys.append(files.values.map(\.resumeKey))
         guard holds else {
             await textCame(within: 1)
@@ -163,12 +167,13 @@ final class StubReceiver: PeerServerDelegate {
     }
     func fileProgress(session: String, fileId: String, received: Int64, total: Int64) {}
     func fileReceived(session: String, fileId: String, at url: URL) { received.append(url) }
-    func fileFailed(session: String, fileId: String, _ failure: ReceiveFailure) { failures.append(failure) }
+    func filesFailed(session: String, fileIds: [String], _ failure: ReceiveFailure) { failures += fileIds.map { _ in failure } }
     func partialKept(session: String, fileId: String, at url: URL) {}
     func filesWaiting(session: String, fileIds: [String], since: Date) {}
     func filesResumed(session: String, fileIds: [String]) {}
-    func fileTakenOver(session: String, fileId: String) {}
-    func claimKept(fingerprint: String, meta: FileMeta) -> URL? { nil }
+    func filesTakenOver(_ files: [(session: String, fileId: String)]) {}
+    func keptFiles(fingerprint: String, _ files: [String: FileMeta]) -> [String: Message.ID] { [:] }
+    func claimKept(_ file: Message.ID) -> URL? { nil }
     func receiptsChanged(_ receipts: [KeptReceipt]) {}
 }
 
@@ -213,6 +218,29 @@ func withApp(
     let peer = try await model.addDevice(#require(HostInput("127.0.0.1:\(port)")))
     defer { if let device = model.device(peer) { model.removeDevice(device) } }
     try await body(model, stub, peer)
+}
+
+/// A peer that answers every connection with what a test writes on it, as no server of this app would. Its certificate is
+/// that of the stand-in receiver, not the app's own.
+@MainActor
+func withRawPeer(
+    _ answer: @escaping @Sendable (NWConnection) async throws -> Void, _ body: (PeerAddress, String) async throws -> Void
+) async throws {
+    let identity = try Identity.loadOrCreate(
+        tag: Data("com.aloongplanet.transfer.ios.tests.stub-receiver".utf8), label: "Transfer test stub receiver"
+    )
+    let tls = NWProtocolTLS.Options()
+    sec_protocol_options_set_local_identity(tls.securityProtocolOptions, try #require(sec_identity_create(identity.secIdentity)))
+    // Any port: that of the test before can still be taken
+    let listener = try NWListener(using: NWParameters(tls: tls, tcp: .init()), on: .any)
+    listener.newConnectionHandler = { connection in
+        connection.start(queue: .global())
+        Task { try? await answer(connection) }
+    }
+    listener.start(queue: .global())
+    defer { listener.cancel() }
+    try await until("the listener") { listener.state == .ready }
+    try await body(PeerAddress(host: "127.0.0.1", port: Int(try #require(listener.port).rawValue)), identity.fingerprint)
 }
 
 /// Accepts any certificate, for requests a test makes by hand
@@ -302,4 +330,13 @@ struct RawSender {
             output.close()
         }
     }
+}
+
+/// A TLS connection to a server on this machine, on which a test writes what it likes
+func rawConnection(to port: Int) -> NWConnection {
+    let tls = NWProtocolTLS.Options()
+    sec_protocol_options_set_verify_block(tls.securityProtocolOptions, { _, _, done in done(true) }, .global())
+    let connection = NWConnection(host: "127.0.0.1", port: .init(rawValue: UInt16(port))!, using: NWParameters(tls: tls, tcp: .init()))
+    connection.start(queue: .global())
+    return connection
 }

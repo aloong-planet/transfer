@@ -118,7 +118,12 @@ struct SessionManager {
     private var cancelled: [String: (token: String, stoppedAt: Date)] = [:]
     /// "session\nfile" -> a file that arrived whole from a sender that resumes, until 24 hours from its transfer's end
     /// are over (transfer-chat::REQ-012/AC-08). The app keeps these across a restart.
-    private(set) var receipts: [String: KeptReceipt] = [:]
+    private(set) var receipts: [String: KeptReceipt] = [:] { didSet { receiptChanges += 1 } }
+    /// How often `receipts` was written to
+    private(set) var receiptChanges = 0
+
+    /// The files of the transfers that wait, those included that have arrived (discovery::REQ-006/AC-07)
+    var waitingFiles: Int { waiting.values.reduce(0) { $0 + $1.requested.count } }
 
     /// Opens a pending session and returns its id, or nil when another session is in the way. The same device asking
     /// again while its first request is unanswered replaces that request.
@@ -222,9 +227,10 @@ struct SessionManager {
 
     /// Records a file that is in place. False when the session ended while the file was being written.
     mutating func markReceived(_ id: String, fileId: String, now: Date) -> Bool {
-        guard let current = session, current.id == id else { return false }
-        if current.resumable, current.missing.contains(fileId), let token = current.tokens[fileId] {
-            let receipt = KeptReceipt(sessionId: id, fileId: fileId, token: token, size: current.requested[fileId]?.size ?? 0)
+        // Not bound to a name: what `missing` lost below would then be copied for it, at every file
+        guard session?.id == id else { return false }
+        if session?.resumable == true, session?.missing.contains(fileId) == true, let token = session?.tokens[fileId] {
+            let receipt = KeptReceipt(sessionId: id, fileId: fileId, token: token, size: session?.requested[fileId]?.size ?? 0)
             receipts[receipt.key] = receipt
         }
         session?.missing.remove(fileId)
@@ -356,23 +362,29 @@ struct SessionManager {
         if remains == nil, isCurrent { endReceipts(of: transfer.id, at: now) }
     }
 
-    /// A resend of a waiting file, from the same sender with the same `resumeKey`, size and SHA-256, takes the file
-    /// and its kept bytes over (transfer-chat::REQ-014/AC-04, AC-05): the waiting transfer no longer knows it, and ends
-    /// once no file is left, as after a cancel. Nil when no such file waits.
-    mutating func takeOverWaiting(fingerprint: String, meta: FileMeta, now: Date) -> TakenOver? {
-        for (id, transfer) in waiting.sorted(by: { $0.key < $1.key }) where transfer.fingerprint == fingerprint {
-            for fileId in transfer.missing.sorted() {
-                guard let wanted = transfer.requested[fileId],
-                      meta.resends(resumeKey: wanted.resumeKey, size: wanted.size, sha256: wanted.sha256) else { continue }
-                var found = transfer
-                let held = found.partials.removeValue(forKey: fileId)
-                found.missing.remove(fileId)
-                found.tokens[fileId] = nil
-                afterCancel(found, isCurrent: false, now: now)
-                return TakenOver(sessionId: id, fileId: fileId, held: held)
+    /// The resends among `files` of waiting files, from the same sender with the same `resumeKey`, size and SHA-256, take
+    /// those and their kept bytes over (transfer-chat::REQ-014/AC-04, AC-05): the waiting transfer no longer knows them,
+    /// and ends once no file is left, as after a cancel. By the id of the file that resends each.
+    mutating func takeOverWaiting(fingerprint: String, _ files: [String: FileMeta], now: Date) -> [String: TakenOver] {
+        // Looked through once for all of them
+        var places: [SameFile: [(transfer: String, file: String)]] = [:]
+        for (id, transfer) in waiting.sorted(by: { $0.key > $1.key }) where transfer.fingerprint == fingerprint {
+            for fileId in transfer.missing.sorted(by: >) {
+                if let file = transfer.requested[fileId]?.sameFile { places[file, default: []].append((id, fileId)) }
             }
         }
-        return nil
+        guard !places.isEmpty else { return [:] }
+        var taken: [String: TakenOver] = [:]
+        for (id, meta) in files.sorted(by: { $0.key < $1.key }) {
+            // Taken out of `waiting` while it changes, so that its files are not copied for each
+            guard let file = meta.sameFile, let place = places[file]?.popLast(),
+                  var found = waiting.removeValue(forKey: place.transfer) else { continue }
+            taken[id] = TakenOver(sessionId: place.transfer, fileId: place.file, held: found.partials.removeValue(forKey: place.file))
+            found.missing.remove(place.file)
+            found.tokens[place.file] = nil
+            afterCancel(found, isCurrent: false, now: now)
+        }
+        return taken
     }
 
     /// The receiver cancels one of its waiting files (transfer-chat::REQ-012/AC-06): it ends, and is remembered so that
@@ -415,10 +427,11 @@ struct SessionManager {
         }
         cancelled = cancelled.filter { !LocalSend.waitIsOver(since: $0.value.stoppedAt, at: now) }
         // A transfer still current or waiting answers for its files itself
-        receipts = receipts.filter {
+        let kept = receipts.filter {
             session?.id == $0.value.sessionId || waiting[$0.value.sessionId] != nil
                 || !LocalSend.waitIsOver(since: $0.value.endedAt ?? now, at: now)
         }
+        if kept.count != receipts.count { receipts = kept }
         return result
     }
 

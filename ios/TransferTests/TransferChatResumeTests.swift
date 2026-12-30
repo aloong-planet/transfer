@@ -454,6 +454,67 @@ extension WholeApp {
             }
         }
 
+        /// What a receiver made by hand does with uploads, and how many connections brought it any
+        final class Uploads {
+            var cuts = true
+            var connections = 0
+        }
+
+        // transfer-chat::REQ-018/AC-04, AC-05 for files that wait: they go on over the connections of a send, and while the
+        // receiver breaks every connection only the first of them are tried
+        @Test func waitingFilesGoOnOverTheConnectionsOfASend() async throws {
+            let own = try Identity.loadOrCreate(
+                tag: Data("com.aloongplanet.transfer.ios.tests.stub-receiver".utf8), label: "Transfer test stub receiver"
+            ).fingerprint
+            let uploads = Uploads()
+            try await withRawPeer({ connection in
+                let stream = HTTPStream(connection, BodyReading())
+                var isCounted = false
+                while let request = try await stream.nextRequest(remoteIP: "") {
+                    let answer: HTTPResponse
+                    switch request.path {
+                    case LocalSend.register:
+                        answer = .json(DeviceInfo(alias: "Raw", fingerprint: own))
+                    case LocalSend.prepareUpload:
+                        let asked = try await request.body.whole(upTo: LocalSend.maxFileList) { try JSONDecoder().decode(PrepareUploadRequest.self, from: $0) }
+                        answer = .json(PrepareUploadResponse(sessionId: "s", files: asked.files.mapValues { _ in "token" }, resume: [:]))
+                    case LocalSend.upload:
+                        if !isCounted { await MainActor.run { uploads.connections += 1 } }
+                        isCounted = true
+                        if await uploads.cuts { return connection.cancel() }
+                        answer = request.method == "HEAD" ? HTTPResponse(status: 204, headers: ["Upload-Offset": "0"]) : HTTPResponse(status: 200)
+                    default:
+                        answer = HTTPResponse(status: 200)
+                    }
+                    try await request.body.drain()
+                    try await stream.send(answer)
+                }
+            }) { address, _ in
+                try await withStorage { storage in
+                    let model = AppModel(usesMulticast: false, storage: storage)
+                    try await backInFront(model)
+                    defer { model.enterBackground() }
+                    let peer = try await model.addDevice(#require(HostInput("127.0.0.1:\(address.port)")))
+                    let urls = try (0..<30).map { try OutgoingFiles.create(named: "\($0).bin", Data(count: 1000)) }
+                    let all = { (status: Message.Status) in model.conversation(peer).filter { $0.status == status }.count == urls.count }
+                    model.sendFiles(urls, to: peer)
+                    try await until("the files to wait") { all(.waiting) }
+                    uploads.connections = 0
+                    model.resumeRound()
+                    try await until("the first ones") { uploads.connections >= PeerClient.filesAtATime }
+                    try await Task.sleep(for: .milliseconds(300))
+                    #expect(uploads.connections < 2 * PeerClient.filesAtATime)
+                    (uploads.cuts, uploads.connections) = (false, 0)
+                    try await until("the files sent") {
+                        model.resumeRound()
+                        return all(.done)
+                    }
+                    // Of 60 requests
+                    #expect((1...20).contains(uploads.connections))
+                }
+            }
+        }
+
         // transfer-chat::REQ-014/AC-04 and ios-client::REQ-002/AC-05 on the phone as sender: the app was closed with the
         // file waiting, which then shows as failed; Send again continues from the bytes the receiver holds
         @Test func sendAgainAfterARestartContinuesFromTheBytesTheReceiverHolds() async throws {

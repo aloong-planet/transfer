@@ -16,7 +16,8 @@ final class AppModel: PeerServerDelegate {
     }
 
     private(set) var devices: [Device] = []
-    private(set) var messages: [Message] = []
+    private var list = MessageList()
+    var messages: [Message] { list.all }
     /// Message id -> fraction, for the transfers in progress
     private(set) var progress: [UUID: Double] = [:]
     /// Sent files not yet read for their hash, whose request has not gone out (transfer-chat::REQ-017); not saved
@@ -60,6 +61,11 @@ final class AppModel: PeerServerDelegate {
     @ObservationIgnored private var starting: Task<Void, Never>?
     @ObservationIgnored private(set) var port = LocalSend.defaultPort
     @ObservationIgnored private var probing: Set<String> = []
+    /// This many devices are looked for at a time, those the user never used apart: any device can put itself, and made-up
+    /// ones, in the list
+    @ObservationIgnored private let probes = (used: Slots(32), unused: Slots(32))
+    /// The announcements being answered
+    @ObservationIgnored private var replies = 0
     @ObservationIgnored private var answer: ((Bool, Message.Status) -> Void)?
     /// "session/file" -> message, for the files being received
     @ObservationIgnored private var receiving: [String: UUID] = [:]
@@ -140,7 +146,7 @@ final class AppModel: PeerServerDelegate {
         // Devices saved before each had a colour
         for index in devices.indices where devices[index].hue == nil { devices[index].hue = Hue.spare(among: devices.compactMap(\.hue)) }
         // Whatever was under way or waiting ended with the previous run (transfer-chat::REQ-012/AC-07)
-        messages = storage.loadMessages().map(Self.endedWithPreviousRun)
+        list = MessageList(storage.loadMessages().map(Self.endedWithPreviousRun))
         // Kept bytes outlive a restart for their 24 hours; the partial files of other transfers go
         // (transfer-chat::REQ-013/AC-01)
         dropExpiredPartials(now: Date())
@@ -196,12 +202,11 @@ final class AppModel: PeerServerDelegate {
     /// at the start, on every retry round while the app runs, and before a resend claims them. Those of a file still
     /// waiting go with its transfer, at the server.
     private func dropExpiredPartials(now: Date) {
-        for index in messages.indices {
-            guard let path = messages[index].partialPath, case .receiveFailed = messages[index].status else { continue }
-            if let stopped = messages[index].stoppedAt, !LocalSend.waitIsOver(since: stopped, at: now) { continue }
-            try? FileManager.default.removeItem(at: AppFolders.incoming.appendingPathComponent(path))
-            messages[index].partialPath = nil
-            scheduleSave()
+        for message in messages {
+            guard message.partialPath != nil, case .receiveFailed = message.status else { continue }
+            if let stopped = message.stoppedAt, !LocalSend.waitIsOver(since: stopped, at: now) { continue }
+            discardPartial(message)
+            update(message.id) { $0.partialPath = nil }
         }
     }
 
@@ -375,9 +380,7 @@ final class AppModel: PeerServerDelegate {
         guard httpServer != nil else { return }
         multicast?.stop()
         if usesMulticast {
-            let discovery = MulticastDiscovery { [weak self] info, address in
-                Task { @MainActor in self?.announced(info, address: address) }
-            }
+            let discovery = MulticastDiscovery { [weak self] info, address in await self?.announced(info, address: address) }
             discovery.start()
             multicast = discovery
         }
@@ -421,15 +424,19 @@ final class AppModel: PeerServerDelegate {
         }
         for device in devices where probing.insert(device.fingerprint).inserted {
             Task {
-                await probe(device)
+                await (device.isUsed ? probes.used : probes.unused).run(first: device.isOnline) { await self.probe(device.fingerprint) }
                 probing.remove(device.fingerprint)
             }
         }
     }
 
     /// Registers with a saved device, which both tells it where this phone is and shows whether it is there.
-    private func probe(_ device: Device) async {
+    private func probe(_ fingerprint: String) async {
+        guard let device = device(fingerprint) else { return }
         for host in device.isOnline ? [device.address] : device.hosts {
+            // It waited its turn, and the last address its time: the phone can have left the network meanwhile
+            // (ios-client::REQ-004/AC-01), and the device the list
+            guard httpServer != nil, self.device(fingerprint) != nil else { return }
             guard let info = try? await client.register(
                 at: PeerAddress(host: host, port: device.port), fingerprint: device.fingerprint, as: selfInfo
             ) else { continue }
@@ -440,6 +447,8 @@ final class AppModel: PeerServerDelegate {
 
     private func saw(_ info: DeviceInfo, as fingerprint: String, at address: String, port: Int, typedHost: String? = nil) {
         guard let own = identity?.fingerprint, !Fingerprint.matches(fingerprint, own) else { return }
+        // The one the user adds is taken into a full list too
+        guard device(fingerprint) != nil || makeRoom() || typedHost != nil else { return }
         var device = device(fingerprint) ?? Device(
             fingerprint: fingerprint, name: info.alias, address: address, port: port, hue: Hue.spare(among: devices.compactMap(\.hue))
         )
@@ -460,17 +469,36 @@ final class AppModel: PeerServerDelegate {
         if unchanged != device || before.lastSeen == nil { scheduleSave() }
     }
 
+    /// Drops devices until the list has room for one more; false when none can go (ios-client::REQ-001/AC-09)
+    private func makeRoom() -> Bool {
+        let excess = devices.count - LocalSend.maxDevices + 1
+        guard excess > 0 else { return true }
+        let gone = Device.droppable(among: devices, messages: messages).prefix(excess)
+        guard gone.count == excess else { return false }
+        remove(Array(gone))
+        return true
+    }
+
     private func announced(_ info: DeviceInfo, address: String) {
         guard let own = identity?.fingerprint, !Fingerprint.matches(info.fingerprint, own) else { return }
         let port = info.port ?? LocalSend.defaultPort
         saw(info, as: info.fingerprint, at: address, port: port)
-        guard info.announce == true else { return }
-        let target = PeerAddress(host: address, port: port)
-        Task { _ = try? await client.register(at: target, fingerprint: info.fingerprint, as: selfInfo) }
+        // Its next announcement can be answered (discovery::REQ-006/AC-04)
+        guard info.announce == true, device(info.fingerprint) != nil, replies < LocalSend.maxReplies else { return }
+        replies += 1
+        Task {
+            _ = try? await client.register(at: PeerAddress(host: address, port: port), fingerprint: info.fingerprint, as: selfInfo)
+            replies -= 1
+        }
     }
 
     func peerRegistered(_ info: DeviceInfo, address: String) {
         saw(info, as: info.fingerprint, at: address, port: info.port ?? LocalSend.defaultPort)
+    }
+
+    func lists(_ info: DeviceInfo, address: String) -> Bool {
+        if device(info.fingerprint) == nil { peerRegistered(info, address: address) }
+        return device(info.fingerprint) != nil
     }
 
     /// Adds the device at an address the user typed and returns its fingerprint.
@@ -489,15 +517,20 @@ final class AppModel: PeerServerDelegate {
         throw failure
     }
 
-    func removeDevice(_ device: Device) {
-        devices.removeAll { $0.fingerprint == device.fingerprint }
-        for message in conversation(device.fingerprint) where message.direction == .sent {
+    func removeDevice(_ device: Device) { remove([device]) }
+
+    private func remove(_ gone: [Device]) {
+        let gone = Set(gone.map(\.fingerprint))
+        devices.removeAll { gone.contains($0.fingerprint) }
+        for message in messages where gone.contains(message.peer) {
+            if case .receiveFailed = message.status { discardPartial(message) }
+            guard message.direction == .sent else { continue }
             waitingSends[message.id] = nil
             takes.removeValue(forKey: message.id)?.cancel()
             taking[message.id] = nil
             discardOutgoing(message)
         }
-        messages.removeAll { $0.peer == device.fingerprint }
+        if messages.contains(where: { gone.contains($0.peer) }) { list.remove { gone.contains($0.peer) } }
         scheduleSave()
     }
 
@@ -680,7 +713,7 @@ final class AppModel: PeerServerDelegate {
 
     /// Sends a picked item in a request of its own, under its message's resume key
     private func sendTaken(_ id: UUID, _ url: URL, to peer: String) {
-        guard let message = messages.first(where: { $0.id == id }) else { return }
+        guard let message = list[id] else { return }
         let outgoing = OutgoingFile(id: id.uuidString.lowercased(), url: url, resumeKey: message.resumeKey!)
         trackFiles([(id, url)], to: peer, lanes.files([outgoing], to: peer))
     }
@@ -719,7 +752,7 @@ final class AppModel: PeerServerDelegate {
 
     /// A file of a send the receiver did not accept is declined at its answer (transfer-chat::REQ-018/AC-03)
     private func decline(_ fileIds: [String]) {
-        for case let id? in fileIds.map({ UUID(uuidString: $0) }) where messages.contains(where: { $0.id == id }) {
+        for case let id? in fileIds.map({ UUID(uuidString: $0) }) where list[id] != nil {
             endedEarly.insert(id)
             finish(id, .declined)
         }
@@ -728,7 +761,7 @@ final class AppModel: PeerServerDelegate {
     /// A file of a send ends as soon as its own upload does, while the others go on (transfer-chat::REQ-018/AC-01).
     /// A waiting one goes on in the retry rounds, which run in its device's attachment lane: after this send.
     private func fileEnded(_ fileId: String, _ outcome: FileOutcome, _ waiting: WaitingSend) {
-        guard let id = UUID(uuidString: fileId), messages.contains(where: { $0.id == id }) else { return }
+        guard let id = UUID(uuidString: fileId), list[id] != nil else { return }
         endedEarly.insert(id)
         settle(id, outcome, waiting)
     }
@@ -801,10 +834,12 @@ final class AppModel: PeerServerDelegate {
         let byPeer = Dictionary(grouping: waitingSends.filter { !flowing.contains($0.key) }, by: \.value.peer)
         for (peer, files) in byPeer where !resumingPeers.contains(peer) && device(peer)?.isOnline == true {
             resumingPeers.insert(peer)
-            let resumed = lanes.resume(to: peer) { [weak self] address in
-                await withTaskGroup(of: Void.self) { group in
-                    for (id, waiting) in files {
-                        group.addTask { await self?.resumeOne(id, waiting, at: address) }
+            // They share a link: once the device is found out of reach, each of those left would otherwise try for
+            // `connectTimeout` in its turn
+            let resumed = lanes.resume(to: peer) { [weak self, client] address in
+                await client.linked(to: address, peer) { link in
+                    _ = await results(of: files.map { ($0.key, $0.value) }, atATime: PeerClient.filesAtATime) { id, waiting in
+                        await self?.resumeOne(id, waiting, over: link)
                     }
                 }
             }
@@ -815,14 +850,14 @@ final class AppModel: PeerServerDelegate {
         }
     }
 
-    private func resumeOne(_ id: UUID, _ waiting: WaitingSend, at address: PeerAddress) async {
-        guard waitingSends[id] == waiting else { return }
+    private func resumeOne(_ id: UUID, _ waiting: WaitingSend, over link: PeerLink) async {
+        guard waitingSends[id] == waiting, httpServer != nil else { return }
         // A file that can no longer be read fails here, before its receiver is taken back for it
         guard FileManager.default.fileExists(atPath: waiting.url.path) else {
             waitingSends[id] = nil
             return finish(id, .failed(.fileMissing))
         }
-        let target = PeerClient.Target(address: address, fingerprint: waiting.peer, session: waiting.session)
+        let target = PeerClient.Target(link: link, session: waiting.session)
         let held = await client.heldBytes(target, fileId: waiting.fileId, token: waiting.token)
         guard waitingSends[id] == waiting else { return }
         let offset: Int64
@@ -898,11 +933,10 @@ final class AppModel: PeerServerDelegate {
         for (key, cancel) in keptCancels where cancel.direction == .sent && !telling.contains(key) {
             guard let device = device(cancel.peer), device.isOnline else { continue }
             telling.insert(key)
-            let target = PeerClient.Target(
-                address: PeerAddress(host: device.address, port: device.port), fingerprint: cancel.peer, session: cancel.sessionId
-            )
             Task {
-                let answer = await client.cancel(target, fileId: cancel.fileId, token: cancel.token)
+                let answer = await client.linked(to: PeerAddress(host: device.address, port: device.port), cancel.peer) { link in
+                    await client.cancel(.init(link: link, session: cancel.sessionId), fileId: cancel.fileId, token: cancel.token)
+                }
                 telling.remove(key)
                 if answer.isTold, keptCancels[key] == cancel {
                     keptCancels[key] = nil
@@ -922,7 +956,7 @@ final class AppModel: PeerServerDelegate {
     }
 
     private func sendProgress(_ fileId: String, _ fraction: Double) {
-        guard let id = UUID(uuidString: fileId), messages.contains(where: { $0.id == id && $0.isUnfinished }) else { return }
+        guard let id = UUID(uuidString: fileId), list[id]?.isUnfinished == true else { return }
         progress[id] = fraction
     }
 
@@ -933,26 +967,27 @@ final class AppModel: PeerServerDelegate {
         if !inForeground { notifier.post(text, from: info.alias, peer: info.fingerprint) }
     }
 
-    func shouldAccept(_ files: [String: FileMeta], from info: DeviceInfo, session: String) async -> Bool {
+    func shouldAccept(_ files: [String: FileMeta], from info: DeviceInfo, session: String, asks: Bool) async -> Bool {
+        let takesUnasked = autoAccept && !asks
         // A retry replaces the sender's earlier request
         answer?(false, .expired)
         let items = files.sorted { $0.value.fileName < $1.value.fileName }.map { fileId, meta in
             let content = Message.Content.file(name: sanitizeFileName(meta.fileName), size: meta.size, path: nil)
-            let status = autoAccept ? Message.Status.transferring : .awaitingAnswer
+            let status = takesUnasked ? Message.Status.transferring : .awaitingAnswer
             var message = Message(direction: .received, peer: info.fingerprint, content: content, status: status)
             (message.resumeKey, message.sha256) = (meta.resumeKey, meta.sha256)
             return (fileId, message)
         }
         items.forEach { append($0.1) }
-        let totalSize = files.values.reduce(0) { $0 + $1.size }
+        let totalSize = files.values.lazy.map(\.size).total
         if !inForeground {
-            let text = autoAccept
+            let text = takesUnasked
                 ? String(localized: "notification.receiving \(files.count) \(totalSize.fileSize)")
                 : String(localized: "notification.offer \(files.count) \(totalSize.fileSize)")
             notifier.post(text, from: info.alias, peer: info.fingerprint)
         }
 
-        if !autoAccept {
+        if !takesUnasked {
             incoming = IncomingRequest(
                 id: session, peer: info.fingerprint, sender: info.alias, fileNames: items.map { files[$0.0]!.fileName },
                 totalSize: totalSize
@@ -1003,18 +1038,21 @@ final class AppModel: PeerServerDelegate {
         transfersChanged()
     }
 
-    func fileFailed(session: String, fileId: String, _ failure: ReceiveFailure) {
-        let key = "\(session)/\(fileId)"
-        guard let id = receiving.removeValue(forKey: key) ?? waitingReceives.removeValue(forKey: key) else { return }
+    func filesFailed(session: String, fileIds: [String], _ failure: ReceiveFailure) {
         let problem: Message.ReceiveProblem = switch failure {
         case .storage: .storage
         case .checksum, .larger: .checksum
         case .interrupted: .interrupted
         case .cancelled: .cancelled
         }
-        // The server deletes the bytes of a file that fails while the app runs
-        update(id) { $0.partialPath = nil }
-        finish(id, .receiveFailed(problem))
+        for fileId in fileIds {
+            let key = "\(session)/\(fileId)"
+            guard let id = receiving.removeValue(forKey: key) ?? waitingReceives.removeValue(forKey: key) else { continue }
+            // The server deletes the bytes of a file that fails while the app runs
+            update(id) { $0.partialPath = nil }
+            finish(id, .receiveFailed(problem))
+        }
+        // Once for all of them: it saves every message
         transfersChanged()
     }
 
@@ -1053,11 +1091,11 @@ final class AppModel: PeerServerDelegate {
         transfersChanged()
     }
 
-    func fileTakenOver(session: String, fileId: String) {
-        // Its kept bytes go on with the resend's message, which is the one that remains
-        guard let id = waitingReceives.removeValue(forKey: "\(session)/\(fileId)") else { return }
-        progress[id] = nil
-        messages.removeAll { $0.id == id }
+    func filesTakenOver(_ files: [(session: String, fileId: String)]) {
+        // Their kept bytes go on with the resend's messages, which are the ones that remain
+        let gone = Set(files.compactMap { waitingReceives.removeValue(forKey: "\($0.session)/\($0.fileId)") })
+        for id in gone { progress[id] = nil }
+        list.remove { gone.contains($0.id) }
         scheduleSave()
         transfersChanged()
     }
@@ -1066,30 +1104,32 @@ final class AppModel: PeerServerDelegate {
         storage.save(receipts: receipts)
     }
 
-    func claimKept(fingerprint: String, meta: FileMeta) -> URL? {
+    func keptFiles(fingerprint: String, _ files: [String: FileMeta]) -> [String: Message.ID] {
         dropExpiredPartials(now: Date())
-        guard let index = messages.lastIndex(where: { message in
-            guard message.direction == .received, message.peer == fingerprint, message.partialPath != nil,
-                  case .receiveFailed = message.status, case .file(_, let size, _) = message.content else { return false }
-            return meta.resends(resumeKey: message.resumeKey, size: size, sha256: message.sha256)
-        }), let path = messages[index].partialPath else { return nil }
+        var kept: [SameFile: [Message.ID]] = [:]
+        for message in messages where message.direction == .received && message.peer == fingerprint && message.partialPath != nil {
+            if case .receiveFailed = message.status, let file = message.sameFile { kept[file, default: []].append(message.id) }
+        }
+        return kept.isEmpty ? [:] : files.compactMapValues { meta in meta.sameFile.flatMap { kept[$0]?.popLast() } }
+    }
+
+    func claimKept(_ file: Message.ID) -> URL? {
+        guard let message = list[file], case .receiveFailed = message.status, let path = message.partialPath else { return nil }
         // The failed message stays failed, without its bytes
-        messages[index].partialPath = nil
-        scheduleSave()
+        update(file) { $0.partialPath = nil }
         return AppFolders.incoming.appendingPathComponent(path)
     }
 
     // MARK: Messages
 
     private func append(_ message: Message) {
-        messages.append(message)
+        list.append(message)
         if openPeer == message.peer { markRead(message.peer) }
         scheduleSave()
     }
 
     private func update(_ id: UUID, _ change: (inout Message) -> Void) {
-        guard let index = messages.firstIndex(where: { $0.id == id }) else { return }
-        change(&messages[index])
+        list.update(id, change)
         scheduleSave()
     }
 
@@ -1103,7 +1143,7 @@ final class AppModel: PeerServerDelegate {
         preparing.remove(id)
         update(id) { $0.status = status }
         // A delivered copy is only worth its space while the conversation shows it as a picture
-        if status == .done, let message = messages.first(where: { $0.id == id }), message.direction == .sent,
+        if status == .done, let message = list[id], message.direction == .sent,
            let url = message.fileURL, !FileKind(url.lastPathComponent).isImage {
             discardOutgoing(message)
         }
@@ -1113,12 +1153,16 @@ final class AppModel: PeerServerDelegate {
         waitingSends[message.id] = nil
         takes.removeValue(forKey: message.id)?.cancel()
         taking[message.id] = nil
-        messages.removeAll { $0.id == message.id }
+        list.remove { $0.id == message.id }
         scheduleSave()
     }
 
     private func discardOutgoing(_ message: Message) {
         if let url = message.fileURL { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+    }
+
+    private func discardPartial(_ message: Message) {
+        if let path = message.partialPath { try? FileManager.default.removeItem(at: AppFolders.incoming.appendingPathComponent(path)) }
     }
 
     private func scheduleSave() {
@@ -1134,6 +1178,27 @@ final class AppModel: PeerServerDelegate {
         saveTask = nil
         storage.save(devices: devices)
         storage.save(messages: messages)
+    }
+}
+
+/// Runs what it is given a few at a time, in the order it was given, and what is to go first before the rest
+@MainActor
+final class Slots {
+    private var free: Int
+    private var first: [CheckedContinuation<Void, Never>] = []
+    private var rest: [CheckedContinuation<Void, Never>] = []
+
+    init(_ count: Int) { free = count }
+
+    func run(first goesFirst: Bool = false, _ work: () async -> Void) async {
+        if free > 0 {
+            free -= 1
+        } else {
+            await withCheckedContinuation { if goesFirst { first.append($0) } else { rest.append($0) } }
+        }
+        await work()
+        // The place goes to the next in line
+        if !first.isEmpty { first.removeFirst().resume() } else if !rest.isEmpty { rest.removeFirst().resume() } else { free += 1 }
     }
 }
 

@@ -458,7 +458,7 @@ struct SessionTests {
     @Test func aResendTakesOverAWaitingFile() {
         var manager = SessionManager()
         let (id, tokens) = waitingTransfer(&manager)
-        let taken = manager.takeOverWaiting(fingerprint: "f", meta: summed["a"]!, now: start + 40)
+        let taken = manager.takeOverWaiting(fingerprint: "f", ["again": summed["a"]!], now: start + 40)["again"]
         let asked = manager.resumeQuery(sessionId: id, fileId: "a", token: tokens["a"]!, remoteIP: "1", now: start + 41)
         let other = manager.resumeQuery(sessionId: id, fileId: "b", token: tokens["b"]!, remoteIP: "1", now: start + 41)
         #expect(taken?.sessionId == id)
@@ -482,7 +482,7 @@ struct SessionTests {
         case .sender: fingerprint = "g"
         case .sha256: meta.sha256 = "sum-other"
         }
-        let taken = manager.takeOverWaiting(fingerprint: fingerprint, meta: meta, now: start + 40)
+        let taken = manager.takeOverWaiting(fingerprint: fingerprint, ["again": meta], now: start + 40)["again"]
         let asked = manager.resumeQuery(sessionId: id, fileId: "a", token: tokens["a"]!, remoteIP: "1", now: start + 41)
         #expect(taken == nil)
         #expect(asked == .held(resumed: ["a", "b"]))
@@ -499,7 +499,8 @@ struct SessionTests {
         (resend.resumeKey, resend.sha256) = (key, sum)
         let earlierSum: String? = sum == nil ? nil : "s"
         let earlierKey: String? = key == nil ? nil : "k"
-        #expect(resend.resends(resumeKey: earlierKey, size: 5, sha256: earlierSum) == same)
+        let isSame = resend.sameFile.map { $0 == SameFile(resumeKey: earlierKey, size: 5, sha256: earlierSum) } ?? false
+        #expect(isSame == same)
     }
 
     /// A resend that takes over the last waiting file of a transfer in which another file arrived whole leaves that
@@ -510,7 +511,7 @@ struct SessionTests {
         let tokens = manager.accept(id, now: start) ?? [:]
         _ = manager.markReceived(id, fileId: "a", now: start)
         _ = manager.sweep(now: start + 30)
-        let taken = manager.takeOverWaiting(fingerprint: "f", meta: summed["b"]!, now: start + 40)
+        let taken = manager.takeOverWaiting(fingerprint: "f", ["again": summed["b"]!], now: start + 40)["again"]
         let asked = manager.resumeQuery(sessionId: id, fileId: "a", token: tokens["a"]!, remoteIP: "2", now: start + 41)
         let another = manager.open(remoteIP: "3", fingerprint: "g", files: files, now: start + 42)
         #expect(taken?.fileId == "b")
@@ -534,7 +535,7 @@ struct SessionTests {
         let ended: Bool = switch ends {
         case .receiverCancels: manager.cancelWaiting(sessionId: id, fileId: "b", now: later) != nil
         case .senderCancels: manager.cancelFile(sessionId: id, fileId: "b", token: tokens["b"]!, now: later) != nil
-        case .resendTakesOver: manager.takeOverWaiting(fingerprint: "f", meta: summed["b"]!, now: later) != nil
+        case .resendTakesOver: manager.takeOverWaiting(fingerprint: "f", ["again": summed["b"]!], now: later)["again"] != nil
         }
         _ = manager.sweep(now: stop + LocalSend.waitLimit - 1)
         let early = manager.resumeQuery(sessionId: id, fileId: "a", token: tokens["a"]!, remoteIP: "2", now: stop + LocalSend.waitLimit - 1)

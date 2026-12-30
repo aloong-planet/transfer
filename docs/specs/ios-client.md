@@ -14,12 +14,13 @@ A Transfer app for the iPhone that talks to Transfer on Windows and macOS over t
 
 - ios-client::REQ-001/AC-01: 添加电脑 / Add a Computer takes an IP address or a computer name, with an optional `:port`; without one the port is 53317. A name without a dot is tried as `<name>.local` first and then as typed.
 - ios-client::REQ-001/AC-02: A device is added when it answers `POST /api/localsend/v2/register` at that address and the fingerprint it states is that of the certificate it presented. Its conversation then opens.
-- ios-client::REQ-001/AC-03: A device that registers with the phone, or whose announcement the phone receives, is added without being typed.
-- ios-client::REQ-001/AC-04: Added devices are kept until the user removes them. While the app is open it registers with each every 5 seconds, which also puts the phone in that computer's device list. A device that neither answers nor calls for 15 seconds is offline.
+- ios-client::REQ-001/AC-03: A device that registers with the phone, sends it a text or files, or whose announcement the phone receives, is added without being typed.
+- ios-client::REQ-001/AC-04: Devices are kept until the user removes them, except as ios-client::REQ-001/AC-09 says. While the app is open it registers with each every 5 seconds, which also puts the phone in that computer's device list; it tries at most 32 of the devices the user has used (ios-client::REQ-001/AC-09) and 32 of the others at a time, and the rest as those are done with, online ones first. One whose answer is not there whole after 3 seconds has not answered. A device that neither answers nor calls for 15 seconds is offline.
 - ios-client::REQ-001/AC-05: An offline device is looked for at its last address, at what the user typed, and at the host name in its name when the name has the form `<user>'s <host>`. Only a device that presents the saved fingerprint's certificate counts as found.
-- ios-client::REQ-001/AC-06: Removing a device asks first, by the name of the device, and deletes its conversation. Received files stay. A computer that is still online is found again and comes back with an empty conversation.
+- ios-client::REQ-001/AC-06: Removing a device asks first, by the name of the device, and deletes its conversation, with the bytes kept of its failed files ([transfer-chat::REQ-013/AC-01](transfer-chat.md)). Received files stay. A computer that is still online is found again and comes back with an empty conversation.
 - ios-client::REQ-001/AC-07: The app sends and hears the announcements of [discovery::REQ-001](discovery.md), with `deviceType` "mobile", where iOS lets it. A computer that hears the phone appears on the phone by itself; adding its address is for when it does not.
 - ios-client::REQ-001/AC-08: Computers show the phone under a name the user can change in the settings. Until one is chosen it is the phone's model, such as "iPhone 15 Pro", or "iPhone" when iOS does not know the model. The first start asks for a name once; leaving it blank keeps the model.
+- ios-client::REQ-001/AC-09: The list holds at most 500 devices, save for those the user adds by address when no room can be made. When it is full, a device that would be added without being typed takes the place of one the user has not used, that is, neither added by its address nor opened the conversation of. Those there is no message with go first, then the others, and among each the one heard from longest ago. One with which a transfer goes on, waits for its connection or waits for the user's answer is not dropped. A dropped device goes as a removed one does (ios-client::REQ-001/AC-06), without asking. From a list of more than 500, such as one an earlier version saved, as many are dropped at once as leave 499, or none when that many cannot be. When no room can be made, the new device is not added, its announcements get no answer, and the texts and files it sends are answered 403. A device the user adds by its address makes room the same way, and is added also when there is none.
 
 ### ios-client::REQ-002 Sending
 
@@ -40,7 +41,7 @@ A Transfer app for the iPhone that talks to Transfer on Windows and macOS over t
 
 ### ios-client::REQ-003 Receiving
 
-- ios-client::REQ-003/AC-01: Texts are accepted always, also while files are asked about or received ([transfer-chat::REQ-016/AC-03](transfer-chat.md)). Files are asked about, wherever the user is in the app, with the sender, the number of files, their size and the first three names. Without an answer in 5 minutes the request expires.
+- ios-client::REQ-003/AC-01: Texts are accepted always, also while files are asked about or received ([transfer-chat::REQ-016/AC-03](transfer-chat.md)), except from a device the list has no room for (ios-client::REQ-001/AC-09). Files are asked about, wherever the user is in the app, with the sender, the number of files, their size and the first three names. Without an answer in 5 minutes the request expires.
 - ios-client::REQ-003/AC-02: With 自动接收文件 / Accept files automatically on (off by default), files are not asked about.
 - ios-client::REQ-003/AC-03: Received files are in the app's folder in the Files app. A taken name gets ` (1)`, ` (2)` and so on. A file whose SHA-256 differs from the sender's is not kept.
 - ios-client::REQ-003/AC-04: Tapping a received file, in its conversation or in the Files tab, opens its preview; a long press offers the system's share sheet.
@@ -61,7 +62,7 @@ A Transfer app for the iPhone that talks to Transfer on Windows and macOS over t
 ### ios-client::REQ-006 What the phone keeps
 
 - ios-client::REQ-006/AC-01: The phone keeps the identity computers know it by, the fingerprint of its certificate ([ADR-0002](../adr/0002-fingerprint-as-device-identity.md)), across restarts and updates of the app.
-- ios-client::REQ-006/AC-02: Conversations are kept across restarts, until the device is removed (ios-client::REQ-001/AC-06).
+- ios-client::REQ-006/AC-02: Conversations are kept across restarts, until the device is removed (ios-client::REQ-001/AC-06) or dropped (ios-client::REQ-001/AC-09).
 - ios-client::REQ-006/AC-03: A device in the list shows the number of messages received from it since its conversation was last open; opening the conversation clears it. The Chats tab shows the sum over all devices.
 
 ### ios-client::REQ-007 Notifications
@@ -129,6 +130,8 @@ Conversations are kept in `messages.json` in the app's Application Support folde
 | `status` | `{"failed":{"_0":"interrupted"}}` | A sent file that could not go on (transfer-chat::REQ-012/AC-05, transfer-chat::REQ-012/AC-07) | As above |
 
 At the start, files in the `Incoming` folder that no message names are deleted.
+
+The device list is kept in `devices.json` in the app's Application Support folder. A port in it outside 1 to 65,535, which an earlier version could keep, is read as 53317.
 
 Taking a picked item from the library (ios-client::REQ-002/AC-08) adds these to a sent file's message. While the item is taken the message has the status `{"transferring":{}}` and its file has no `path`.
 
