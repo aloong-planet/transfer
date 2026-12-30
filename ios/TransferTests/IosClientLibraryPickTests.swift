@@ -422,23 +422,3 @@ struct TakingFailureTests {
         #expect(SendFailure.ofTaking(CancellationError()) == .unreadable)
     }
 }
-
-/// The fields and values taking items from the library adds to messages.json (ios-client, Implementation Decisions)
-struct LibraryItemStorageTests {
-    @Test func theLibraryItemAndItsFailuresReadBackAsWritten() throws {
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: folder) }
-        let written = #"""
-        [{"content":{"file":{"name":"IMG_0016.MOV","size":0}},"peer":"AAAA","date":819268058.1,"status":{"failed":{"_0":"iCloudDownload"}},"id":"AB7C0207-0D7D-4011-8DA8-F1DE42B1F84F","direction":"sent","libraryItem":"X/L0/001"},
-         {"content":{"file":{"name":"IMG_0017.jpeg","size":0}},"peer":"AAAA","date":819268059.1,"status":{"failed":{"_0":"unreadable"}},"id":"2F77FBBA-DD95-46DC-AB0A-4058167B52C0","direction":"sent","libraryItem":"Y/L0/001"}]
-        """#
-        try Data(written.utf8).write(to: folder.appendingPathComponent("messages.json"))
-        let messages = Storage(folder: folder).loadMessages()
-        #expect(messages.map(\.status) == [.failed(.iCloudDownload), .failed(.unreadable)])
-        #expect(messages.map(\.libraryItem) == ["X/L0/001", "Y/L0/001"])
-
-        Storage(folder: folder).save(messages: messages)
-        #expect(Storage(folder: folder).loadMessages() == messages)
-    }
-}

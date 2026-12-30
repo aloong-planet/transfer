@@ -11,14 +11,11 @@ struct Chat: Identifiable, Equatable {
     var id: String { device.fingerprint }
 
     /// Devices that can be sent to come first, then the latest conversation.
-    static func list(devices: [Device], messages: [Message]) -> [Chat] {
-        let conversations = Dictionary(grouping: messages, by: \.peer)
+    static func list(devices: [Device], _ messages: MessageList) -> [Chat] {
+        let inTransfer = messages.inTransfer
         return devices.map { device in
-            let messages = conversations[device.fingerprint] ?? []
-            return Chat(
-                device: device, shown: messages.last { $0.isFileInTransfer } ?? messages.last, lastDate: messages.last?.date,
-                unread: messages.count { $0.direction == .received && $0.date > (device.readUntil ?? .distantPast) }
-            )
+            let end = messages.ends[device.fingerprint]
+            return Chat(device: device, shown: inTransfer[device.fingerprint] ?? end?.last, lastDate: end?.last?.date, unread: end?.unread ?? 0)
         }
         .sorted { one, other in
             if one.device.isOnline != other.device.isOnline { return one.device.isOnline }
@@ -43,23 +40,18 @@ struct ConversationRow: Identifiable, Equatable {
 
     var id: UUID { message.id }
 
-    static func list(_ messages: [Message], calendar: Calendar = .current) -> [ConversationRow] {
-        let delivered = messages.last { $0.direction == .sent && $0.status == .done }?.id
-        return messages.indices.map { index in
-            let message = messages[index]
-            let before = index > 0 ? messages[index - 1] : nil
-            let isApart = before.map {
-                abs(message.date.timeIntervalSince($0.date)) >= pause || !calendar.isDate(message.date, inSameDayAs: $0.date)
-            }
-            return ConversationRow(
-                message: message, showsTime: isApart ?? true, changesSide: before.map { $0.direction != message.direction } ?? false,
-                showsDelivered: message.id == delivered
-            )
-        }
+    /// `before` is the message above it; the last message that arrived `showsDelivered`
+    init(_ message: Message, after before: Message?, showsDelivered: Bool, calendar: Calendar = .current) {
+        self.message = message
+        self.showsDelivered = showsDelivered
+        showsTime = before.map {
+            abs(message.date.timeIntervalSince($0.date)) >= Self.pause || !calendar.isDate(message.date, inSameDayAs: $0.date)
+        } ?? true
+        changesSide = before.map { $0.direction != message.direction } ?? false
     }
 }
 
-private extension Message {
+extension Message {
     var isFileInTransfer: Bool {
         if case .file = content { status == .transferring } else { false }
     }

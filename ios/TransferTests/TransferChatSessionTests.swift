@@ -10,7 +10,7 @@ extension WholeApp {
         // transfer-chat section A on the phone as receiver: a request from the same sender that replaces the one still
         // asked about closes that ask at once as expired, and the new one is asked about and can be accepted
         @Test func aRetryOfTheSameSenderClosesTheEarlierAskAsExpired() async throws {
-            let model = AppModel(usesMulticast: false)
+            let model = AppModel(usesMulticast: false, storage: .temporary())
             let autoAccept = model.autoAccept
             model.autoAccept = false
             defer { model.autoAccept = autoAccept }

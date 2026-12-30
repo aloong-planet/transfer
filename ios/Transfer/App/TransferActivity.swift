@@ -19,19 +19,31 @@ struct TransferBatch {
     var remaining = 0
     var hasFailed = false
 
-    init(messages: [Message], progress: [UUID: Double]) {
-        var (total, moved) = (0.0, 0.0)
-        for message in messages {
-            guard case .file(_, let size, _) = message.content else { continue }
-            // An empty file counts too
-            let weight = Double(max(size, 1))
-            total += weight
-            moved += weight * (message.isUnfinished ? progress[message.id] ?? 0 : 1)
-            if message.isUnfinished { remaining += 1 }
-            switch message.status {
-            case .failed, .receiveFailed: hasFailed = true
-            default: break
+    /// A file as far as it counts here
+    struct File {
+        let size: Int64
+        let isUnfinished: Bool
+        let hasFailed: Bool
+
+        init?(_ message: Message) {
+            guard case .file(_, let size, _) = message.content else { return nil }
+            (self.size, isUnfinished) = (size, message.isUnfinished)
+            hasFailed = switch message.status {
+            case .failed, .receiveFailed: true
+            default: false
             }
+        }
+    }
+
+    init(files: [UUID: File], progress: [UUID: Double]) {
+        var (total, moved) = (0.0, 0.0)
+        for (id, file) in files {
+            // An empty file counts too
+            let weight = Double(max(file.size, 1))
+            total += weight
+            moved += weight * (file.isUnfinished ? progress[id] ?? 0 : 1)
+            if file.isUnfinished { remaining += 1 }
+            if file.hasFailed { hasFailed = true }
         }
         if total > 0 { fraction = moved / total }
     }

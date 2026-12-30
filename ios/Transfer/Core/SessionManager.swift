@@ -118,9 +118,9 @@ struct SessionManager {
     private var cancelled: [String: (token: String, stoppedAt: Date)] = [:]
     /// "session\nfile" -> a file that arrived whole from a sender that resumes, until 24 hours from its transfer's end
     /// are over (transfer-chat::REQ-012/AC-08). The app keeps these across a restart.
-    private(set) var receipts: [String: KeptReceipt] = [:] { didSet { receiptChanges += 1 } }
-    /// How often `receipts` was written to
-    private(set) var receiptChanges = 0
+    private(set) var receipts: [String: KeptReceipt] = [:]
+    /// The receipts that changed since `takeReceiptChanges`, as they are now, and those that went
+    private(set) var receiptChanges: (kept: [String: KeptReceipt], gone: [String: KeptReceipt]) = ([:], [:])
 
     /// The files of the transfers that wait, those included that have arrived (discovery::REQ-006/AC-07)
     var waitingFiles: Int { waiting.values.reduce(0) { $0 + $1.requested.count } }
@@ -231,7 +231,7 @@ struct SessionManager {
         guard session?.id == id else { return false }
         if session?.resumable == true, session?.missing.contains(fileId) == true, let token = session?.tokens[fileId] {
             let receipt = KeptReceipt(sessionId: id, fileId: fileId, token: token, size: session?.requested[fileId]?.size ?? 0)
-            receipts[receipt.key] = receipt
+            change(receipt)
         }
         session?.missing.remove(fileId)
         session?.partials[fileId] = nil
@@ -427,11 +427,12 @@ struct SessionManager {
         }
         cancelled = cancelled.filter { !LocalSend.waitIsOver(since: $0.value.stoppedAt, at: now) }
         // A transfer still current or waiting answers for its files itself
-        let kept = receipts.filter {
-            session?.id == $0.value.sessionId || waiting[$0.value.sessionId] != nil
-                || !LocalSend.waitIsOver(since: $0.value.endedAt ?? now, at: now)
+        for (key, receipt) in receipts where session?.id != receipt.sessionId && waiting[receipt.sessionId] == nil
+            && LocalSend.waitIsOver(since: receipt.endedAt ?? now, at: now) {
+            receipts[key] = nil
+            receiptChanges.kept[key] = nil
+            receiptChanges.gone[key] = receipt
         }
-        if kept.count != receipts.count { receipts = kept }
         return result
     }
 
@@ -467,7 +468,21 @@ struct SessionManager {
 
     /// The receipts of a transfer count from `endedAt`; nil while the transfer goes on again
     private mutating func endReceipts(of id: String, at endedAt: Date?) {
-        for (key, receipt) in receipts where receipt.sessionId == id { receipts[key]?.endedAt = endedAt }
+        for var receipt in receipts.values where receipt.sessionId == id && receipt.endedAt != endedAt {
+            receipt.endedAt = endedAt
+            change(receipt)
+        }
+    }
+
+    private mutating func change(_ receipt: KeptReceipt) {
+        receipts[receipt.key] = receipt
+        receiptChanges.kept[receipt.key] = receipt
+    }
+
+    mutating func takeReceiptChanges() -> (kept: [KeptReceipt], gone: [KeptReceipt])? {
+        guard !receiptChanges.kept.isEmpty || !receiptChanges.gone.isEmpty else { return nil }
+        defer { receiptChanges = ([:], [:]) }
+        return (Array(receiptChanges.kept.values), Array(receiptChanges.gone.values))
     }
 
     private static func stopped(_ transfer: Session, at date: Date) -> Stopped {

@@ -76,7 +76,7 @@ extension WholeApp {
         /// The phone, as receiver, takes 300 000 bytes from a sender that resumes; the time in the background ends once
         /// 100 000 of them are kept, and the phone is back in front with the file waiting
         private func withWaitingReceive(
-            storage: Storage = Storage(),
+            storage: Storage = .temporary(),
             _ body: (
                 _ model: AppModel, _ sender: RawSender, _ answer: PrepareUploadResponse, _ data: Data, _ received: () -> Message?
             ) async throws -> Void
@@ -166,7 +166,7 @@ extension WholeApp {
         // transfer-chat section B, the sender cancelling the whole transfer midway, and REQ-013/AC-02 on the phone as
         // receiver: the file not yet received shows as cancelled and the bytes held for it go
         @Test func theSendersCancelOfItsTransferShowsTheFileAsCancelled() async throws {
-            let model = AppModel(usesMulticast: false)
+            let model = AppModel(usesMulticast: false, storage: .temporary())
             let autoAccept = model.autoAccept
             model.autoAccept = true
             defer { model.autoAccept = autoAccept }
@@ -221,7 +221,7 @@ extension WholeApp {
             }
         }
 
-        // transfer-chat::REQ-012/AC-08 with the phone's receipts.json at a start: the receipts its rule keeps are
+        // transfer-chat::REQ-012/AC-08 with the receipts the phone kept, at a start: the receipts its rule keeps are
         // answered as arrived, and written back as it changed them
         @Test func theFilesKeptAtAStartAreAnsweredUntilTheirTwentyFourHoursAreOver() async throws {
             try await withStorage { storage in
@@ -246,10 +246,35 @@ extension WholeApp {
                     #expect(asked.value(forHTTPHeaderField: "Upload-Offset") == String(receipt.size))
                 }
                 #expect(try await ask(over).statusCode == 404)
-                let saved = storage.loadReceipts()
+                let saved = storage.openMessages().receipts
                 #expect(saved.map(\.sessionId).sorted() == ["s-ended", "s-going-on"])
                 let counted = try #require(saved.first { $0.sessionId == goingOn.sessionId }?.endedAt)
                 #expect(counted >= start && counted <= started)
+                // One whose 24 hours are over while the app runs is no longer kept either
+                model.receiptsChanged([], gone: saved.filter { $0.sessionId == ended.sessionId })
+                try await until("the save") { storage.openMessages().receipts.map(\.sessionId) == ["s-going-on"] }
+            }
+        }
+
+        // transfer-chat::REQ-012/AC-08: also when the phone's messages could not be opened at the start
+        @Test func theFilesKeptAreAnsweredOnceTheMessagesCanBeOpened() async throws {
+            try await withStorage { storage in
+                let receipts = ["s", "s-of-this-run"].map { KeptReceipt(sessionId: $0, fileId: "f", token: "t", size: 3000, endedAt: Date()) }
+                storage.save(receipts: [receipts[0]])
+                let database = storage.folder.appendingPathComponent("messages.sqlite"), away = storage.folder.appendingPathComponent("away")
+                try FileManager.default.moveItem(at: database, to: away)
+                try FileManager.default.createDirectory(at: database, withIntermediateDirectories: true)
+                let model = AppModel(usesMulticast: false, storage: storage)
+                model.receiptsChanged([receipts[1]], gone: [])
+                #expect(!model.hasRoom)
+                try FileManager.default.removeItem(at: database)
+                try FileManager.default.moveItem(at: away, to: database)
+                #expect(model.hasRoom)
+                #expect(storage.openMessages().receipts == receipts)
+                try await backInFront(model)
+                defer { model.enterBackground() }
+                let asker = RawSender(port: model.port, as: DeviceInfo(alias: "Sender", fingerprint: "receipt-test-sender", port: 1, protocol: "https"))
+                #expect(try await asker.send(asker.request(PrepareUploadResponse(sessionId: "s", files: ["f": "t"]), "HEAD")).statusCode == 204)
             }
         }
 
@@ -693,53 +718,8 @@ struct WaitingSendTests {
     }
 }
 
-/// The messages the app keeps across runs (ios-client, Implementation Decisions): an earlier version's file reads with
-/// the new fields absent, and the new fields and status come back as written.
-struct StoredMessagesTests {
-    @Test func messagesFromBeforeResumingStillRead() throws {
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: folder) }
-        // Shaped as a real messages.json written by the app before resuming
-        let earlier = #"""
-        [{"content":{"file":{"size":24361,"path":"IMG_1989.jpeg","name":"IMG_1989.jpeg"}},"peer":"FFFF","date":818576787.1572978,"status":{"done":{}},"id":"D54BA459-1ACE-407F-9DD8-8598E43CF2B9","direction":"received"},
-         {"content":{"file":{"name":"预算.xlsx","size":96000}},"direction":"sent","date":819176587.1572978,"peer":"EEEE","status":{"failed":{"_0":"offline"}},"id":"08B3F09B-D6C7-4F48-962C-C81350F5A0FB"},
-         {"status":{"done":{}},"direction":"received","date":819266087.1572978,"content":{"text":{"_0":"刚拍的，你看下"}},"id":"2F77FBBA-DD95-46DC-AB0A-4058167B52C0","peer":"AAAA"},
-         {"peer":"AAAA","content":{"file":{"name":"发布会素材.mov","size":1240000000}},"status":{"receiveFailed":{"_0":"interrupted"}},"date":819268058.1262,"id":"AB7C0207-0D7D-4011-8DA8-F1DE42B1F84F","direction":"received"}]
-        """#
-        try Data(earlier.utf8).write(to: folder.appendingPathComponent("messages.json"))
-        let messages = Storage(folder: folder).loadMessages()
-        #expect(messages.map(\.status) == [.done, .failed(.offline), .done, .receiveFailed(.interrupted)])
-        #expect(messages.allSatisfy { $0.resumeKey == nil && $0.sha256 == nil && $0.partialPath == nil && $0.stoppedAt == nil })
-
-        var waiting = Message(direction: .received, peer: "AAAA", content: .file(name: "a.bin", size: 9, path: nil), status: .waiting)
-        (waiting.resumeKey, waiting.sha256, waiting.partialPath, waiting.stoppedAt) = ("k", "abc", "p", Date(timeIntervalSinceReferenceDate: 1000))
-        var cancelled = waiting
-        (cancelled.id, cancelled.status) = (UUID(), .receiveFailed(.cancelled))
-        Storage(folder: folder).save(messages: [waiting, cancelled])
-        #expect(Storage(folder: folder).loadMessages() == [waiting, cancelled])
-    }
-
-    /// The kept receipts (ios-client, Implementation Decisions) come back as written, one without `endedAt` too; an
-    /// entry that cannot be read is left out
-    @Test func keptReceiptsReadBackAndAnUnreadableEntryIsLeftOut() throws {
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: folder) }
-        let ended = KeptReceipt(sessionId: "s1", fileId: "f1", token: "t1", size: 10, endedAt: Date(timeIntervalSinceReferenceDate: 1000))
-        let going = KeptReceipt(sessionId: "s2", fileId: "f2", token: "t2", size: 20, endedAt: nil)
-        Storage(folder: folder).save(receipts: [ended, going])
-        #expect(Storage(folder: folder).loadReceipts() == [ended, going])
-
-        let written = #"""
-        [{"sessionId":"s1","fileId":"f1","token":"t1","size":10,"endedAt":1000},
-         {"sessionId":"s2","fileId":"f2","token":"t2","size":20},
-         {"sessionId":"s3","fileId":"f3","token":"t3"}]
-        """#
-        try Data(written.utf8).write(to: folder.appendingPathComponent("receipts.json"))
-        #expect(Storage(folder: folder).loadReceipts() == [ended, going])
-    }
-
+/// What the app keeps across runs beside the messages (ios-client, Implementation Decisions)
+struct StoredCancelsTests {
     /// The kept cancels (ios-client, Implementation Decisions) come back as written; an entry an earlier or later version
     /// wrote that this one cannot read is left out, and the rest still read
     @Test func keptCancelsReadBackAndAnUnreadableEntryIsLeftOut() throws {

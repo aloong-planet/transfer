@@ -48,12 +48,7 @@ struct FilesView: View {
         .toolbarTitleDisplayMode(peer == nil ? .inlineLarge : .inline)
         .toolbarVisibility(peer == nil ? .automatic : .hidden, for: .tabBar)
         .quickLookPreview($preview)
-        .task(id: Reason(received: model.receivedFiles, phase: phase)) {
-            let messages = model.messages, peer = peer
-            files = await Task.detached {
-                ReceivedFile.list(in: AppFolders.received, messages: messages).filter { peer == nil || $0.peer == peer }
-            }.value
-        }
+        .task(id: Reason(received: model.arrivals, phase: phase)) { files = await model.receivedFiles(from: peer) }
     }
 
     @ViewBuilder

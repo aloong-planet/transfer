@@ -148,22 +148,24 @@ final class StubReceiver: PeerServerDelegate {
     }
 
     func peerRegistered(_ info: DeviceInfo, address: String) { registrations += 1 }
-    func textReceived(_ text: String, from info: DeviceInfo) {
+    let hasRoom = true
+    func textReceived(_ text: String, from info: DeviceInfo) -> Bool {
         texts.append(text)
         events.append("text")
         textWaiters.forEach { $0() }
         textWaiters = []
+        return true
     }
     func lists(_ info: DeviceInfo, address: String) -> Bool { true }
-    func shouldAccept(_ files: [String: FileMeta], from info: DeviceInfo, session: String, asks: Bool) async -> Bool {
+    func shouldAccept(_ files: [String: FileMeta], from info: DeviceInfo, session: String, asks: Bool) async -> Acceptance {
         self.asks.append(files.values.map(\.fileName))
         resumeKeys.append(files.values.map(\.resumeKey))
         guard holds else {
             await textCame(within: 1)
             events.append("answer")
-            return true
+            return .accepted
         }
-        return await withCheckedContinuation { answers.append($0) }
+        return await withCheckedContinuation { answers.append($0) } ? .accepted : .declined
     }
     func fileProgress(session: String, fileId: String, received: Int64, total: Int64) {}
     func fileReceived(session: String, fileId: String, at url: URL) { received.append(url) }
@@ -174,7 +176,7 @@ final class StubReceiver: PeerServerDelegate {
     func filesTakenOver(_ files: [(session: String, fileId: String)]) {}
     func keptFiles(fingerprint: String, _ files: [String: FileMeta]) -> [String: Message.ID] { [:] }
     func claimKept(_ file: Message.ID) -> URL? { nil }
-    func receiptsChanged(_ receipts: [KeptReceipt]) {}
+    func receiptsChanged(_ kept: [KeptReceipt], gone: [KeptReceipt]) {}
 }
 
 /// A folder of its own for the app's saved data, so that a test can start the app again on what it saved
@@ -182,7 +184,43 @@ func withStorage(_ body: (Storage) async throws -> Void) async throws {
     let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: folder) }
-    try await body(Storage(folder: folder))
+    try await body(Storage(folder: folder, retriesAfter: .zero))
+}
+
+extension Storage {
+    /// Storage of its own for an app that is not started again
+    static func temporary() -> Storage {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        return Storage(folder: folder)
+    }
+
+    /// What an earlier run saved
+    func save(messages: [Message] = [], receipts: [KeptReceipt] = []) {
+        let store = openMessages()
+        for message in messages { store.save(message) }
+        receipts.forEach(store.keep)
+        store.commit()
+    }
+
+    /// Every message, in the order they came
+    func loadMessages(of peers: String...) -> [Message] {
+        let store = openMessages()
+        return peers.flatMap(store.messages)
+    }
+}
+
+extension MessageStore {
+    /// The messages of a conversation, in their order
+    func messages(of peer: String) -> [Message] { places(of: peer).compactMap(message) }
+}
+
+extension AppModel {
+    /// The messages of a conversation as it shows them
+    func conversation(_ peer: String) -> [Message] {
+        let conversation = conversation(with: peer)
+        return conversation.places.compactMap { row($0, in: conversation)?.message }
+    }
 }
 
 /// Stands in for the activity that keeps the app running in the background, which iOS grants as soon as it begins
@@ -191,7 +229,7 @@ final class FakeActivity: BackgroundActivity {
     var onExpired: (() -> Void)?
     private(set) var isRunning = false
     /// The files it covers, as they stand
-    var state: () -> TransferBatch = { TransferBatch(messages: [], progress: [:]) }
+    var state: () -> TransferBatch = { TransferBatch(files: [:], progress: [:]) }
 
     func begin() { isRunning = true }
     func end() { isRunning = false }
@@ -200,7 +238,7 @@ final class FakeActivity: BackgroundActivity {
 /// The whole app, in front, with a stand-in receiver added as a device
 @MainActor
 func withApp(
-    statesMarker: Bool = true, storage: Storage = Storage(), library: PhotoLibrary = PhotoKitLibrary(),
+    statesMarker: Bool = true, storage: Storage = .temporary(), library: PhotoLibrary = PhotoKitLibrary(),
     activity: FakeActivity? = nil, _ body: (AppModel, StubReceiver, String) async throws -> Void
 ) async throws {
     let stub = try StubReceiver(statesMarker: statesMarker)

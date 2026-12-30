@@ -16,8 +16,9 @@ final class AppModel: PeerServerDelegate {
     }
 
     private(set) var devices: [Device] = []
-    private var list = MessageList()
-    var messages: [Message] { list.all }
+    private var list: MessageList
+    /// Changes whenever a file has arrived, its sender was removed, or the messages come from another database
+    private(set) var arrivals = 0
     /// Message id -> fraction, for the transfers in progress
     private(set) var progress: [UUID: Double] = [:]
     /// Sent files not yet read for their hash, whose request has not gone out (transfer-chat::REQ-017); not saved
@@ -33,7 +34,10 @@ final class AppModel: PeerServerDelegate {
     var requestedPeer: String?
     /// The conversation on screen, whose messages count as read
     var openPeer: String? {
-        didSet { if let openPeer { markRead(openPeer) } }
+        didSet {
+            list.show(openPeer)
+            if let openPeer { markRead(openPeer) }
+        }
     }
 
     var deviceName: String {
@@ -119,14 +123,15 @@ final class AppModel: PeerServerDelegate {
     @ObservationIgnored private var inForeground = false
     @ObservationIgnored private let makeActivity: @MainActor (@escaping () -> TransferBatch) -> BackgroundActivity
     @ObservationIgnored private lazy var activity = makeActivity { [weak self] in
-        guard let self else { return TransferBatch(messages: [], progress: [:]) }
-        return TransferBatch(messages: messages.filter { self.batch.contains($0.id) }, progress: progress)
+        guard let self else { return TransferBatch(files: [:], progress: [:]) }
+        return TransferBatch(files: batch, progress: progress)
     }
     /// The files moved since a transfer was last begun with none under way
-    @ObservationIgnored private var batch: Set<UUID> = []
+    @ObservationIgnored private var batch: [UUID: TransferBatch.File] = [:]
     @ObservationIgnored private var lingering: Task<Void, Never>?
     @ObservationIgnored private let notifier = Notifier()
     @ObservationIgnored private var saveTask: Task<Void, Never>?
+    @ObservationIgnored private var savedDevices: [Device] = []
 
     /// `activity` makes what keeps the app running in the background, from the state of the files it covers
     init(
@@ -142,18 +147,22 @@ final class AppModel: PeerServerDelegate {
         deviceName = chosenName ?? PhoneModel.name ?? UIDevice.current.name
         asksForName = chosenName == nil && !defaults.bool(forKey: "askedForName")
         autoAccept = defaults.bool(forKey: "autoAccept")
-        devices = storage.loadDevices()
+        var devices = storage.loadDevices()
+        savedDevices = devices
         // Devices saved before each had a colour
         for index in devices.indices where devices[index].hue == nil { devices[index].hue = Hue.spare(among: devices.compactMap(\.hue)) }
-        // Whatever was under way or waiting ended with the previous run (transfer-chat::REQ-012/AC-07)
-        list = MessageList(storage.loadMessages().map(Self.endedWithPreviousRun))
+        let messages = storage.openMessages()
+        (self.devices, list) = (devices, MessageList(messages, devices))
+        messages.onDamage = { [weak self] in MainActor.assumeIsolated { self?.scheduleSave() } }
+        commit()
         // Kept bytes outlive a restart for their 24 hours; the partial files of other transfers go
         // (transfer-chat::REQ-013/AC-01)
         dropExpiredPartials(now: Date())
-        let kept = Set(messages.compactMap(\.partialPath))
-        for url in (try? FileManager.default.contentsOfDirectory(at: AppFolders.incoming, includingPropertiesForKeys: nil)) ?? []
-        where !kept.contains(url.lastPathComponent) {
-            try? FileManager.default.removeItem(at: url)
+        if let kept = messages.partialPaths {
+            for url in (try? FileManager.default.contentsOfDirectory(at: AppFolders.incoming, includingPropertiesForKeys: nil)) ?? []
+            where !kept.contains(url.lastPathComponent) {
+                try? FileManager.default.removeItem(at: url)
+            }
         }
         // A cancel the other side did not learn of yet outlives the restart for its 24 hours (transfer-chat section B)
         let cancels = storage.loadCancels()
@@ -165,45 +174,32 @@ final class AppModel: PeerServerDelegate {
             }
         }
         if keptCancels.count != cancels.count { saveCancels() }
-        // A file that arrived whole stays confirmable to its sender across the restart for its 24 hours; one whose
-        // transfer had not ended counts from this start (transfer-chat::REQ-012/AC-08)
-        let receipts = storage.loadReceipts()
-        let restored = KeptReceipt.restored(receipts, at: now)
-        restored.forEach(peerServer.rememberReceipt)
-        if restored != receipts { storage.save(receipts: restored) }
+        takeUpReceipts()
+        commit()
         peerServer.delegate = self
         activity.onExpired = { [weak self] in self?.backgroundTimeEnded() }
         notifier.onOpen = { [weak self] in self?.requestedPeer = $0 }
         notifier.start()
     }
 
-    /// A message as the previous run left it, at this start
-    static func endedWithPreviousRun(_ stored: Message) -> Message {
-        var message = stored
-        switch message.status {
-        case .awaitingAnswer: message.status = .expired
-        case .transferring, .waiting:
-            switch (message.direction, message.content) {
-            case (.sent, .file): message.status = .failed(.interrupted)
-            case (.sent, .text): message.status = .failed(.network)
-            case (.received, _): message.status = .receiveFailed(.interrupted)
-            }
-            // A file the app quit while receiving stopped when its kept bytes were last written
-            if message.stoppedAt == nil, let partial = message.partialPath {
-                let url = AppFolders.incoming.appendingPathComponent(partial)
-                message.stoppedAt = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
-            }
-        default: break
-        }
-        return message
+    /// A file that arrived whole stays confirmable to its sender across a restart for its 24 hours; one whose transfer had
+    /// not ended counts from this start (transfer-chat::REQ-012/AC-08). Of those of this run, what is in memory counts.
+    private func takeUpReceipts() {
+        let stored = list.store.receipts, known = peerServer.receipts
+        let restored = KeptReceipt.restored(stored.filter { known[$0.key] == nil }, at: Date())
+        restored.forEach(peerServer.rememberReceipt)
+        let all = restored + known.values
+        guard Set(all) != Set(stored) else { return }
+        stored.forEach(list.store.drop)
+        all.forEach(list.store.keep)
     }
 
     /// Deletes the kept bytes of failed received files that stopped more than 24 hours ago (transfer-chat::REQ-013/AC-01):
     /// at the start, on every retry round while the app runs, and before a resend claims them. Those of a file still
     /// waiting go with its transfer, at the server.
     private func dropExpiredPartials(now: Date) {
-        for message in messages {
-            guard message.partialPath != nil, case .receiveFailed = message.status else { continue }
+        for message in list.store.partial {
+            guard case .receiveFailed = message.status else { continue }
             if let stopped = message.stoppedAt, !LocalSend.waitIsOver(since: stopped, at: now) { continue }
             discardPartial(message)
             update(message.id) { $0.partialPath = nil }
@@ -237,14 +233,25 @@ final class AppModel: PeerServerDelegate {
 
     func device(_ fingerprint: String) -> Device? { devices.first { $0.fingerprint == fingerprint } }
 
-    func conversation(_ peer: String) -> [Message] { messages.filter { $0.peer == peer } }
+    var chats: [Chat] { Chat.list(devices: devices, list) }
 
-    /// Changes whenever a file has arrived
-    var receivedFiles: Int {
-        messages.count { if case .file(_, _, _?) = $0.content { $0.direction == .received } else { false } }
+    func conversation(with peer: String) -> MessageList.Conversation { list.conversation(with: peer) }
+
+    func row(_ place: Int64, in conversation: MessageList.Conversation) -> ConversationRow? { list.row(place, in: conversation) }
+
+    /// The files in the receive folder, of one sender when `peer` names it
+    func receivedFiles(from peer: String?) async -> [ReceivedFile] {
+        commit()
+        let messages = list.store.snapshot()
+        let (found, isDamaged) = await Task.detached { () -> ([ReceivedFile]?, Bool) in
+            guard let store = messages?.open() else { return (nil, false) }
+            return (ReceivedFile.list(in: AppFolders.received, arrival: store.arrival), store.isDamaged)
+        }.value
+        // Once it is repaired, `arrivals` has them read again
+        if isDamaged, let messages { list.store.foundDamage(in: messages) }
+        let files = found ?? ReceivedFile.list(in: AppFolders.received, arrival: list.store.arrival)
+        return files.filter { peer == nil || $0.peer == peer }
     }
-
-    var chats: [Chat] { Chat.list(devices: devices, messages: messages) }
 
     // MARK: Life cycle
 
@@ -290,7 +297,7 @@ final class AppModel: PeerServerDelegate {
 
     /// Called with the files of every transfer that begins
     private func filesBegan(_ ids: [UUID]) {
-        batch.formUnion(ids)
+        for id in ids { batch[id] = list[id].flatMap(TransferBatch.File.init) }
         guard inForeground else { return }
         activity.begin()
         notifier.askPermission()
@@ -328,7 +335,7 @@ final class AppModel: PeerServerDelegate {
     private func transfersOver() {
         flush()
         activity.end()
-        batch = []
+        batch = [:]
         endBackgroundTask()
     }
 
@@ -463,6 +470,7 @@ final class AppModel: PeerServerDelegate {
             devices[index] = device
         } else {
             devices.append(device)
+            list.meet(device)
         }
         var unchanged = before
         (unchanged.lastSeen, unchanged.isOnline) = (device.lastSeen, true)
@@ -473,7 +481,7 @@ final class AppModel: PeerServerDelegate {
     private func makeRoom() -> Bool {
         let excess = devices.count - LocalSend.maxDevices + 1
         guard excess > 0 else { return true }
-        let gone = Device.droppable(among: devices, messages: messages).prefix(excess)
+        let gone = Device.droppable(among: devices, list).prefix(excess)
         guard gone.count == excess else { return false }
         remove(Array(gone))
         return true
@@ -522,21 +530,25 @@ final class AppModel: PeerServerDelegate {
     private func remove(_ gone: [Device]) {
         let gone = Set(gone.map(\.fingerprint))
         devices.removeAll { gone.contains($0.fingerprint) }
-        for message in messages where gone.contains(message.peer) {
+        for message in Array(list.unfinished) where gone.contains(message.peer) { forget(message.id) }
+        for message in list.store.partial where gone.contains(message.peer) {
             if case .receiveFailed = message.status { discardPartial(message) }
-            guard message.direction == .sent else { continue }
-            waitingSends[message.id] = nil
-            takes.removeValue(forKey: message.id)?.cancel()
-            taking[message.id] = nil
-            discardOutgoing(message)
         }
-        if messages.contains(where: { gone.contains($0.peer) }) { list.remove { gone.contains($0.peer) } }
+        for peer in gone {
+            list.store.outgoing(to: peer).forEach(discardOutgoing)
+            list.removeAll(of: peer)
+        }
+        arrivals += 1
         scheduleSave()
+        // A part at a time, so that the app goes on meanwhile
+        Task { while commit(), list.store.giveBackSpace() { try? await Task.sleep(for: .milliseconds(5)) } }
     }
 
     private func markRead(_ peer: String) {
         guard let index = devices.firstIndex(where: { $0.fingerprint == peer }) else { return }
-        devices[index].readUntil = Date()
+        let now = Date()
+        devices[index].readUntil = now
+        list.read(peer, until: now)
         scheduleSave()
     }
 
@@ -552,6 +564,8 @@ final class AppModel: PeerServerDelegate {
         }
         let message = Message(direction: .sent, peer: peer, content: .text(text), status: .transferring)
         append(message)
+        // On disk before it is on its way
+        commit()
         track([message.id], lanes.text(text, to: peer))
     }
 
@@ -962,12 +976,21 @@ final class AppModel: PeerServerDelegate {
 
     // MARK: Receiving
 
-    func textReceived(_ text: String, from info: DeviceInfo) {
-        append(Message(direction: .received, peer: info.fingerprint, content: .text(text), status: .done))
+    var hasRoom: Bool { commit() }
+
+    func textReceived(_ text: String, from info: DeviceInfo) -> Bool {
+        let message = Message(direction: .received, peer: info.fingerprint, content: .text(text), status: .done)
+        append(message)
+        // On disk before its sender counts it as delivered
+        guard keeps(info.fingerprint), commit() else {
+            remove(message)
+            return false
+        }
         if !inForeground { notifier.post(text, from: info.alias, peer: info.fingerprint) }
+        return true
     }
 
-    func shouldAccept(_ files: [String: FileMeta], from info: DeviceInfo, session: String, asks: Bool) async -> Bool {
+    func shouldAccept(_ files: [String: FileMeta], from info: DeviceInfo, session: String, asks: Bool) async -> Acceptance {
         let takesUnasked = autoAccept && !asks
         // A retry replaces the sender's earlier request
         answer?(false, .expired)
@@ -979,6 +1002,11 @@ final class AppModel: PeerServerDelegate {
             return (fileId, message)
         }
         items.forEach { append($0.1) }
+        guard keeps(info.fingerprint), commit() else {
+            list.remove(Set(items.map(\.1.id)))
+            scheduleSave()
+            return .noRoom
+        }
         let totalSize = files.values.lazy.map(\.size).total
         if !inForeground {
             let text = takesUnasked
@@ -1008,13 +1036,13 @@ final class AppModel: PeerServerDelegate {
             }
             guard accepted else {
                 transfersChanged()
-                return false
+                return .declined
             }
         }
         filesBegan(items.map(\.1.id))
         for (fileId, message) in items { receiving["\(session)/\(fileId)"] = message.id }
         transfersChanged()
-        return true
+        return .accepted
     }
 
     func answerIncoming(accept: Bool) {
@@ -1035,6 +1063,9 @@ final class AppModel: PeerServerDelegate {
             message.content = .file(name: url.lastPathComponent, size: size, path: url.lastPathComponent)
         }
         finish(id, .done)
+        // Together with its receipt, before its sender is told that it arrived
+        commit()
+        arrivals += 1
         transfersChanged()
     }
 
@@ -1052,7 +1083,7 @@ final class AppModel: PeerServerDelegate {
             update(id) { $0.partialPath = nil }
             finish(id, .receiveFailed(problem))
         }
-        // Once for all of them: it saves every message
+        // Once for all of them: it puts them on disk
         transfersChanged()
     }
 
@@ -1094,20 +1125,22 @@ final class AppModel: PeerServerDelegate {
     func filesTakenOver(_ files: [(session: String, fileId: String)]) {
         // Their kept bytes go on with the resend's messages, which are the ones that remain
         let gone = Set(files.compactMap { waitingReceives.removeValue(forKey: "\($0.session)/\($0.fileId)") })
-        for id in gone { progress[id] = nil }
-        list.remove { gone.contains($0.id) }
+        for id in gone { (progress[id], batch[id]) = (nil, nil) }
+        list.remove(gone)
         scheduleSave()
         transfersChanged()
     }
 
-    func receiptsChanged(_ receipts: [KeptReceipt]) {
-        storage.save(receipts: receipts)
+    func receiptsChanged(_ kept: [KeptReceipt], gone: [KeptReceipt]) {
+        kept.forEach(list.store.keep)
+        gone.forEach(list.store.drop)
+        scheduleSave()
     }
 
     func keptFiles(fingerprint: String, _ files: [String: FileMeta]) -> [String: Message.ID] {
         dropExpiredPartials(now: Date())
         var kept: [SameFile: [Message.ID]] = [:]
-        for message in messages where message.direction == .received && message.peer == fingerprint && message.partialPath != nil {
+        for message in list.store.partial where message.direction == .received && message.peer == fingerprint {
             if case .receiveFailed = message.status, let file = message.sameFile { kept[file, default: []].append(message.id) }
         }
         return kept.isEmpty ? [:] : files.compactMapValues { meta in meta.sameFile.flatMap { kept[$0]?.popLast() } }
@@ -1123,14 +1156,18 @@ final class AppModel: PeerServerDelegate {
     // MARK: Messages
 
     private func append(_ message: Message) {
-        list.append(message)
+        // A damaged database cannot take it in before it is repaired
+        if !list.append(message) { commit() }
         if openPeer == message.peer { markRead(message.peer) }
         scheduleSave()
     }
 
-    private func update(_ id: UUID, _ change: (inout Message) -> Void) {
-        list.update(id, change)
+    @discardableResult
+    private func update(_ id: UUID, _ change: (inout Message) -> Void) -> Message? {
+        let message = list.update(id, change)
+        if batch[id] != nil { batch[id] = message.flatMap(TransferBatch.File.init) }
         scheduleSave()
+        return message
     }
 
     private func endPreparing(_ ids: [UUID]) {
@@ -1141,24 +1178,31 @@ final class AppModel: PeerServerDelegate {
         progress[id] = nil
         // A file that could not be read, or a send that failed before its request, ends preparing too (transfer-chat::REQ-017/AC-02)
         preparing.remove(id)
-        update(id) { $0.status = status }
+        let message = update(id) { $0.status = status }
         // A delivered copy is only worth its space while the conversation shows it as a picture
-        if status == .done, let message = list[id], message.direction == .sent,
-           let url = message.fileURL, !FileKind(url.lastPathComponent).isImage {
-            discardOutgoing(message)
+        if status == .done, let message, message.direction == .sent, case .file(let name, _, let path?) = message.content,
+           !FileKind(name).isImage {
+            discardOutgoing(path)
         }
     }
 
     func remove(_ message: Message) {
-        waitingSends[message.id] = nil
-        takes.removeValue(forKey: message.id)?.cancel()
-        taking[message.id] = nil
-        list.remove { $0.id == message.id }
+        forget(message.id)
+        list.remove([message.id])
         scheduleSave()
     }
 
-    private func discardOutgoing(_ message: Message) {
-        if let url = message.fileURL { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+    /// Ends what goes on with a message that is removed
+    private func forget(_ id: UUID) {
+        waitingSends[id] = nil
+        takes.removeValue(forKey: id)?.cancel()
+        taking[id] = nil
+        batch[id] = nil
+    }
+
+    /// Deletes the copy of a sent file, and the folder it has to itself
+    private func discardOutgoing(_ path: String) {
+        try? FileManager.default.removeItem(at: AppFolders.outgoing.appendingPathComponent(path).deletingLastPathComponent())
     }
 
     private func discardPartial(_ message: Message) {
@@ -1176,8 +1220,29 @@ final class AppModel: PeerServerDelegate {
     private func flush() {
         saveTask?.cancel()
         saveTask = nil
-        storage.save(devices: devices)
-        storage.save(messages: messages)
+        saveDevices()
+        commit()
+    }
+
+    /// False when the list of devices on disk is not the one shown, as on a full disk; the next save tries again
+    @discardableResult
+    private func saveDevices() -> Bool {
+        if devices != savedDevices, storage.save(devices: devices) { savedDevices = devices }
+        return devices == savedDevices
+    }
+
+    /// Whether a device is in the list of devices on disk: without it, nothing of what it sends shows after a restart
+    private func keeps(_ peer: String) -> Bool { savedDevices.contains { $0.fingerprint == peer } || saveDevices() }
+
+    /// Puts the messages on disk. False when they could not be kept.
+    @discardableResult
+    private func commit() -> Bool {
+        let isKept = list.store.commit()
+        guard list.isOutdated else { return isKept }
+        list.readAgain()
+        takeUpReceipts()
+        arrivals += 1
+        return list.store.commit()
     }
 }
 
