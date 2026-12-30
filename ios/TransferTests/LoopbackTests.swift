@@ -263,36 +263,41 @@ final class LoopbackTests: PeerServerDelegate {
         }
     }
 
-    // What a refused upload still sends is read only for a moment: one that never ends is cut off
-    @Test func aRefusedUploadThatNeverEndsIsCutOff() async throws {
-        let server = HTTPServer(identity: try Identity.loadOrCreate().secIdentity) { _ in HTTPResponse(status: 500, closes: true) }
-        let port = try await server.start(port: 54_517)
-        defer { server.stop() }
-        let tls = NWProtocolTLS.Options()
-        sec_protocol_options_set_verify_block(tls.securityProtocolOptions, { _, _, done in done(true) }, .global())
-        let connection = NWConnection(host: "127.0.0.1", port: .init(rawValue: UInt16(port))!, using: NWParameters(tls: tls, tcp: .init()))
-        defer { connection.cancel() }
-        connection.start(queue: .global())
-        let start = ContinuousClock.now
-        connection.send(content: Data("POST / HTTP/1.1\r\nContent-Length: 10\r\n\r\n1".utf8), completion: .idempotent)
-        var received = Data()
-        var ended = false
-        while !ended {
-            let (data, last) = await withCheckedContinuation { reply in
-                connection.receive(minimumIncompleteLength: 1, maximumLength: 4096) { data, _, last, error in
-                    reply.resume(returning: (data, last || error != nil))
+    // transfer-chat::REQ-008/AC-05: what a refused upload still sends is read only for a moment, so one that never ends is
+    // cut off
+    @Test(arguments: ["Content-Length: 10\r\n\r\n1", "Transfer-Encoding: chunked\r\n\r\n6\r\n123456\r\n"])
+    func aRefusedUploadThatNeverEndsIsCutOff(_ rest: String) async throws {
+        try await withServer { address, _ in
+            let answer = try await prepare(address, Data(count: 5))
+            let query = try #require(uploadRequest(address, answer, "POST").url?.query)
+            let tls = NWProtocolTLS.Options()
+            sec_protocol_options_set_verify_block(tls.securityProtocolOptions, { _, _, done in done(true) }, .global())
+            let connection = NWConnection(
+                host: "127.0.0.1", port: .init(rawValue: UInt16(address.port))!, using: NWParameters(tls: tls, tcp: .init())
+            )
+            defer { connection.cancel() }
+            connection.start(queue: .global())
+            let start = ContinuousClock.now
+            let request = "POST \(LocalSend.upload)?\(query) HTTP/1.1\r\n\(rest)"
+            connection.send(content: Data(request.utf8), completion: .idempotent)
+            var received = Data()
+            var ended = false
+            while !ended {
+                let (data, last) = await withCheckedContinuation { reply in
+                    connection.receive(minimumIncompleteLength: 1, maximumLength: 4096) { data, _, last, error in
+                        reply.resume(returning: (data, last || error != nil))
+                    }
                 }
+                received += data ?? Data()
+                ended = last
             }
-            received += data ?? Data()
-            ended = last
+            #expect(String(decoding: received, as: UTF8.self).hasPrefix("HTTP/1.1 500"))
+            // Left alone, it would last 30 seconds
+            #expect(start.duration(to: .now) < .seconds(15))
         }
-        #expect(String(decoding: received, as: UTF8.self).hasPrefix("HTTP/1.1 500"))
-        // Left alone, it would last 30 seconds
-        #expect(start.duration(to: .now) < .seconds(15))
     }
 
-    // transfer-chat::REQ-008/AC-05: what an upload announces is judged before it sends a byte, and one that then sends
-    // nothing is not waited for
+    // transfer-chat::REQ-008/AC-05: what an upload announces is judged before it sends a byte
     @Test func anUploadThatAnnouncesMoreThanStatedIsRefusedBeforeItSendsAByte() async throws {
         try await withServer { address, _ in
             let answer = try await prepare(address, Data(count: 5))

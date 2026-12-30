@@ -125,7 +125,8 @@ export async function heldBytes(p: PartialFile): Promise<number> {
  * Writes a request body to the partial file: from the first byte when `offset` is 0, which drops any bytes
  * held before (ADR-0028), otherwise after the `offset` bytes held, which the caller has checked.
  * A broken request keeps what was written. Rejects with a ReceiveError: `connection` when the body
- * stopped, `disk` when writing failed, `size` when it goes on past `size`, of which nothing is written.
+ * stopped, `disk` when writing failed, `size` when it goes on past `size`, of which nothing is written: what
+ * still comes is dropped, and how long that goes on is up to the caller.
  */
 export async function appendToPartial(
   stream: Readable,
@@ -164,9 +165,16 @@ async function writeBody(
   // Each chunk counts as held, and goes into the hash, only once it is on the disk: the bytes held and
   // the hash then always describe the same bytes, also when the body breaks midway.
   let diskFailure: unknown = null
+  let isOver = false
+  let goesOver: (err: ReceiveError) => void
+  const over = new Promise<never>((_resolve, reject) => (goesOver = reject))
   const out = new Writable({
     write(chunk: Buffer, _enc, cb) {
-      if (w.bytes + chunk.length > size) return cb(larger(size))
+      if (!isOver && w.bytes + chunk.length > size) {
+        isOver = true
+        goesOver(larger(size))
+      }
+      if (isOver) return cb()
       writeAll(fh, chunk).then(
         () => {
           w.hash.update(chunk)
@@ -182,7 +190,7 @@ async function writeBody(
     }
   })
   try {
-    await pipeline(stream, out)
+    await Promise.race([pipeline(stream, out), over])
   } catch (err) {
     if (diskFailure) throw diskError(diskFailure)
     if (err instanceof ReceiveError) throw err

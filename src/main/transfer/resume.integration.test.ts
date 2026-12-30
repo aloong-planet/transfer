@@ -614,8 +614,8 @@ describe('a file of more bytes than its sender stated ends there', () => {
   test('an upload that announces no length is ended once it goes over; no more than the stated size is ever stored', async () => {
     const r = await startReceiver()
     const { sessionId, tokens } = await askResumable(r, { long: { content: Buffer.alloc(100_000, 'x') } })
-    // It would go on for ever: only the receiver ends it
-    expect(await upload(r.port, uploadPath(sessionId, 'long', tokens.long), Infinity)).not.toBe(200)
+    // It would go on for ever: only the receiver ends it, once it has answered
+    expect(await upload(r.port, uploadPath(sessionId, 'long', tokens.long), Infinity)).toBe(500)
     expect(Object.fromEntries(r.failed)).toEqual({ long: 'sha256' })
     expect(Math.max(...(r.progress.get('long') ?? [0]))).toBeLessThanOrEqual(100_000)
     expect(readdirSync(r.dir)).toEqual([])

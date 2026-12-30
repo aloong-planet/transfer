@@ -426,11 +426,7 @@ export function createHttpServer(deps: HttpServerDeps): FastifyInstance {
         const reason: ReceiveFailure = kind === 'sha256' || kind === 'size' ? 'sha256' : kind === 'disk' ? 'enospc' : 'interrupted'
         deps.onFilesFailed?.([fileId], reason)
       }
-      if (kind === 'size') {
-        // One that announced no length has begun to be read, and may go on for ever
-        if (req.raw.destroyed) reply.header('connection', 'close')
-        else dropRest(req.raw)
-      }
+      if (kind === 'size') dropRest(req.raw)
       return reply.code(500).send({ message: 'Failed to receive file' })
     } finally {
       done()
