@@ -10,9 +10,11 @@ final class MulticastDiscovery: @unchecked Sendable {
     private var fd: Int32 = -1
     private var source: DispatchSourceRead?
     private var interfaces: [LANInterface] = []
-    private let onAnnouncement: @Sendable (DeviceInfo, String) -> Void
+    private let onAnnouncement: @Sendable (DeviceInfo, String) async -> Void
+    /// The announcements handed on and not looked at yet: past `maxReplies` they are dropped, as the next ones come soon
+    private var handed = 0
 
-    init(onAnnouncement: @escaping @Sendable (DeviceInfo, String) -> Void) {
+    init(onAnnouncement: @escaping @Sendable (DeviceInfo, String) async -> Void) {
         self.onAnnouncement = onAnnouncement
     }
 
@@ -87,10 +89,15 @@ final class MulticastDiscovery: @unchecked Sendable {
                 recvfrom(fd, &buffer, buffer.count, MSG_DONTWAIT, $0, &length)
             }
         }
-        guard count > 0,
+        guard count > 0, handed < LocalSend.maxReplies,
               let info = try? JSONDecoder().decode(DeviceInfo.self, from: Data(buffer[..<count])),
               LocalSend.isPeerFingerprint(info.fingerprint) else { return }
-        onAnnouncement(info, String(cString: inet_ntoa(sender.sin_addr)))
+        let address = String(cString: inet_ntoa(sender.sin_addr))
+        handed += 1
+        Task { [onAnnouncement, queue] in
+            await onAnnouncement(info, address)
+            queue.async { self.handed -= 1 }
+        }
     }
 
     private func send(_ data: Data, to destination: in_addr) {

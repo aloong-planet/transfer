@@ -119,6 +119,13 @@ final class PeerClient: @unchecked Sendable {
         }
     }
 
+    /// Drops what is kept for a device that is no longer in the list, a while later: a request about to begin may hold its
+    /// session already, and beginning one on an ended session stops the app
+    func forget(_ fingerprint: String) {
+        guard let old = lock.withLock({ sessions.removeValue(forKey: fingerprint) }) else { return }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 10) { old.finishTasksAndInvalidate() }
+    }
+
     /// Drops the open connections, which do not survive the app's suspension
     func reset() {
         let old = lock.withLock {
@@ -275,8 +282,8 @@ final class PeerClient: @unchecked Sendable {
     }
 
     /// One file's upload to a receiver that resumes. A connection that breaks (a network error, the idle timeout, the
-    /// receiver holding other bytes than offered) makes it wait; a file that cannot be read, or an answer that refuses
-    /// it, fails it.
+    /// receiver holding other bytes than offered) makes it wait, and so does its 403; a file that cannot be read, or
+    /// another answer that refuses it, fails it.
     private func outcome(
         _ url: URL, _ target: Target, _ fileId: String, _ token: String, offset: Int64?,
         _ progress: @escaping @Sendable (Double) -> Void
@@ -288,6 +295,9 @@ final class PeerClient: @unchecked Sendable {
             switch failure {
             case .fileMissing, .certificate: return .failed(failure)
             case .busy where offset != nil: return .waiting
+            // The receiver has gone waiting meanwhile, and takes files again once asked about one
+            // (transfer-chat::REQ-018/AC-06)
+            case .rejected: return .waiting
             case .timeout, .refused, .offline, .network, .noWiFi, .localNetworkDenied: return .waiting
             default: return .failed(failure)
             }
@@ -351,7 +361,7 @@ final class PeerClient: @unchecked Sendable {
         let body = try JSONEncoder().encode(PrepareUploadRequest(info: own, files: files))
         let (status, data) = try await send(
             request(address, LocalSend.prepareUpload, timeout: LocalSend.prepareTimeout), body, session,
-            CertificatePin(expected: fingerprint)
+            CertificatePin(expected: fingerprint, maxAnswer: LocalSend.maxFileList)
         )
         if status == 204 { return nil }
         try Self.check(status)
@@ -440,10 +450,13 @@ final class PeerClient: @unchecked Sendable {
     }
 }
 
-/// Accepts a self-signed certificate only when it is the expected peer's, and reports upload progress.
+/// Accepts a self-signed certificate only when it is the expected peer's, reports upload progress, and ends a request
+/// whose answer is larger than any there is, as a broken connection does (discovery::REQ-005/AC-04).
 private final class CertificatePin: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
     private let expected: String?
     private let onProgress: (@Sendable (Double) -> Void)?
+    private let maxAnswer: Int
+    private var answer: NSKeyValueObservation?
     /// A new body for a request sent from a stream, when URLSession has to send it again
     var bodyStream: (() -> InputStream?)?
     private let lock = NSLock()
@@ -454,9 +467,16 @@ private final class CertificatePin: NSObject, URLSessionTaskDelegate, @unchecked
     var seen: String? { lock.withLock { _seen } }
     var mismatch: Bool { lock.withLock { _mismatch } }
 
-    init(expected: String?, onProgress: (@Sendable (Double) -> Void)? = nil) {
+    init(expected: String?, maxAnswer: Int = LocalSend.maxSmallBody, onProgress: (@Sendable (Double) -> Void)? = nil) {
         self.expected = expected
+        self.maxAnswer = maxAnswer
         self.onProgress = onProgress
+    }
+
+    func urlSession(_ session: URLSession, didCreateTask task: URLSessionTask) {
+        answer = task.observe(\.countOfBytesReceived) { [maxAnswer] task, _ in
+            if task.countOfBytesReceived > maxAnswer { task.cancel() }
+        }
     }
 
     func urlSession(

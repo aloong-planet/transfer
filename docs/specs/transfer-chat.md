@@ -185,7 +185,7 @@ On the desktop and on the iPhone alike, with every receiver:
 - transfer-chat::REQ-018/AC-03: A file of the send that the receiver did not accept shows 被拒绝 / Declined as soon as the receiver answers.
 - transfer-chat::REQ-018/AC-04: The desktop uploads at most 10 files of a send at a time, each over a connection of its own; as one ends, the next goes over the same connection. Waiting files that continue (transfer-chat::REQ-012/AC-02) go the same way.
 - transfer-chat::REQ-018/AC-05: On the desktop, once 10 uploads of a send in a row have ended because their connection broke, its files not started yet end like them, without a try of their own: waiting, or failed where transfer-chat::REQ-015 applies.
-- transfer-chat::REQ-018/AC-06: On the desktop, a file whose upload starts when the receiver already waits for its transfer to go on, and answers 403, waits too (transfer-chat::REQ-012/AC-02).
+- transfer-chat::REQ-018/AC-06: A file whose upload starts when the receiver already waits for its transfer to go on, and answers 403, waits too (transfer-chat::REQ-012/AC-02).
 
 ### transfer-chat::REQ-019 Which images the desktop shows, and what the others offer
 

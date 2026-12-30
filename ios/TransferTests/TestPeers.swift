@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import Network
 import Testing
 @testable import Transfer
 
@@ -151,8 +152,9 @@ final class StubReceiver: PeerServerDelegate {
         textWaiters.forEach { $0() }
         textWaiters = []
     }
-    func shouldAccept(_ files: [String: FileMeta], from info: DeviceInfo, session: String) async -> Bool {
-        asks.append(files.values.map(\.fileName))
+    func lists(_ info: DeviceInfo, address: String) -> Bool { true }
+    func shouldAccept(_ files: [String: FileMeta], from info: DeviceInfo, session: String, asks: Bool) async -> Bool {
+        self.asks.append(files.values.map(\.fileName))
         resumeKeys.append(files.values.map(\.resumeKey))
         guard holds else {
             await textCame(within: 1)
@@ -167,8 +169,9 @@ final class StubReceiver: PeerServerDelegate {
     func partialKept(session: String, fileId: String, at url: URL) {}
     func filesWaiting(session: String, fileIds: [String], since: Date) {}
     func filesResumed(session: String, fileIds: [String]) {}
-    func fileTakenOver(session: String, fileId: String) {}
-    func claimKept(fingerprint: String, meta: FileMeta) -> URL? { nil }
+    func filesTakenOver(_ files: [(session: String, fileId: String)]) {}
+    func keptFiles(fingerprint: String, _ files: [String: FileMeta]) -> [String: Message.ID] { [:] }
+    func claimKept(_ file: Message.ID) -> URL? { nil }
     func receiptsChanged(_ receipts: [KeptReceipt]) {}
 }
 
@@ -302,4 +305,13 @@ struct RawSender {
             output.close()
         }
     }
+}
+
+/// A TLS connection to a server on this machine, on which a test writes what it likes
+func rawConnection(to port: Int) -> NWConnection {
+    let tls = NWProtocolTLS.Options()
+    sec_protocol_options_set_verify_block(tls.securityProtocolOptions, { _, _, done in done(true) }, .global())
+    let connection = NWConnection(host: "127.0.0.1", port: .init(rawValue: UInt16(port))!, using: NWParameters(tls: tls, tcp: .init()))
+    connection.start(queue: .global())
+    return connection
 }

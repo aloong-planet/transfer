@@ -39,9 +39,29 @@ enum LocalSend {
     static let maxSendTextBytes = 32 * 1024
     static let maxReceiveTextBytes = 64 * 1024
 
+    // What other devices can make the phone read, keep and do is limited as on the desktop (discovery::REQ-005,
+    // discovery::REQ-006): any device on the network can send whatever it likes.
+
+    /// The body of a request, and an answer to one, other than a list of files
+    static let maxSmallBody = 64 * 1024
+    /// A list of files, and the answer to it
+    static let maxFileList = 8 * 1024 * 1024
+    /// The bodies over `maxSmallBody` that are arriving at the same time
+    static let maxBodiesTogether = 32 * 1024 * 1024
+    static let bodyTime: TimeInterval = 30
+    static let maxConnections = 2048
+    /// The devices in the list (ios-client::REQ-001/AC-09)
+    static let maxDevices = 500
+    /// The announcements being answered at the same time
+    static let maxReplies = 128
+    /// The files of a request, and those of all requests that wait
+    static let maxFiles = 30_000
+
     static func isPeerFingerprint(_ value: String) -> Bool {
         !value.isEmpty && value.utf16.count <= maxFingerprintLength
     }
+
+    static func isPort(_ value: Int) -> Bool { (1...65_535).contains(value) }
 }
 
 /// A device's description of itself. `port` and `protocol` are absent from a register response.
@@ -61,20 +81,32 @@ struct DeviceInfo: Codable, Equatable, Sendable {
 }
 
 extension DeviceInfo {
-    /// A `textsAlongsideFiles` that is not a boolean reads as absent rather than failing the whole device info: any
-    /// value other than true does not state it (transfer-chat::REQ-016/AC-05).
+    /// The longest text kept, in UTF-16 code units
+    private static let maxText = 128
+    private static let types: Set<String> = ["mobile", "desktop", "web", "headless", "server"]
+
+    /// What another device tells of itself. A field of another type reads as absent, as does a port or a device type
+    /// that is none, and a long text is cut (discovery::REQ-006/AC-01). Only true states `textsAlongsideFiles`
+    /// (transfer-chat::REQ-016/AC-05).
     init(from decoder: Decoder) throws {
         let fields = try decoder.container(keyedBy: CodingKeys.self)
-        alias = try fields.decode(String.self, forKey: .alias)
-        version = try fields.decodeIfPresent(String.self, forKey: .version)
-        deviceModel = try fields.decodeIfPresent(String.self, forKey: .deviceModel)
-        deviceType = try fields.decodeIfPresent(String.self, forKey: .deviceType)
+        func told<T: Decodable>(_ key: CodingKeys) -> T? { try? fields.decodeIfPresent(T.self, forKey: key) }
+        alias = Self.cut(try fields.decode(String.self, forKey: .alias))
+        version = told(.version).map(Self.cut)
+        deviceModel = told(.deviceModel).map(Self.cut)
+        deviceType = told(.deviceType).flatMap { Self.types.contains($0) ? $0 : nil }
         fingerprint = try fields.decode(String.self, forKey: .fingerprint)
-        port = try fields.decodeIfPresent(Int.self, forKey: .port)
-        `protocol` = try fields.decodeIfPresent(String.self, forKey: .protocol)
-        download = try fields.decodeIfPresent(Bool.self, forKey: .download)
-        announce = try fields.decodeIfPresent(Bool.self, forKey: .announce)
-        textsAlongsideFiles = try? fields.decodeIfPresent(Bool.self, forKey: .textsAlongsideFiles)
+        port = told(.port).flatMap { LocalSend.isPort($0) ? $0 : nil }
+        `protocol` = told(.protocol).flatMap { ["http", "https"].contains($0) ? $0 : nil }
+        download = told(.download)
+        announce = told(.announce)
+        textsAlongsideFiles = told(.textsAlongsideFiles)
+    }
+
+    private static func cut(_ text: String) -> String {
+        guard let end = text.utf16.index(text.startIndex, offsetBy: maxText, limitedBy: text.endIndex) else { return text }
+        // A pair of code units the cut would split goes as a whole
+        return String(text[..<(end.samePosition(in: text.unicodeScalars) ?? text.utf16.index(before: end))])
     }
 }
 
@@ -89,12 +121,50 @@ struct FileMeta: Codable, Sendable {
     /// The resume extension (ADR-0028): made for a file when it is first sent, carried by a resend of it
     var resumeKey: String?
 
-    /// Whether this file is a resend of the one an earlier request named so, with its size and SHA-256 unchanged: it
-    /// then continues from the bytes held for that one (transfer-chat::REQ-014/AC-04). Never without a `resumeKey` and
-    /// a SHA-256 to compare.
-    func resends(resumeKey earlierKey: String?, size earlierSize: Int64, sha256 earlierSum: String?) -> Bool {
-        guard let earlierKey, let earlierSum else { return false }
-        return resumeKey == earlierKey && size == earlierSize && sha256 == earlierSum
+    var sameFile: SameFile? { SameFile(resumeKey: resumeKey, size: size, sha256: sha256) }
+}
+
+extension FileMeta {
+    /// What a request tells of a file. One without a name or a size, or with a text longer than a sender has a use for,
+    /// refuses the request (discovery::REQ-006/AC-06); a field nothing depends on reads as absent
+    /// (discovery::REQ-006/AC-08).
+    init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        func told(_ key: CodingKeys) -> String? { try? fields.decodeIfPresent(String.self, forKey: key) }
+        func isLong(_ text: String?, _ most: Int) -> Bool { (text?.utf16.count ?? 0) > most }
+        fileName = try fields.decode(String.self, forKey: .fileName)
+        size = try fields.decode(Int64.self, forKey: .size)
+        (sha256, resumeKey, preview) = (told(.sha256), told(.resumeKey), told(.preview))
+        let type = told(.fileType)
+        fileType = isLong(type, 128) ? "" : type ?? ""
+        id = "" // the request names the file
+        // The largest whole number every sender can state exactly, 2^53 - 1
+        guard (0...9_007_199_254_740_991).contains(size), !isLong(fileName, 4096), !isLong(sha256, 128), !isLong(resumeKey, 128) else {
+            throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "Not a file"))
+        }
+    }
+}
+
+/// What a file and a resend of it have in common: the resend continues from the bytes held for that one
+/// (transfer-chat::REQ-014/AC-04). Nil without a `resumeKey` and a SHA-256 to compare.
+struct SameFile: Hashable, Sendable {
+    let resumeKey: String
+    let size: Int64
+    let sha256: String
+
+    init?(resumeKey: String?, size: Int64, sha256: String?) {
+        guard let resumeKey, let sha256 else { return nil }
+        (self.resumeKey, self.size, self.sha256) = (resumeKey, size, sha256)
+    }
+}
+
+extension Sequence<Int64> {
+    /// Their sum, or the largest number there is when it is more
+    var total: Int64 {
+        reduce(0) { sum, size in
+            let (more, isTooLarge) = sum.addingReportingOverflow(size)
+            return isTooLarge ? .max : more
+        }
     }
 }
 
@@ -109,6 +179,20 @@ struct PrepareUploadRequest: Codable, Sendable {
               let preview = file.preview else { return nil }
         guard preview.utf8.count > LocalSend.maxReceiveTextBytes else { return preview }
         return String(decoding: preview.utf8.prefix(LocalSend.maxReceiveTextBytes), as: UTF8.self)
+    }
+}
+
+extension PrepareUploadRequest {
+    init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        info = try fields.decode(DeviceInfo.self, forKey: .info)
+        files = try fields.decode([String: FileMeta].self, forKey: .files)
+        for id in files.keys {
+            guard id.utf16.count <= 1024 else {
+                throw DecodingError.dataCorruptedError(forKey: .files, in: fields, debugDescription: "A file's id is too long")
+            }
+            files[id]?.id = id
+        }
     }
 }
 

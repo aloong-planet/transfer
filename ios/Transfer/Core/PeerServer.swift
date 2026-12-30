@@ -14,9 +14,13 @@ enum ReceiveFailure: Error {
 protocol PeerServerDelegate: AnyObject {
     var selfInfo: DeviceInfo { get }
     func peerRegistered(_ info: DeviceInfo, address: String)
+    /// Whether the device that sends something is in the list, or can be added to it (ios-client::REQ-001/AC-09): what
+    /// comes from one that is not would show nowhere
+    func lists(_ info: DeviceInfo, address: String) -> Bool
     func textReceived(_ text: String, from info: DeviceInfo)
-    /// Whether the files are wanted. Suspends until the user has answered or the time to answer is over.
-    func shouldAccept(_ files: [String: FileMeta], from info: DeviceInfo, session: String) async -> Bool
+    /// Whether the files are wanted. Suspends until the user has answered or the time to answer is over. `asks`: the user
+    /// is asked even where files are accepted automatically (discovery::REQ-006/AC-07).
+    func shouldAccept(_ files: [String: FileMeta], from info: DeviceInfo, session: String, asks: Bool) async -> Bool
     func fileProgress(session: String, fileId: String, received: Int64, total: Int64)
     func fileReceived(session: String, fileId: String, at url: URL)
     func fileFailed(session: String, fileId: String, _ failure: ReceiveFailure)
@@ -26,12 +30,14 @@ protocol PeerServerDelegate: AnyObject {
     func filesWaiting(session: String, fileIds: [String], since: Date)
     /// Waiting files continue (transfer-chat::REQ-012/AC-02)
     func filesResumed(session: String, fileIds: [String])
-    /// A resend took a waiting file and its kept bytes over (transfer-chat::REQ-014/AC-05)
-    func fileTakenOver(session: String, fileId: String)
-    /// The kept bytes of a failed file that a resend of it continues from (transfer-chat::REQ-014/AC-04): from the same
-    /// sender, with the same `resumeKey`, size and SHA-256, within their 24 hours. They leave the failed file, so they
-    /// are claimed once. Nil when there are none.
-    func claimKept(fingerprint: String, meta: FileMeta) -> URL?
+    /// A resend took waiting files and their kept bytes over (transfer-chat::REQ-014/AC-05)
+    func filesTakenOver(_ files: [(session: String, fileId: String)])
+    /// The failed files with kept bytes that resends of them continue from (transfer-chat::REQ-014/AC-04), by the id of
+    /// the file that resends each: from the same sender, with the same `resumeKey`, size and SHA-256, within their 24
+    /// hours. Looked for once for a whole request.
+    func keptFiles(fingerprint: String, _ files: [String: FileMeta]) -> [String: Message.ID]
+    /// The kept bytes of such a file. They leave it, so they are claimed once; nil when they are gone.
+    func claimKept(_ file: Message.ID) -> URL?
     /// The files that arrived whole to keep across a restart changed (transfer-chat::REQ-012/AC-08)
     func receiptsChanged(_ receipts: [KeptReceipt])
 }
@@ -41,14 +47,16 @@ protocol PeerServerDelegate: AnyObject {
 @MainActor
 final class PeerServer {
     weak var delegate: PeerServerDelegate?
+    /// Compared by its count of changes: the value before each change, asked for here, would copy all of it every time
     private var sessions = SessionManager() {
         didSet {
             // The app keeps the receipts across a restart (transfer-chat::REQ-012/AC-08)
-            if sessions.receipts != oldValue.receipts {
-                delegate?.receiptsChanged(sessions.receipts.values.sorted { $0.key < $1.key })
-            }
+            guard sessions.receiptChanges != receiptChanges else { return }
+            receiptChanges = sessions.receiptChanges
+            delegate?.receiptsChanged(sessions.receipts.values.sorted { $0.key < $1.key })
         }
     }
+    private var receiptChanges = 0
     private let receiveDirectory: URL
     private var sweep: Task<Void, Never>?
     /// The time, for tests that move it on
@@ -105,20 +113,33 @@ final class PeerServer {
     }
 
     func handle(_ request: HTTPRequest) async -> HTTPResponse {
+        do { return try await answer(request) } catch {
+            // The body was not read, and what is left of it is not either (discovery::REQ-005/AC-01, AC-02)
+            let (status, reason) = switch error as? HTTPError {
+            case .tooLarge: (413, "The body is too large")
+            case .late: (408, "The body took too long")
+            case .noRoom: (503, "Too many large requests")
+            default: (400, "Invalid body")
+            }
+            return HTTPResponse(status: status, body: Self.message(reason), closes: true)
+        }
+    }
+
+    /// Throws when the request's body cannot be read
+    private func answer(_ request: HTTPRequest) async throws -> HTTPResponse {
         guard let delegate else { return .message(500, "Not running") }
         switch (request.method, request.path) {
         case ("GET", LocalSend.info):
             return .json(delegate.selfInfo)
         case ("POST", LocalSend.register):
-            guard let info: DeviceInfo = await decode(request), LocalSend.isPeerFingerprint(info.fingerprint) else {
-                return .message(400, "Invalid body")
-            }
+            let info: DeviceInfo = try await Self.read(request, upTo: LocalSend.maxSmallBody)
+            guard LocalSend.isPeerFingerprint(info.fingerprint) else { return .message(400, "Invalid body") }
             delegate.peerRegistered(info, address: request.remoteIP)
             var own = delegate.selfInfo
             (own.port, own.protocol) = (nil, nil) // a register response leaves both out
             return .json(own)
         case ("POST", LocalSend.prepareUpload):
-            return await prepareUpload(request, delegate)
+            return try await prepareUpload(request, delegate)
         case ("POST", LocalSend.upload):
             return await upload(request, delegate)
         case ("HEAD", LocalSend.upload):
@@ -133,14 +154,25 @@ final class PeerServer {
         }
     }
 
-    private func decode<T: Decodable>(_ request: HTTPRequest) async -> T? {
-        guard let data = try? await request.body.collect(limit: 8 * 1024 * 1024) else { return nil }
-        return try? JSONDecoder().decode(T.self, from: data)
+    /// Off the main actor, on which a list of thousands of files would stop the app
+    private nonisolated static func read<T: Decodable & Sendable>(_ request: HTTPRequest, upTo limit: Int) async throws -> T {
+        try await request.body.whole(upTo: limit) { data in
+            data.count > LocalSend.maxSmallBody ? try await listReader.read(data) : try JSONDecoder().decode(T.self, from: data)
+        }
     }
 
-    private func prepareUpload(_ request: HTTPRequest, _ delegate: PeerServerDelegate) async -> HTTPResponse {
-        guard let body: PrepareUploadRequest = await decode(request),
-              LocalSend.isPeerFingerprint(body.info.fingerprint) else { return .message(400, "Invalid body") }
+    /// One long list at a time: while it is read it takes many times its size
+    private actor ListReader {
+        func read<T: Decodable & Sendable>(_ data: Data) throws -> T { try JSONDecoder().decode(T.self, from: data) }
+    }
+    private static let listReader = ListReader()
+
+    private func prepareUpload(_ request: HTTPRequest, _ delegate: PeerServerDelegate) async throws -> HTTPResponse {
+        let body: PrepareUploadRequest = try await Self.read(request, upTo: LocalSend.maxFileList)
+        guard LocalSend.isPeerFingerprint(body.info.fingerprint) else { return .message(400, "Invalid body") }
+        // discovery::REQ-006/AC-05
+        guard body.files.count <= LocalSend.maxFiles else { return .message(413, "Too many files") }
+        guard delegate.lists(body.info, address: request.remoteIP) else { return .message(403, "The device list is full") }
 
         // A text needs no answer from the user and nothing to upload follows it, so it is taken whatever the session
         // is doing, and a pending request from its own device stays as it was (transfer-chat::REQ-016/AC-03)
@@ -149,56 +181,63 @@ final class PeerServer {
             return HTTPResponse(status: 204)
         }
 
+        // Kept for as long as the transfer, a day when it waits: without a text nothing shows (discovery::REQ-006/AC-08)
+        let files = body.files.mapValues { file in
+            var file = file
+            file.preview = nil
+            return file
+        }
+        // The files of the requests that wait stay in memory, so more of them are not taken unasked (discovery::REQ-006/AC-07)
+        let asks = files.count + sessions.waitingFiles > LocalSend.maxFiles
         guard let id = sessions.open(
-            remoteIP: request.remoteIP, fingerprint: body.info.fingerprint, files: body.files, now: now()
+            remoteIP: request.remoteIP, fingerprint: body.info.fingerprint, files: files, now: now()
         ) else { return .message(409, "Blocked by another session") }
 
-        if body.files.isEmpty {
+        if files.isEmpty {
             _ = sessions.end(id, now: now())
             return HTTPResponse(status: 204)
         }
 
-        guard await delegate.shouldAccept(body.files, from: body.info, session: id) else {
+        guard await delegate.shouldAccept(files, from: body.info, session: id, asks: asks) else {
             _ = sessions.end(id, now: now())
             return .message(403, "Rejected")
         }
         guard let tokens = sessions.accept(id, now: now()) else { return .message(403, "Rejected") }
         // The resume extension, only for a sender that resumes (ADR-0028)
-        var resume: [String: Int64]?
-        if sessions.resumes(id) {
-            var held: [String: Int64] = [:]
-            for fileId in tokens.keys.sorted() {
-                guard let meta = body.files[fileId] else { continue }
-                held[fileId] = await takeUpKept(id, fileId: fileId, meta: meta, from: body.info.fingerprint, delegate)
-            }
-            resume = held
-        }
+        let resume = sessions.resumes(id) ? await takeUpKept(id, files, from: body.info.fingerprint, delegate) : nil
         return .json(PrepareUploadResponse(sessionId: id, files: tokens, resume: resume))
     }
 
-    /// The bytes held for an accepted file of a request that resumes: a resend takes over a waiting file of the same
+    /// The bytes held for each accepted file of a request that resumes: a resend takes over a waiting file of the same
     /// sender (transfer-chat::REQ-014/AC-05), or else the kept bytes of a failed one (transfer-chat::REQ-014/AC-04).
-    /// Bytes that are gone, or more than the file, are dropped and the file starts from zero.
     private func takeUpKept(
-        _ id: String, fileId: String, meta: FileMeta, from fingerprint: String, _ delegate: PeerServerDelegate
-    ) async -> Int64 {
-        var held: SessionManager.Held?
-        if let taken = sessions.takeOverWaiting(fingerprint: fingerprint, meta: meta, now: now()) {
-            delegate.fileTakenOver(session: taken.sessionId, fileId: taken.fileId)
-            held = taken.held
-            if let bytes = held, bytes.count > meta.size || !FileManager.default.fileExists(atPath: bytes.url.path) {
-                try? FileManager.default.removeItem(at: bytes.url)
-                held = nil
+        _ id: String, _ files: [String: FileMeta], from fingerprint: String, _ delegate: PeerServerDelegate
+    ) async -> [String: Int64] {
+        var bytes = files.mapValues { _ in Int64(0) }
+        let taken = sessions.takeOverWaiting(fingerprint: fingerprint, files, now: now())
+        if !taken.isEmpty { delegate.filesTakenOver(taken.values.map { ($0.sessionId, $0.fileId) }) }
+        for (fileId, waiting) in taken {
+            guard let held = waiting.held, let meta = files[fileId] else { continue }
+            guard held.count <= meta.size, FileManager.default.fileExists(atPath: held.url.path) else {
+                try? FileManager.default.removeItem(at: held.url)
+                continue
             }
-        } else if let url = delegate.claimKept(fingerprint: fingerprint, meta: meta) {
+            bytes[fileId] = goOn(id, fileId: fileId, from: held, delegate)
+        }
+        for (fileId, kept) in delegate.keptFiles(fingerprint: fingerprint, files.filter { taken[$0.key] == nil }) {
+            guard let size = files[fileId]?.size, let url = delegate.claimKept(kept) else { continue }
             // Read off the main actor. A large file takes a while, which keeps the transfer from going idle as bytes
             // arriving do (ADR-0020).
-            held = await Task.detached {
-                await SessionManager.Held.reading(url, upTo: meta.size) { [weak self] in await self?.stillReading(id) }
+            let held = await Task.detached {
+                await SessionManager.Held.reading(url, upTo: size) { [weak self] in await self?.stillReading(id) }
             }.value
-            if held == nil { try? FileManager.default.removeItem(at: url) }
+            if let held { bytes[fileId] = goOn(id, fileId: fileId, from: held, delegate) } else { try? FileManager.default.removeItem(at: url) }
         }
-        guard let held else { return 0 }
+        return bytes
+    }
+
+    /// Lets a file of the transfer go on from bytes held already, and returns how many they are
+    private func goOn(_ id: String, fileId: String, from held: SessionManager.Held, _ delegate: PeerServerDelegate) -> Int64 {
         sessions.holdPartial(id, fileId: fileId, held)
         // The transfer is no longer under way: it ended, or the app left the network, while the bytes were read
         guard sessions.partial(id, fileId: fileId)?.url == held.url else {

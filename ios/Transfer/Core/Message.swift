@@ -45,10 +45,47 @@ struct Message: Identifiable, Codable, Equatable, Sendable {
         return FileManager.default.fileExists(atPath: url.path) ? url : nil
     }
 
+    /// What it has in common with a resend of it
+    var sameFile: SameFile? {
+        guard case .file(_, let size, _) = content else { return nil }
+        return SameFile(resumeKey: resumeKey, size: size, sha256: sha256)
+    }
+
     var isUnfinished: Bool { status == .transferring || status == .waiting || status == .awaitingAnswer }
 
     /// Only a waiting file can be cancelled, on both sides (transfer-chat::REQ-012/AC-06)
     var canBeCancelled: Bool { status == .waiting }
+}
+
+/// Messages in the order they came, each found by its id at once: a request can have thousands
+struct MessageList {
+    private(set) var all: [Message]
+    private var places: [Message.ID: Int] = [:]
+
+    init(_ messages: [Message] = []) {
+        all = messages
+        index()
+    }
+
+    subscript(id: Message.ID) -> Message? { places[id].map { all[$0] } }
+
+    mutating func append(_ message: Message) {
+        places[message.id] = all.count
+        all.append(message)
+    }
+
+    mutating func update(_ id: Message.ID, _ change: (inout Message) -> Void) {
+        if let place = places[id] { change(&all[place]) }
+    }
+
+    mutating func remove(where isGone: (Message) -> Bool) {
+        all.removeAll(where: isGone)
+        index()
+    }
+
+    private mutating func index() {
+        places = Dictionary(all.indices.map { (all[$0].id, $0) }, uniquingKeysWith: { $1 })
+    }
 }
 
 /// A file the user cancelled while it waited, kept until the other side knows of it (transfer-chat::REQ-012/AC-06):
@@ -134,8 +171,25 @@ struct Device: Identifiable, Codable, Equatable, Sendable {
 
     var id: String { fingerprint }
 
+    /// The user added it, or has had its conversation open: it is never dropped from the list (ios-client::REQ-001/AC-09)
+    var isUsed: Bool { typedHost != nil || readUntil != nil }
+
     private enum CodingKeys: String, CodingKey {
         case fingerprint, name, model, type, address, port, typedHost, lastSeen, readUntil, hue
+    }
+
+    /// The devices a full list can drop for a new one, in this order (ios-client::REQ-001/AC-09): those there was never a
+    /// message with, then those whose messages the user never opened, each from the one heard from longest ago. One the
+    /// user used, or with which a transfer goes on or waits, is not among them.
+    static func droppable(among devices: [Device], messages: [Message]) -> [Device] {
+        /// Whether something of its messages is unfinished, by device; nil without a message
+        var unfinished: [String: Bool] = [:]
+        for message in messages where unfinished[message.peer] != true { unfinished[message.peer] = message.isUnfinished }
+        return devices.filter { !$0.isUsed && unfinished[$0.fingerprint] != true }.sorted { one, other in
+            let isSilent = (unfinished[one.fingerprint] == nil, unfinished[other.fingerprint] == nil)
+            if isSilent.0 != isSilent.1 { return isSilent.0 }
+            return (one.lastSeen ?? .distantPast) < (other.lastSeen ?? .distantPast)
+        }
     }
 
     /// Every place worth trying, best first. The certificate check keeps a stranger at a recycled address out.
@@ -212,7 +266,14 @@ struct Storage {
         return (try? JSONDecoder().decode([Lenient<T>].self, from: data))?.compactMap(\.value) ?? []
     }
 
-    func loadDevices() -> [Device] { load(devicesURL) }
+    /// An earlier version kept any port a device stated
+    func loadDevices() -> [Device] {
+        load(devicesURL).map { (device: Device) in
+            var device = device
+            if !LocalSend.isPort(device.port) { device.port = LocalSend.defaultPort }
+            return device
+        }
+    }
     func loadMessages() -> [Message] { load(messagesURL) }
     func loadCancels() -> [KeptCancel] { load(cancelsURL) }
     func loadReceipts() -> [KeptReceipt] { load(receiptsURL) }
