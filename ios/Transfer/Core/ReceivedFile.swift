@@ -12,13 +12,9 @@ struct ReceivedFile: Identifiable, Equatable, Sendable {
     var id: URL { url }
     var name: String { url.lastPathComponent }
 
-    /// Every file in the folder and the folders the user made in it, newest first.
-    static func list(in folder: URL, messages: [Message]) -> [ReceivedFile] {
-        var records: [String: (message: Message, size: Int64)] = [:]
-        for message in messages where message.direction == .received && message.status == .done {
-            // A name can be used again after its file is deleted: the last one counts
-            if case .file(_, let size, let path?) = message.content { records[path] = (message, size) }
-        }
+    /// Every file in the folder and the folders the user made in it, newest first. `arrival` looks up who sent the file
+    /// of a name.
+    static func list(in folder: URL, arrival: (String) -> MessageStore.Arrival?) -> [ReceivedFile] {
         let keys: Set<URLResourceKey> = [.isRegularFileKey, .fileSizeKey, .addedToDirectoryDateKey, .creationDateKey]
         let folder = folder.resolvingSymlinksInPath()
         let files = FileManager.default.enumerator(
@@ -28,12 +24,12 @@ struct ReceivedFile: Identifiable, Equatable, Sendable {
         while let url = files?.nextObject() as? URL {
             guard let values = try? url.resourceValues(forKeys: keys), values.isRegularFile == true else { continue }
             let isAtTop = url.deletingLastPathComponent().resolvingSymlinksInPath().path == folder.path
-            let record = isAtTop ? records[url.lastPathComponent] : nil
+            let record = isAtTop ? arrival(url.lastPathComponent) : nil
             // An empty file that was not sent empty holds the name of one still being received
             if values.fileSize ?? 0 == 0, record?.size != 0 { continue }
             result.append(ReceivedFile(
                 url: url, size: Int64(values.fileSize ?? 0),
-                date: record?.message.date ?? values.addedToDirectoryDate ?? values.creationDate ?? .distantPast, peer: record?.message.peer
+                date: record?.date ?? values.addedToDirectoryDate ?? values.creationDate ?? .distantPast, peer: record?.peer
             ))
         }
         return result.sorted { $0.date == $1.date ? $0.name < $1.name : $0.date > $1.date }

@@ -57,37 +57,6 @@ struct Message: Identifiable, Codable, Equatable, Sendable {
     var canBeCancelled: Bool { status == .waiting }
 }
 
-/// Messages in the order they came, each found by its id at once: a request can have thousands
-struct MessageList {
-    private(set) var all: [Message]
-    private var places: [Message.ID: Int] = [:]
-
-    init(_ messages: [Message] = []) {
-        all = messages
-        index()
-    }
-
-    subscript(id: Message.ID) -> Message? { places[id].map { all[$0] } }
-
-    mutating func append(_ message: Message) {
-        places[message.id] = all.count
-        all.append(message)
-    }
-
-    mutating func update(_ id: Message.ID, _ change: (inout Message) -> Void) {
-        if let place = places[id] { change(&all[place]) }
-    }
-
-    mutating func remove(where isGone: (Message) -> Bool) {
-        all.removeAll(where: isGone)
-        index()
-    }
-
-    private mutating func index() {
-        places = Dictionary(all.indices.map { (all[$0].id, $0) }, uniquingKeysWith: { $1 })
-    }
-}
-
 /// A file the user cancelled while it waited, kept until the other side knows of it (transfer-chat::REQ-012/AC-06):
 /// a sent file's until its receiver has been told, a received file's to answer its sender, either at most for the 24
 /// hours from the file's stop (transfer-chat::REQ-012/AC-05). It outlives a restart of the app.
@@ -110,7 +79,7 @@ struct KeptCancel: Codable, Equatable, Sendable {
 func uploadKey(_ sessionId: String, _ fileId: String) -> String { "\(sessionId)\n\(fileId)" }
 
 /// A file that arrived whole from a sender that resumes, kept so that its sender, should the answer to its upload be
-/// lost, learns that it arrived (transfer-chat::REQ-012/AC-08). It outlives a restart of the app, in `receipts.json`.
+/// lost, learns that it arrived (transfer-chat::REQ-012/AC-08). It outlives a restart of the app.
 struct KeptReceipt: Codable, Hashable, Sendable {
     let sessionId: String
     let fileId: String
@@ -181,13 +150,11 @@ struct Device: Identifiable, Codable, Equatable, Sendable {
     /// The devices a full list can drop for a new one, in this order (ios-client::REQ-001/AC-09): those there was never a
     /// message with, then those whose messages the user never opened, each from the one heard from longest ago. One the
     /// user used, or with which a transfer goes on or waits, is not among them.
-    static func droppable(among devices: [Device], messages: [Message]) -> [Device] {
-        /// Whether something of its messages is unfinished, by device; nil without a message
-        var unfinished: [String: Bool] = [:]
-        for message in messages where unfinished[message.peer] != true { unfinished[message.peer] = message.isUnfinished }
-        return devices.filter { !$0.isUsed && unfinished[$0.fingerprint] != true }.sorted { one, other in
-            let isSilent = (unfinished[one.fingerprint] == nil, unfinished[other.fingerprint] == nil)
-            if isSilent.0 != isSilent.1 { return isSilent.0 }
+    static func droppable(among devices: [Device], _ messages: MessageList) -> [Device] {
+        let busy = Set(messages.unfinished.map(\.peer))
+        func isSilent(_ device: Device) -> Bool { messages.ends[device.fingerprint]?.last == nil }
+        return devices.filter { !$0.isUsed && !busy.contains($0.fingerprint) }.sorted { one, other in
+            if isSilent(one) != isSilent(other) { return isSilent(one) }
             return (one.lastSeen ?? .distantPast) < (other.lastSeen ?? .distantPast)
         }
     }
@@ -242,44 +209,36 @@ struct HostInput: Equatable {
     }
 }
 
-/// Devices and messages as JSON files. What cannot be read is skipped, so one bad entry does not lose the rest.
+/// The devices and the cancels as JSON files, and the messages beside them
 struct Storage {
-    private let devicesURL: URL
-    private let messagesURL: URL
-    private let cancelsURL: URL
-    private let receiptsURL: URL
+    let folder: URL
+    private var devicesURL: URL { folder.appendingPathComponent("devices.json") }
+    private var cancelsURL: URL { folder.appendingPathComponent("cancels.json") }
 
-    init(folder: URL = AppFolders.support) {
-        devicesURL = folder.appendingPathComponent("devices.json")
-        messagesURL = folder.appendingPathComponent("messages.json")
-        cancelsURL = folder.appendingPathComponent("cancels.json")
-        receiptsURL = folder.appendingPathComponent("receipts.json")
-    }
+    init(folder: URL = AppFolders.support) { self.folder = folder }
 
     private struct Lenient<T: Decodable>: Decodable {
         let value: T?
         init(from decoder: Decoder) throws { value = try? T(from: decoder) }
     }
 
-    private func load<T: Decodable>(_ url: URL) -> [T] {
+    /// The entries of a JSON array. One that cannot be read is left out, so that it does not lose the rest.
+    static func entries<T: Decodable>(_ url: URL) -> [T] {
         guard let data = try? Data(contentsOf: url) else { return [] }
         return (try? JSONDecoder().decode([Lenient<T>].self, from: data))?.compactMap(\.value) ?? []
     }
 
     /// An earlier version kept any port a device stated
     func loadDevices() -> [Device] {
-        load(devicesURL).map { (device: Device) in
+        Self.entries(devicesURL).map { (device: Device) in
             var device = device
             if !LocalSend.isPort(device.port) { device.port = LocalSend.defaultPort }
             return device
         }
     }
-    func loadMessages() -> [Message] { load(messagesURL) }
-    func loadCancels() -> [KeptCancel] { load(cancelsURL) }
-    func loadReceipts() -> [KeptReceipt] { load(receiptsURL) }
+    func loadCancels() -> [KeptCancel] { Self.entries(cancelsURL) }
+    func openMessages() -> MessageStore { .open(in: folder) }
 
     func save(devices: [Device]) { try? JSONEncoder().encode(devices).write(to: devicesURL, options: .atomic) }
-    func save(messages: [Message]) { try? JSONEncoder().encode(messages).write(to: messagesURL, options: .atomic) }
     func save(cancels: [KeptCancel]) { try? JSONEncoder().encode(cancels).write(to: cancelsURL, options: .atomic) }
-    func save(receipts: [KeptReceipt]) { try? JSONEncoder().encode(receipts).write(to: receiptsURL, options: .atomic) }
 }

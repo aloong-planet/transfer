@@ -1,6 +1,6 @@
 # iPhone app
 
-> Related: ADR-0002 (a device is identified by the fingerprint of its certificate) · ADR-0004 (HTTPS with pinned self-signed certificates) · ADR-0005 (no subnet scanning) · ADR-0020 (idle timeouts) · ADR-0026 (how the iPhone app finds devices) · ADR-0027 (background transfers and notifications) · ADR-0028 (resuming an interrupted transfer) · ADR-0029 (texts and attachments in two lanes)
+> Related: ADR-0002 (a device is identified by the fingerprint of its certificate) · ADR-0004 (HTTPS with pinned self-signed certificates) · ADR-0005 (no subnet scanning) · ADR-0020 (idle timeouts) · ADR-0026 (how the iPhone app finds devices) · ADR-0027 (background transfers and notifications) · ADR-0028 (resuming an interrupted transfer) · ADR-0029 (texts and attachments in two lanes) · ADR-0031 (messages in SQLite)
 
 ## Problem Statement
 An iPhone cannot exchange messages or files with a Windows computer directly; they go through another app's servers.
@@ -64,6 +64,8 @@ A Transfer app for the iPhone that talks to Transfer on Windows and macOS over t
 - ios-client::REQ-006/AC-01: The phone keeps the identity computers know it by, the fingerprint of its certificate ([ADR-0002](../adr/0002-fingerprint-as-device-identity.md)), across restarts and updates of the app.
 - ios-client::REQ-006/AC-02: Conversations are kept across restarts, until the device is removed (ios-client::REQ-001/AC-06) or dropped (ios-client::REQ-001/AC-09).
 - ios-client::REQ-006/AC-03: A device in the list shows the number of messages received from it since its conversation was last open; opening the conversation clears it. The Chats tab shows the sum over all devices.
+- ios-client::REQ-006/AC-04: However many messages are kept, and however long their texts are, the app starts and opens a conversation without taking all of them into memory.
+- ios-client::REQ-006/AC-05: While the phone's storage has no room for another message, a text or a file request that arrives is answered 500 and shows nothing on the phone: it fails at its sender. The conversations show as before, and a text the user sends goes out and shows. It is kept once there is room; when the app closes before that, it is gone at the next start.
 
 ### ios-client::REQ-007 Notifications
 
@@ -110,38 +112,60 @@ A Transfer app for the iPhone that talks to Transfer on Windows and macOS over t
 - The phone is on no Wi-Fi, wired or hotspot network: an address that cannot be reached, in adding a device or in sending, is reported as 手机没有连接 Wi-Fi / This phone isn't connected to Wi-Fi. A cable to a Mac does not count as a network.
 - Another app holds port 53317: the next free port is used and is the one stated to peers.
 - The computer's certificate is not the saved one: nothing is sent, and the message fails with 证书不匹配 / Certificate mismatch.
+- The file the conversations are kept in is damaged and cannot be opened: the app starts with empty conversations, and the damaged file stays beside the new one as `messages.sqlite.damaged`. The devices and the received files are not affected.
 - The app is closed during a transfer: at the next start the message shows as failed, and a request that had no answer as expired.
 - The app is closed while a picked item is taken from the library: at the next start its message has failed with 传输中断 / Transfer interrupted, and ios-client::REQ-002/AC-14 applies.
 - A picked item is deleted from the library, or access to the library is taken away, before Send again: Send again finds an item that cannot be taken (ios-client::REQ-002/AC-13).
 
 ## Implementation Decisions
 
-Conversations are kept in `messages.json` in the app's Application Support folder, a JSON array with one object per message. Resuming adds these fields and values to a message:
+Conversations are kept in the SQLite database `messages.sqlite` in the app's Application Support folder ([ADR-0031](../adr/0031-iphone-messages-in-sqlite.md)). Its table `messages` has one row per message. Times are in seconds since 2001-01-01 00:00 UTC.
 
-| Field | Type | Meaning | In data written by an earlier version, or read by one |
+| Column | Type | Meaning | In `messages.json` |
 |---|---|---|---|
-| `resumeKey` | string, optional | A file's resume key ([ADR-0028](../adr/0028-resume-transfers-by-receiver-offset.md)): a sent file's own, or the one a received file came with | Absent: read as none |
-| `sha256` | string, optional | A received file: the SHA-256 its sender stated | Absent: read as none |
-| `partialPath` | string, optional | A received file: the name of the file holding its bytes so far, in the `Incoming` folder of Application Support; set and cleared as the desktop's column `partial_path` says ([transfer-chat](transfer-chat.md), Implementation Decisions) | Absent: read as none |
-| `stoppedAt` | number, optional | When the file's transfer stopped, in seconds since 2001-01-01 00:00 UTC | Absent: read as none; at the start a received file with kept bytes and no time takes the time they were last written |
-| `status` | `{"waiting":{}}` | A file waiting for its connection | An earlier version leaves out a message whose status it does not know |
-| `status` | `{"receiveFailed":{"_0":"cancelled"}}` | A received file cancelled: while it waited, by either side, or with its whole transfer by its sender ([transfer-chat](transfer-chat.md), section B) | As above |
-| `status` | `{"failed":{"_0":"cancelled"}}` | A sent file cancelled while it waited, by either side | As above |
-| `status` | `{"failed":{"_0":"interrupted"}}` | A sent file that could not go on (transfer-chat::REQ-012/AC-05, transfer-chat::REQ-012/AC-07) | As above |
+| `place` | integer, primary key | Greater for a message that came later, which gives a conversation its order; never used again | Its place in the array |
+| `id` | text, unique | The message's UUID, in upper case | `id` |
+| `peer` | text | The other device's fingerprint | `peer` |
+| `direction` | text | `sent` or `received` | `direction` |
+| `date` | real | When the user sent it, or when it arrived | `date` |
+| `status` | text | `transferring`, `waiting` (for its connection), `awaitingAnswer` (the user's), `done`, `declined`, `expired`, `failed` (a sent message) or `receiveFailed` (a received file) | `status`: an object whose one key is the status, `{"done":{}}` |
+| `problem` | text, optional | Why it failed (below); only with `failed` and `receiveFailed` | In the status: `{"failed":{"_0":"offline"}}` |
+| `text` | text, optional | The text of a text message; absent for a file | `content`: `{"text":{"_0":"…"}}` |
+| `name`, `size`, `path` | text, integer, text; optional | A file's name; its size in bytes; and once there is one, where it is: a received file's name in the app's folder in the Files app, or the folder and name of the copy of a sent one in the `Outgoing` folder of Application Support. While a picked item is taken from the library (ios-client::REQ-002/AC-08) its message is `transferring` and has no `path` | `content`: `{"file":{"name":"…","size":0,"path":"…"}}` |
+| `resume_key` | text, optional | A file's resume key ([ADR-0028](../adr/0028-resume-transfers-by-receiver-offset.md)): a sent file's own, or the one a received file came with | `resumeKey` |
+| `sha256` | text, optional | A received file: the SHA-256 its sender stated | `sha256` |
+| `partial_path` | text, optional | A received file: the name of the file holding its bytes so far, in the `Incoming` folder of Application Support; set and cleared as the desktop's column `partial_path` says ([transfer-chat](transfer-chat.md), Implementation Decisions) | `partialPath` |
+| `stopped_at` | real, optional | When the file's transfer stopped. At the start, a received file with kept bytes and no time takes the time they were last written | `stoppedAt` |
+| `library_item` | text, optional | A sent file: the local identifier of the library item it is taken from | `libraryItem` |
 
-At the start, files in the `Incoming` folder that no message names are deleted.
+The `problem` of a sent message is `offline`, `timeout`, `refused`, `certificate`, `busy`, `rejected`, `protocolMismatch`, `pinRequired`, `rateLimited`, `peerError`, `fileMissing`, `localNetworkDenied`, `noWiFi`, `network`, or one of these:
+
+| `problem` | Of | Meaning |
+|---|---|---|
+| `interrupted` | A sent file | It could not go on (transfer-chat::REQ-012/AC-05, transfer-chat::REQ-012/AC-07), or was still being taken from the library (ios-client::REQ-004/AC-05) |
+| `cancelled` | A sent file | Cancelled while it waited, by either side, or while it was taken from the library (ios-client::REQ-002/AC-12) |
+| `iCloudDownload` | A sent file | The item's download from iCloud failed (ios-client::REQ-002/AC-13) |
+| `unreadable` | A sent file | The item could not be taken for another reason (ios-client::REQ-002/AC-13) |
+| `storage`, `checksum`, `interrupted` | A received file | It could not be stored; its bytes are not the stated ones; it could not go on |
+| `cancelled` | A received file | Cancelled: while it waited, by either side, or with its whole transfer by its sender ([transfer-chat](transfer-chat.md), section B) |
+
+A row this version cannot read, such as one with another `status` or `problem`, is left out, and the others are read. A column added later is optional.
+
+The files that arrived whole (transfer-chat::REQ-012/AC-08) are the rows of the table `receipts`, whose key is `session` and `file`. Rows are kept and dropped as the desktop's table `kept_receipts` says ([transfer-chat](transfer-chat.md), Implementation Decisions).
+
+| Column | Type | Meaning | In `receipts.json` |
+|---|---|---|---|
+| `session`, `file`, `token` | text | The upload that the sender's `HEAD` and its confirming `POST` refer to | `sessionId`, `fileId`, `token` |
+| `size` | integer | The file's size in bytes, answered as `Upload-Offset` | `size` |
+| `ended_at` | real, optional | When the row's 24 hours start: when its transfer stopped, or when no file of it was left to receive. Absent while its transfer goes on; at a start a row without it takes that start's time | `endedAt` |
+
+An earlier version kept both as JSON arrays in the same folder, `messages.json` and `receipts.json`, with one object per message or file; what is optional above can be missing there. At the start the app takes over what these files hold, in their order. An entry that cannot be read is left out. The files are deleted once all of it is on disk; when it cannot be written, the messages show all the same and the files stay for the next start. An earlier version does not read the database, and starts with empty conversations.
+
+At the start, files in the `Incoming` folder that no message names are deleted, except when the database cannot be opened.
 
 The device list is kept in `devices.json` in the app's Application Support folder. A port in it outside 1 to 65,535, which an earlier version could keep, is read as 53317.
 
-Taking a picked item from the library (ios-client::REQ-002/AC-08) adds these to a sent file's message. While the item is taken the message has the status `{"transferring":{}}` and its file has no `path`.
-
-| Field | Type | Meaning | In data written by an earlier version, or read by one |
-|---|---|---|---|
-| `libraryItem` | string, optional | The local identifier of the library item the file is taken from | Absent: read as none. An earlier version ignores it, and offers no Send again for a file that has no `path` |
-| `status` | `{"failed":{"_0":"iCloudDownload"}}` | The item's download from iCloud failed (ios-client::REQ-002/AC-13) | An earlier version leaves out a message whose status it does not know |
-| `status` | `{"failed":{"_0":"unreadable"}}` | The item could not be taken for another reason (ios-client::REQ-002/AC-13) | As above |
-
-The cancels of waiting files (transfer-chat::REQ-012/AC-06) are kept in `cancels.json` in the app's Application Support folder, beside `messages.json`. It is a JSON array with one object per cancelled file. Entries are kept and dropped as the desktop's table `kept_cancels` says ([transfer-chat](transfer-chat.md), Implementation Decisions). An entry this version cannot read, such as one with another `direction` or a missing field, is left out, and the others are read.
+The cancels of waiting files (transfer-chat::REQ-012/AC-06) are kept in `cancels.json` in the app's Application Support folder, beside the database. It is a JSON array with one object per cancelled file. Entries are kept and dropped as the desktop's table `kept_cancels` says ([transfer-chat](transfer-chat.md), Implementation Decisions). An entry this version cannot read, such as one with another `direction` or a missing field, is left out, and the others are read.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -149,14 +173,6 @@ The cancels of waiting files (transfer-chat::REQ-012/AC-06) are kept in `cancels
 | `peer` | string | The other device's fingerprint |
 | `sessionId`, `fileId`, `token` | string | The cancelled upload: what the sender's `DELETE` and the receiver's 410 refer to |
 | `stoppedAt` | number | When the file stopped, in seconds since 2001-01-01 00:00 UTC; its 24 hours (transfer-chat::REQ-012/AC-05) count from here |
-
-The files that arrived whole (transfer-chat::REQ-012/AC-08) are kept in `receipts.json` in the app's Application Support folder, beside `messages.json`. It is a JSON array with one object per file. Entries are kept and dropped as the desktop's table `kept_receipts` says ([transfer-chat](transfer-chat.md), Implementation Decisions). An entry this version cannot read is left out, and the others are read.
-
-| Field | Type | Meaning |
-|---|---|---|
-| `sessionId`, `fileId`, `token` | string | The upload that the sender's `HEAD` and its confirming `POST` refer to |
-| `size` | number | The file's size in bytes, answered as `Upload-Offset` |
-| `endedAt` | number, optional | When the entry's 24 hours start, in seconds since 2001-01-01 00:00 UTC: when its transfer stopped, or when no file of it was left to receive. Absent while its transfer goes on; at a start an entry without it takes that start's time |
 
 ## Out of Scope
 

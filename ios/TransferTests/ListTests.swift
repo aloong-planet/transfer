@@ -18,28 +18,34 @@ struct ChatListTests {
         return device
     }
 
+    private func chats(_ devices: [Device], _ messages: [Message]) -> [Chat] {
+        var list = MessageList(.inMemory(), devices)
+        for message in messages { list.append(message) }
+        return Chat.list(devices: devices, list)
+    }
+
     @Test func onlineFirstThenTheLatestThenByName() {
         let devices = [
             device("off-new", online: false), device("b-silent", online: true), device("on-old", online: true),
             device("a-silent", online: true), device("on-new", online: true)
         ]
         let messages = [message("on-old", at: 1), message("on-new", at: 2), message("off-new", at: 3)]
-        #expect(Chat.list(devices: devices, messages: messages).map(\.id) == ["on-new", "on-old", "a-silent", "b-silent", "off-new"])
+        #expect(chats(devices, messages).map(\.id) == ["on-new", "on-old", "a-silent", "b-silent", "off-new"])
     }
 
     @Test func aTransferUnderWayIsShownBeforeTheLastMessage() throws {
         let file = message("p", .sent, .file(name: "a", size: 1, path: nil), .transferring, at: 1), text = message("p", at: 2)
         let sending = message("p", .sent, .text("y"), .transferring, at: 0)
-        let chat = try #require(Chat.list(devices: [device("p", online: true)], messages: [sending, file, text]).first)
+        let chat = try #require(chats([device("p", online: true)], [sending, file, text]).first)
         #expect(chat.shown == file)
         #expect(chat.lastDate == text.date)
-        #expect(Chat.list(devices: [device("p", online: true)], messages: [sending, text]).first?.shown == text)
+        #expect(chats([device("p", online: true)], [sending, text]).first?.shown == text)
     }
 
     @Test func countsWhatWasReceivedSinceLastRead() {
         let messages = [message("p", at: 1), message("p", at: 5), message("p", .sent, at: 6), message("p", at: 7), message("q", at: 8)]
-        #expect(Chat.list(devices: [device("p", online: true, readUntil: 1)], messages: messages).first?.unread == 2)
-        #expect(Chat.list(devices: [device("p", online: true)], messages: messages).first?.unread == 3)
+        #expect(chats([device("p", online: true, readUntil: 1)], messages).first?.unread == 2)
+        #expect(chats([device("p", online: true)], messages).first?.unread == 3)
     }
 }
 
@@ -50,19 +56,21 @@ struct ConversationRowTests {
         return calendar
     }()
 
+    private func rows(_ messages: [Message]) -> [ConversationRow] {
+        messages.indices.map { index in
+            ConversationRow(messages[index], after: index > 0 ? messages[index - 1] : nil, showsDelivered: false, calendar: utc)
+        }
+    }
+
     @Test func aTimeStandsAboveTheFirstAndAfterAPauseOrMidnight() {
         let day: TimeInterval = 86_400
         let messages = [0, 299, 599, day - 10, day + 10].map { message("p", at: $0) }
-        #expect(ConversationRow.list(messages, calendar: utc).map(\.showsTime) == [true, false, true, true, true])
+        #expect(rows(messages).map(\.showsTime) == [true, false, true, true, true])
     }
 
-    @Test func onlyTheLastOneDeliveredSaysSo() {
-        let messages = [
-            message("p", .sent, at: 1), message("p", .sent, at: 2), message("p", .sent, .text("x"), .failed(.network), at: 3), message("p", at: 4)
-        ]
-        let rows = ConversationRow.list(messages, calendar: utc)
-        #expect(rows.map(\.showsDelivered) == [false, true, false, false])
-        #expect(rows.map(\.changesSide) == [false, false, false, true])
+    @Test func knowsWhereTheOtherSidesTurnBegins() {
+        let messages = [message("p", .sent, at: 1), message("p", .sent, at: 2), message("p", at: 3), message("p", at: 4)]
+        #expect(rows(messages).map(\.changesSide) == [false, false, true, false])
     }
 }
 
@@ -99,13 +107,19 @@ struct ReceivedFileTests {
         message(peer, .received, .file(name: name, size: size, path: name), status, at: seconds)
     }
 
+    private func list(_ messages: [Message]) -> [ReceivedFile] {
+        let store = MessageStore.inMemory()
+        for message in messages { store.save(message) }
+        return ReceivedFile.list(in: folder, arrival: store.arrival)
+    }
+
     @Test func listsTheFolderNewestFirstWithWhoSentWhat() throws {
         for name in ["old.pdf", "new.pdf", "again.txt"] { try write(name, 3) }
         let messages = [
             record("again.txt", "first", at: 1), record("old.pdf", "p", at: 10), record("new.pdf", "q", at: 20),
             record("again.txt", "second", at: 30), record("gone.pdf", "p", at: 40)
         ]
-        let files = ReceivedFile.list(in: folder, messages: messages)
+        let files = list(messages)
         #expect(files.map(\.name) == ["again.txt", "new.pdf", "old.pdf"])
         #expect(files.map(\.peer) == ["second", "q", "p"])
         #expect(files.map(\.size) == [3, 3, 3])
@@ -114,7 +128,7 @@ struct ReceivedFileTests {
     @Test func keepsAFileWhoseSenderIsGoneAndOneTheUserMoved() throws {
         try write("orphan.zip", 5)
         try write("Work/moved.pdf", 5)
-        let files = ReceivedFile.list(in: folder, messages: [record("moved.pdf", "p", at: 1)])
+        let files = list([record("moved.pdf", "p", at: 1)])
         #expect(Set(files.map(\.name)) == ["orphan.zip", "moved.pdf"])
         #expect(files.allSatisfy { $0.peer == nil })
         #expect(files.allSatisfy { abs($0.date.timeIntervalSinceNow) < 60 })
@@ -129,7 +143,7 @@ struct ReceivedFileTests {
             // Received before, deleted, and now on its way again
             record("again.mov", "p", at: 3)
         ]
-        #expect(ReceivedFile.list(in: folder, messages: messages).map(\.name) == ["empty.txt"])
+        #expect(list(messages).map(\.name) == ["empty.txt"])
     }
 
     @Test(arguments: [

@@ -17,7 +17,10 @@ protocol PeerServerDelegate: AnyObject {
     /// Whether the device that sends something is in the list, or can be added to it (ios-client::REQ-001/AC-09): what
     /// comes from one that is not would show nowhere
     func lists(_ info: DeviceInfo, address: String) -> Bool
-    func textReceived(_ text: String, from info: DeviceInfo)
+    /// Whether more messages can be kept. While they cannot, as on a full disk, nothing more is taken.
+    var hasRoom: Bool { get }
+    /// False when the text could not be kept
+    func textReceived(_ text: String, from info: DeviceInfo) -> Bool
     /// Whether the files are wanted. Suspends until the user has answered or the time to answer is over. `asks`: the user
     /// is asked even where files are accepted automatically (discovery::REQ-006/AC-07).
     func shouldAccept(_ files: [String: FileMeta], from info: DeviceInfo, session: String, asks: Bool) async -> Bool
@@ -38,8 +41,9 @@ protocol PeerServerDelegate: AnyObject {
     func keptFiles(fingerprint: String, _ files: [String: FileMeta]) -> [String: Message.ID]
     /// The kept bytes of such a file. They leave it, so they are claimed once; nil when they are gone.
     func claimKept(_ file: Message.ID) -> URL?
-    /// The files that arrived whole to keep across a restart changed (transfer-chat::REQ-012/AC-08)
-    func receiptsChanged(_ receipts: [KeptReceipt])
+    /// The files that arrived whole to keep across a restart changed (transfer-chat::REQ-012/AC-08): these are to be kept
+    /// as they are now, and those no longer
+    func receiptsChanged(_ kept: [KeptReceipt], gone: [KeptReceipt])
 }
 
 /// The LocalSend v2 endpoints, answered the way the desktop answers them (src/main/transfer/http-server.ts), with the
@@ -47,16 +51,12 @@ protocol PeerServerDelegate: AnyObject {
 @MainActor
 final class PeerServer {
     weak var delegate: PeerServerDelegate?
-    /// Compared by its count of changes: the value before each change, asked for here, would copy all of it every time
     private var sessions = SessionManager() {
         didSet {
             // The app keeps the receipts across a restart (transfer-chat::REQ-012/AC-08)
-            guard sessions.receiptChanges != receiptChanges else { return }
-            receiptChanges = sessions.receiptChanges
-            delegate?.receiptsChanged(sessions.receipts.values.sorted { $0.key < $1.key })
+            if let changes = sessions.takeReceiptChanges() { delegate?.receiptsChanged(changes.kept, gone: changes.gone) }
         }
     }
-    private var receiptChanges = 0
     private let receiveDirectory: URL
     private var sweep: Task<Void, Never>?
     /// The time, for tests that move it on
@@ -173,12 +173,12 @@ final class PeerServer {
         // discovery::REQ-006/AC-05
         guard body.files.count <= LocalSend.maxFiles else { return .message(413, "Too many files") }
         guard delegate.lists(body.info, address: request.remoteIP) else { return .message(403, "The device list is full") }
+        guard delegate.hasRoom else { return .message(500, "The storage is full") }
 
         // A text needs no answer from the user and nothing to upload follows it, so it is taken whatever the session
         // is doing, and a pending request from its own device stays as it was (transfer-chat::REQ-016/AC-03)
         if let text = body.textMessage {
-            delegate.textReceived(text, from: body.info)
-            return HTTPResponse(status: 204)
+            return delegate.textReceived(text, from: body.info) ? HTTPResponse(status: 204) : .message(500, "The storage is full")
         }
 
         // Kept for as long as the transfer, a day when it waits: without a text nothing shows (discovery::REQ-006/AC-08)

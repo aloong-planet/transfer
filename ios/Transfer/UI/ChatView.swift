@@ -20,17 +20,22 @@ struct ChatView: View {
     @State private var preview: URL?
 
     var body: some View {
-        let rows = ConversationRow.list(model.conversation(peer))
+        let conversation = model.conversation(with: peer)
         let device = model.device(peer)
         ScrollView {
             LazyVStack(spacing: 8) {
-                ForEach(rows) { row in
-                    if row.showsTime {
-                        Text(verbatim: "\(DayText.day(row.message.date)) \(DayText.time(row.message.date))")
-                            .font(.caption).foregroundStyle(.inkSecondary)
-                            .padding(.top, 10).padding(.bottom, 2)
+                ForEach(conversation.places, id: \.self) { place in
+                    // One view for each message, whatever it shows: SwiftUI would otherwise make all of them to count them
+                    VStack(spacing: 8) {
+                        if let row = model.row(place, in: conversation) {
+                            if row.showsTime {
+                                Text(verbatim: "\(DayText.day(row.message.date)) \(DayText.time(row.message.date))")
+                                    .font(.caption).foregroundStyle(.inkSecondary)
+                                    .padding(.top, 10).padding(.bottom, 2)
+                            }
+                            MessageRow(row: row, progress: model.progress[row.id], preview: $preview)
+                        }
                     }
-                    MessageRow(row: row, progress: model.progress[row.id], preview: $preview)
                 }
             }
             .padding(.horizontal, 14).padding(.vertical, 12)
@@ -39,7 +44,7 @@ struct ChatView: View {
         .scrollDismissesKeyboard(.interactively)
         .background(.plainPage)
         .overlay {
-            if rows.isEmpty {
+            if conversation.places.isEmpty {
                 VStack(spacing: 12) {
                     IconView(.messageCircle, size: 40)
                     Text("chat.empty").font(.subheadline)

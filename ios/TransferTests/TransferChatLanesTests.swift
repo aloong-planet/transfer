@@ -210,7 +210,7 @@ extension WholeApp {
     @MainActor
     @Suite struct DeviceInfoMarkerTests {
         @Test func thePhoneStatesItTakesTextsAlongsideFiles() throws {
-            let json = try JSONSerialization.jsonObject(with: JSONEncoder().encode(AppModel(usesMulticast: false).selfInfo))
+            let json = try JSONSerialization.jsonObject(with: JSONEncoder().encode(AppModel(usesMulticast: false, storage: .temporary()).selfInfo))
             #expect((json as? [String: Any])?["textsAlongsideFiles"] as? Bool == true)
         }
 

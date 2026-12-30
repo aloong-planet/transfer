@@ -57,7 +57,13 @@ final class LoopbackTests: PeerServerDelegate {
     private let another = DeviceInfo(alias: "Another", fingerprint: "CC:DD", port: 3, protocol: "https")
 
     func peerRegistered(_ info: DeviceInfo, address: String) { texts.append("\(info.alias)@\(address)") }
-    func textReceived(_ text: String, from info: DeviceInfo) { texts.append(text) }
+    var hasRoom = true
+    /// The room there was is gone once the text comes
+    var losesText = false
+    func textReceived(_ text: String, from info: DeviceInfo) -> Bool {
+        if !losesText { texts.append(text) }
+        return !losesText
+    }
     func lists(_ info: DeviceInfo, address: String) -> Bool { isListed }
     func shouldAccept(_ files: [String: FileMeta], from info: DeviceInfo, session: String, asks: Bool) async -> Bool {
         askedAnyway.append(asks)
@@ -78,7 +84,7 @@ final class LoopbackTests: PeerServerDelegate {
     func filesWaiting(session: String, fileIds: [String], since: Date) { waiting += fileIds }
     func filesResumed(session: String, fileIds: [String]) { resumed += fileIds }
     func filesTakenOver(_ files: [(session: String, fileId: String)]) {}
-    func receiptsChanged(_ receipts: [KeptReceipt]) {}
+    func receiptsChanged(_ kept: [KeptReceipt], gone: [KeptReceipt]) {}
     /// Kept bytes the next resend claims, and the time the server reads them until, as a long read of them takes
     var claim: (url: URL, readUntil: Date)?
 
@@ -400,6 +406,25 @@ final class LoopbackTests: PeerServerDelegate {
             }
             let files = [try file("a.txt", Data("a".utf8))]
             await #expect(throws: SendFailure.rejected) {
+                try await client.sendFiles(files, to: address, fingerprint: fingerprint, as: own) { _, _ in }
+            }
+            #expect(texts.isEmpty)
+            #expect(askedAnyway.isEmpty)
+        }
+    }
+
+    // ios-client::REQ-006/AC-05: what the phone has no room for fails at its sender
+    @Test func whatThePhoneHasNoRoomForFails() async throws {
+        try await withServer { address, fingerprint in
+            for full in [true, false] {
+                (hasRoom, losesText) = (!full, !full)
+                await #expect(throws: SendFailure.peerError) {
+                    try await client.sendText("x", to: address, fingerprint: fingerprint, as: own)
+                }
+            }
+            hasRoom = false
+            let files = [try file("a.txt", Data("a".utf8))]
+            await #expect(throws: SendFailure.peerError) {
                 try await client.sendFiles(files, to: address, fingerprint: fingerprint, as: own) { _, _ in }
             }
             #expect(texts.isEmpty)

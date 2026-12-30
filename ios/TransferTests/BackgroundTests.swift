@@ -38,20 +38,25 @@ struct BatchTests {
         Message(direction: .sent, peer: "p", content: .file(name: "f", size: size, path: nil), status: status)
     }
 
+    private func batch(_ messages: [Message], _ progress: [UUID: Double] = [:]) -> TransferBatch {
+        let files = messages.map { ($0.id, TransferBatch.File($0)!) }
+        return TransferBatch(files: Dictionary(uniqueKeysWithValues: files), progress: progress)
+    }
+
     @Test func weighsFilesBySize() {
         let done = file(100, .done), running = file(300, .transferring)
-        let state = TransferBatch(messages: [done, running], progress: [running.id: 0.5])
+        let state = batch([done, running], [running.id: 0.5])
         #expect(state.fraction == 0.625)
         #expect(state.remaining == 1)
         #expect(!state.hasFailed)
     }
 
     @Test func countsFailuresAsOverAndADeclineAsNoFailure() {
-        #expect(TransferBatch(messages: [file(1, .declined)], progress: [:]).hasFailed == false)
-        let failed = TransferBatch(messages: [file(1, .failed(.network)), file(0, .receiveFailed(.interrupted))], progress: [:])
+        #expect(batch([file(1, .declined)]).hasFailed == false)
+        let failed = batch([file(1, .failed(.network)), file(0, .receiveFailed(.interrupted))])
         #expect(failed.hasFailed)
         #expect(failed.remaining == 0)
         #expect(failed.fraction == 1)
-        #expect(TransferBatch(messages: [], progress: [:]).fraction == 0)
+        #expect(batch([]).fraction == 0)
     }
 }

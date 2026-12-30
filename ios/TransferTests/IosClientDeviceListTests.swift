@@ -25,7 +25,9 @@ struct DroppableDevicesTests {
             message("talked", .done), message("talked earlier", .expired), message("opened", .done),
             message("asks", .awaitingAnswer), message("sends", .transferring), message("waits", .waiting), message("waits", .done)
         ]
-        #expect(Device.droppable(among: devices, messages: messages).map(\.name) == ["silent earlier", "silent", "talked earlier", "talked"])
+        var list = MessageList(.inMemory(), devices)
+        for message in messages { list.append(message) }
+        #expect(Device.droppable(among: devices, list).map(\.name) == ["silent earlier", "silent", "talked earlier", "talked"])
     }
 }
 
@@ -76,7 +78,7 @@ extension WholeApp {
                 model.openPeer = nil
                 hear("two", model)
                 #expect(model.device("talked") == nil)
-                #expect(model.messages.isEmpty)
+                #expect(model.conversation("talked").isEmpty)
                 model.openPeer = "two"
                 model.openPeer = nil
                 hear("three", model)
@@ -167,7 +169,7 @@ extension WholeApp {
                 let sender = RawSender(port: model.port, as: DeviceInfo(alias: "New", fingerprint: "new", port: 1))
                 let text = FileMeta(id: "f", fileName: "f.txt", size: 2, fileType: "text", preview: "hi")
                 #expect(try await sender.offer(text).status == 403)
-                #expect(model.messages.isEmpty)
+                #expect(model.conversation("new").isEmpty)
                 let added = try await model.addDevice(#require(HostInput("127.0.0.1:\(port)")))
                 #expect(model.device(added) != nil)
                 #expect(model.devices.count == LocalSend.maxDevices + 1)
@@ -215,7 +217,7 @@ extension WholeApp {
                 #expect(model.incoming?.fileNames.count == 1100)
                 model.answerIncoming(accept: false)
                 #expect(await ask.value == false)
-                #expect(model.messages.allSatisfy { $0.status == .declined })
+                #expect(model.conversation("new").allSatisfy { $0.status == .declined })
             }
         }
 
@@ -227,7 +229,7 @@ extension WholeApp {
                 let files = ["f": FileMeta(id: "f", fileName: "a", size: 1, fileType: "x")]
                 let ask = Task { await model.shouldAccept(files, from: own, session: "s", asks: true) }
                 try await until("the ask") { model.incoming != nil }
-                #expect(model.messages.map(\.status) == [.awaitingAnswer])
+                #expect(model.conversation("new").map(\.status) == [.awaitingAnswer])
                 model.answerIncoming(accept: false)
                 #expect(await ask.value == false)
                 #expect(await model.shouldAccept(files, from: own, session: "s", asks: false))

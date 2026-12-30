@@ -366,11 +366,16 @@ struct SessionTests {
         _ = manager.markReceived(id, fileId: "b", now: end)
         _ = manager.sweep(now: end + LocalSend.waitLimit - 1)
         let early = manager.resumeQuery(sessionId: id, fileId: "a", token: tokens["a"]!, remoteIP: "1", now: end + LocalSend.waitLimit - 1)
+        let kept = manager.takeReceiptChanges()
         _ = manager.sweep(now: end + LocalSend.waitLimit)
         let late = manager.resumeQuery(sessionId: id, fileId: "a", token: tokens["a"]!, remoteIP: "1", now: end + LocalSend.waitLimit)
         #expect(early == .received(size: 1, resumed: nil))
         #expect(late == .reject(404))
         #expect(manager.receipts.isEmpty)
+        let over = manager.takeReceiptChanges()
+        #expect(kept?.gone.isEmpty == true)
+        #expect(over?.kept.isEmpty == true)
+        #expect(Set(over?.gone.map(\.fileId) ?? []) == ["a", "b"])
     }
 
     /// The receipts to keep across a restart: one per file that arrived whole, its end unset while the transfer goes

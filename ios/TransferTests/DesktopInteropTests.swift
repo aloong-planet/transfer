@@ -22,7 +22,7 @@ struct DesktopInteropTests {
 
     @Test func talksToTheDesktop() async throws {
         let port = try #require(Int(ProcessInfo.processInfo.environment["TRANSFER_INTEROP_PORT"] ?? ""))
-        let model = AppModel(usesMulticast: false)
+        let model = AppModel(usesMulticast: false, storage: .temporary())
         model.autoAccept = true
         model.enterForeground()
         defer { model.enterBackground() }
