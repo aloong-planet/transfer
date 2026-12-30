@@ -221,6 +221,30 @@ describe('a sent file that waits (transfer-chat::REQ-012)', () => {
     expect(log.filter((l) => l.startsWith('head:'))).toHaveLength(1)
   })
 
+  test('many waiting files continue ten at a time, and do not all ask a receiver that is still away (REQ-018/AC-04, AC-05)', async () => {
+    const paths = Array.from({ length: 25 }, (_, i) => `/${i}.bin`)
+    sends = [{ kind: 'stopped', sessionId: 'S1', files: paths.map((_, i) => ({ fileId: 'x', token: `T${i}`, outcome: { kind: 'waiting' } })) }]
+    const msgs = await chat.sendFiles('P', paths)
+    const statuses = (): Set<string | undefined> => new Set(msgs.map((m) => store.get(m.id)?.status))
+    const count = (what: string): number => log.filter((l) => l.startsWith(what)).length
+    await round()
+    expect(count('head:')).toBeLessThan(20)
+    expect(statuses()).toEqual(new Set(['waiting']))
+
+    held = paths.map(() => ({ kind: 'held', offset: 0 }))
+    const finish: Array<() => void> = []
+    uploads = paths.map(() => new Promise<FileOutcome>((r) => finish.push(() => r({ kind: 'done' }))))
+    await round()
+    expect(count('upload:')).toBe(10)
+    finish[0]()
+    for (let i = 0; i < 5; i++) await tick()
+    expect(count('upload:')).toBe(11)
+    for (const end of finish) end()
+    for (let i = 0; i < 20; i++) await tick()
+    expect(count('upload:')).toBe(25)
+    expect(statuses()).toEqual(new Set(['done']))
+  })
+
   test('a file that waited 24 hours fails as interrupted (AC-05)', async () => {
     sends = [stopped('x')]
     const [msg] = await chat.sendFiles('P', ['/a.bin'])

@@ -17,6 +17,7 @@ import { EP, T_SENDER_MS, T_UPLOAD_IDLE_MS, T_CONNECT_MS } from '@shared/protoco
 import { createIdleTimer } from './idle-timer'
 import { FILE_LIST_BYTES, readBody, SMALL_BODY_BYTES } from './body'
 import type { DeviceInfo, FileMeta, PrepareUploadResponse } from '@shared/types'
+import { tenAtATime } from './ten-at-a-time'
 import { encodeTextMessage } from './text-message'
 
 export interface SendTarget {
@@ -40,7 +41,16 @@ export type FileOutcome =
   | { kind: 'done' }
   /** Its connection broke and the receiver resumes: it continues later (transfer-chat::REQ-012/AC-01) */
   | { kind: 'waiting' }
-  | { kind: 'failed'; message: string; status?: number; code?: string }
+  /** `gone`: its connection broke, and the receiver does not resume */
+  | { kind: 'failed'; message: string; status?: number; code?: string; gone?: true }
+
+/**
+ * Whether a file ended because its connection broke or its receiver waits, so that the next one would end the same way; not
+ * by a refusal, or for want of the file
+ */
+export function foundGone(outcome: FileOutcome): boolean {
+  return outcome.kind === 'waiting' || (outcome.kind === 'failed' && outcome.gone === true)
+}
 
 /** An accepted file of a send, with how it ended and what it needs to continue */
 export interface SentFile {
@@ -334,24 +344,34 @@ export async function sendFiles(
   const resume = typeof answer.resume === 'object' && answer.resume !== null ? answer.resume : null
   const resumable = resume !== null
   const byId = new Map(files.map((f) => [f.id, f]))
-  onAccepted?.(Object.keys(tokens).filter((id) => byId.has(id)))
-
-  // 对每个被接受的文件并行 upload(协议允许并行,DESIGN §1.1)
-  const uploads = Object.entries(tokens).map(async ([fileId, token]): Promise<SentFile | null> => {
+  const accepted = Object.entries(tokens).flatMap(([fileId, token]) => {
     const file = byId.get(fileId)
-    if (!file) return null
+    return file ? [{ fileId, token, path: file.path }] : []
+  })
+  onAccepted?.(accepted.map((f) => f.fileId))
+
+  const ended = new Map<string, SentFile>()
+  const end = (fileId: string, token: string, outcome: FileOutcome): void => {
+    const sent: SentFile = { fileId, token, outcome }
+    ended.set(fileId, sent)
+    onFileEnded?.(sessionId, sent)
+  }
+  let gone: FileOutcome = { kind: 'waiting' }
+  // Each file ends by its own outcome, with a receiver that does not resume too (transfer-chat::REQ-018/AC-02)
+  const notStarted = await tenAtATime(accepted, async ({ fileId, token, path }) => {
     // A resent file continues from the bytes the receiver holds for it (transfer-chat::REQ-014/AC-04)
     const held = resume !== null && Object.hasOwn(resume, fileId) ? resume[fileId] : 0
     const offset = Number.isSafeInteger(held) && held > 0 ? held : undefined
-    const outcome = await uploadOne(agent, target, uploadPath(sessionId, fileId, token), file.path, resumable, offset, (sent, t) =>
+    const outcome = await uploadOne(agent, target, uploadPath(sessionId, fileId, token), path, resumable, offset, (sent, t) =>
       onProgress?.(fileId, sent, t)
     )
-    const sent: SentFile = { fileId, token, outcome }
-    onFileEnded?.(sessionId, sent)
-    return sent
+    end(fileId, token, outcome)
+    if (!foundGone(outcome)) return true
+    gone = outcome
+    return false
   })
-  // Each file ends by its own outcome, with a receiver that does not resume too (transfer-chat::REQ-018/AC-02)
-  const sent = (await Promise.all(uploads)).filter((f): f is SentFile => f !== null)
+  for (const f of notStarted) end(f.fileId, f.token, gone)
+  const sent = accepted.flatMap((f) => ended.get(f.fileId) ?? [])
   if (sent.every((f) => f.outcome.kind === 'done')) return { kind: 'done', sessionId, sent: sent.map((f) => f.fileId) }
   return { kind: 'stopped', sessionId, files: sent }
 }
@@ -367,8 +387,8 @@ function uploadPath(sessionId: string, fileId: string, token: string): string {
 
 /**
  * Uploads one file, from `offset` when given. A connection that breaks (a network error, the idle
- * timeout, the receiver asking for another offset) makes a file of a receiver that resumes wait; a
- * failure to read the file, or an answer that refuses it, fails it.
+ * timeout, the receiver asking for another offset) makes a file of a receiver that resumes wait, and
+ * so does its 403; a failure to read the file, or another answer that refuses it, fails it.
  */
 async function uploadOne(
   agent: https.Agent,
@@ -391,10 +411,13 @@ async function uploadOne(
   } catch (err) {
     const e = err as NodeJS.ErrnoException & { fromFile?: boolean }
     if (resumable && !e.fromFile) return { kind: 'waiting' }
-    return { kind: 'failed', message: e.message, code: e.code }
+    return { kind: 'failed', message: e.message, code: e.code, ...(e.fromFile ? {} : { gone: true }) }
   }
   // 409 to an offset: the receiver holds other bytes than asked; asking again tells which
   if (resumable && offset !== undefined && res.status === 409) return { kind: 'waiting' }
+  // 403: the receiver has gone waiting meanwhile, and takes files again once asked about one (transfer-chat::REQ-018/AC-06).
+  // What it answers then also ends a file it no longer has
+  if (resumable && res.status === 403) return { kind: 'waiting' }
   if (res.status < 200 || res.status >= 300) {
     return { kind: 'failed', message: `upload status ${res.status}`, status: res.status }
   }

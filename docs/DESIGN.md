@@ -166,7 +166,7 @@ src/
     transfer/
       http-server.ts      # Fastify:/register /prepare-upload /upload /cancel /info
                           #   upload 用 addContentTypeParser(done()) + pipe request.raw,不用 multipart
-      http-client.ts      # 主动发送:prepare-upload -> 并行 upload(裸二进制 body)
+      http-client.ts      # 主动发送:prepare-upload -> 并行 upload(裸二进制 body,同时最多 10 个)
       session.ts          # 会话状态机(见 §5,注入 now,可单测)
       receive-file.ts     # 落盘:O_EXCL 原子占位去重 + 同目录 .part→rename + sha256
   preload/

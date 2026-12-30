@@ -90,8 +90,8 @@ describe('文件收发(集成)', () => {
   // Which prepare-upload path each request reached, with the sender's fingerprint
   let reached: [string, string][]
   let uploadCount: number
-  // Called when an upload request reaches the receiver
-  let onUpload: () => void
+  // Called when an upload request reaches the receiver, which goes on with it afterwards
+  let onUpload: () => void | Promise<void>
   let autoAcceptImpl: (files: PrepareUploadRequest['files']) => boolean
   // Called for each file of an accepted request whose sender resumes
   let onClaim: () => void
@@ -153,7 +153,7 @@ describe('文件收发(集成)', () => {
     server.addHook('onRequest', async (req) => {
       if (req.url.includes('/upload?')) {
         uploadCount++
-        onUpload()
+        await onUpload()
       }
     })
     const address = await server.listen({ host: HOST, port: 0 })
@@ -209,6 +209,24 @@ describe('文件收发(集成)', () => {
       const got = readFileSync(join(recvDir, f.id))
       expect(got.equals(f.content)).toBe(true)
     }
+  })
+
+  // transfer-chat::REQ-018/AC-04
+  test('the files of a send go out ten at a time, over ten connections in all', async () => {
+    let connections = 0
+    server.server.on('connection', () => connections++)
+    // None goes on before ten are on their way
+    let go = (): void => {}
+    const tenThere = new Promise<void>((resolve) => (go = resolve))
+    onUpload = () => {
+      if (uploadCount === 10) go()
+      return tenThere
+    }
+    const files = Array.from({ length: 35 }, (_, i) => makeFile(`${i}.bin`, 1000))
+    const res = await sendFiles(target, selfInfo('Sender', 'FP_SEND'), files)
+    expect(res).toMatchObject({ kind: 'done', sent: files.map((f) => f.id) })
+    for (const f of files) expect(readFileSync(join(recvDir, f.id)).equals(f.content)).toBe(true)
+    expect(connections).toBe(10)
   })
 
   test('接收方拒绝 → sender 得到 rejected,不产生文件', async () => {
