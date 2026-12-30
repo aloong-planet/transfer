@@ -59,17 +59,18 @@ final class LoopbackTests: PeerServerDelegate {
     func peerRegistered(_ info: DeviceInfo, address: String) { texts.append("\(info.alias)@\(address)") }
     var hasRoom = true
     /// The room there was is gone once the text comes
-    var losesText = false
+    var losesText = false, losesFiles = false
     func textReceived(_ text: String, from info: DeviceInfo) -> Bool {
         if !losesText { texts.append(text) }
         return !losesText
     }
     func lists(_ info: DeviceInfo, address: String) -> Bool { isListed }
-    func shouldAccept(_ files: [String: FileMeta], from info: DeviceInfo, session: String, asks: Bool) async -> Bool {
+    func shouldAccept(_ files: [String: FileMeta], from info: DeviceInfo, session: String, asks: Bool) async -> Acceptance {
+        if losesFiles { return .noRoom }
         askedAnyway.append(asks)
         offered = files
-        guard answersLater else { return accepts }
-        return await withCheckedContinuation { asking.append($0) }
+        let isAccepted = answersLater ? await withCheckedContinuation { asking.append($0) } : accepts
+        return isAccepted ? .accepted : .declined
     }
 
     func beforeUpload(of fileId: String?) async {
@@ -422,10 +423,12 @@ final class LoopbackTests: PeerServerDelegate {
                     try await client.sendText("x", to: address, fingerprint: fingerprint, as: own)
                 }
             }
-            hasRoom = false
-            let files = [try file("a.txt", Data("a".utf8))]
-            await #expect(throws: SendFailure.peerError) {
-                try await client.sendFiles(files, to: address, fingerprint: fingerprint, as: own) { _, _ in }
+            for full in [true, false] {
+                (hasRoom, losesFiles) = (!full, !full)
+                let files = [try file("a.txt", Data("a".utf8))]
+                await #expect(throws: SendFailure.peerError) {
+                    try await client.sendFiles(files, to: address, fingerprint: fingerprint, as: own) { _, _ in }
+                }
             }
             #expect(texts.isEmpty)
             #expect(askedAnyway.isEmpty)

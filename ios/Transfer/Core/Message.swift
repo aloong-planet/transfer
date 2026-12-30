@@ -53,6 +53,27 @@ struct Message: Identifiable, Codable, Equatable, Sendable {
 
     var isUnfinished: Bool { status == .transferring || status == .waiting || status == .awaitingAnswer }
 
+    /// As a start finds it: what was under way or waiting ended with the run before (transfer-chat::REQ-012/AC-07)
+    var endedWithPreviousRun: Message {
+        var message = self
+        switch status {
+        case .awaitingAnswer: message.status = .expired
+        case .transferring, .waiting:
+            switch (direction, content) {
+            case (.sent, .file): message.status = .failed(.interrupted)
+            case (.sent, .text): message.status = .failed(.network)
+            case (.received, _): message.status = .receiveFailed(.interrupted)
+            }
+            // A file the app quit while receiving stopped when its kept bytes were last written
+            if stoppedAt == nil, let partialPath {
+                let url = AppFolders.incoming.appendingPathComponent(partialPath)
+                message.stoppedAt = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+            }
+        default: break
+        }
+        return message
+    }
+
     /// Only a waiting file can be cancelled, on both sides (transfer-chat::REQ-012/AC-06)
     var canBeCancelled: Bool { status == .waiting }
 }
@@ -152,7 +173,7 @@ struct Device: Identifiable, Codable, Equatable, Sendable {
     /// user used, or with which a transfer goes on or waits, is not among them.
     static func droppable(among devices: [Device], _ messages: MessageList) -> [Device] {
         let busy = Set(messages.unfinished.map(\.peer))
-        func isSilent(_ device: Device) -> Bool { messages.ends[device.fingerprint]?.last == nil }
+        func isSilent(_ device: Device) -> Bool { messages.ends[device.fingerprint]?.isEmpty != false }
         return devices.filter { !$0.isUsed && !busy.contains($0.fingerprint) }.sorted { one, other in
             if isSilent(one) != isSilent(other) { return isSilent(one) }
             return (one.lastSeen ?? .distantPast) < (other.lastSeen ?? .distantPast)
@@ -215,30 +236,39 @@ struct Storage {
     private var devicesURL: URL { folder.appendingPathComponent("devices.json") }
     private var cancelsURL: URL { folder.appendingPathComponent("cancels.json") }
 
-    init(folder: URL = AppFolders.support) { self.folder = folder }
+    /// How long the messages wait before they try again to be kept, which can take as long as a start
+    private let retriesAfter: Duration
+
+    init(folder: URL = AppFolders.support, retriesAfter: Duration = .seconds(5)) {
+        (self.folder, self.retriesAfter) = (folder, retriesAfter)
+    }
 
     private struct Lenient<T: Decodable>: Decodable {
         let value: T?
         init(from decoder: Decoder) throws { value = try? T(from: decoder) }
     }
 
-    /// The entries of a JSON array. One that cannot be read is left out, so that it does not lose the rest.
-    static func entries<T: Decodable>(_ url: URL) -> [T] {
-        guard let data = try? Data(contentsOf: url) else { return [] }
-        return (try? JSONDecoder().decode([Lenient<T>].self, from: data))?.compactMap(\.value) ?? []
+    /// The entries of a JSON array. One that cannot be read is left out, so that it does not lose the rest. Nil when there
+    /// is a file and it is no such array.
+    static func entries<T: Decodable>(_ url: URL) -> [T]? {
+        guard FileManager.default.fileExists(atPath: url.path) else { return [] }
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        return (try? JSONDecoder().decode([Lenient<T>].self, from: data))?.compactMap(\.value)
     }
 
     /// An earlier version kept any port a device stated
     func loadDevices() -> [Device] {
-        Self.entries(devicesURL).map { (device: Device) in
+        (Self.entries(devicesURL) ?? []).map { (device: Device) in
             var device = device
             if !LocalSend.isPort(device.port) { device.port = LocalSend.defaultPort }
             return device
         }
     }
-    func loadCancels() -> [KeptCancel] { Self.entries(cancelsURL) }
-    func openMessages() -> MessageStore { .open(in: folder) }
+    func loadCancels() -> [KeptCancel] { Self.entries(cancelsURL) ?? [] }
+    func openMessages() -> MessageStore { .open(in: folder, retriesAfter: retriesAfter) }
 
-    func save(devices: [Device]) { try? JSONEncoder().encode(devices).write(to: devicesURL, options: .atomic) }
+    /// False when they could not be written
+    @discardableResult
+    func save(devices: [Device]) -> Bool { (try? JSONEncoder().encode(devices).write(to: devicesURL, options: .atomic)) != nil }
     func save(cancels: [KeptCancel]) { try? JSONEncoder().encode(cancels).write(to: cancelsURL, options: .atomic) }
 }

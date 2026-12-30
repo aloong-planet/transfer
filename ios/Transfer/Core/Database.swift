@@ -3,7 +3,11 @@ import SQLite3
 
 /// A connection to an SQLite database, used by one thread at a time.
 final class Database {
-    struct Failure: Error { let code: Int32 }
+    struct Failure: Error {
+        let code: Int32
+        /// The file is not whole, or is no database
+        var isDamage: Bool { [SQLITE_CORRUPT, SQLITE_NOTADB].contains(code & 0xff) }
+    }
 
     enum Value {
         case text(String)
@@ -28,6 +32,18 @@ final class Database {
         func integer(_ column: Int32) -> Int64? { isNull(column) ? nil : sqlite3_column_int64(statement, column) }
         func date(_ column: Int32) -> Date? {
             isNull(column) ? nil : Date(timeIntervalSinceReferenceDate: sqlite3_column_double(statement, column))
+        }
+
+        /// All columns as they are
+        var values: [Value] {
+            (0..<sqlite3_column_count(statement)).map { column in
+                switch sqlite3_column_type(statement, column) {
+                case SQLITE_INTEGER: .integer(sqlite3_column_int64(statement, column))
+                case SQLITE_FLOAT: .real(sqlite3_column_double(statement, column))
+                case SQLITE_TEXT: .init(text(column))
+                default: .none
+                }
+            }
         }
 
         private func isNull(_ column: Int32) -> Bool { sqlite3_column_type(statement, column) == SQLITE_NULL }
@@ -94,6 +110,16 @@ final class Database {
         try run(sql, values) { row in
             if let one = read(row) { result.append(one) }
             return true
+        }
+        return result
+    }
+
+    /// What `read` makes of the first row that it makes something of
+    func first<T>(_ sql: String, _ values: [Value] = [], _ read: (Row) -> T?) throws -> T? {
+        var result: T?
+        try run(sql, values) { row in
+            result = read(row)
+            return result == nil
         }
         return result
     }

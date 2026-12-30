@@ -157,15 +157,15 @@ final class StubReceiver: PeerServerDelegate {
         return true
     }
     func lists(_ info: DeviceInfo, address: String) -> Bool { true }
-    func shouldAccept(_ files: [String: FileMeta], from info: DeviceInfo, session: String, asks: Bool) async -> Bool {
+    func shouldAccept(_ files: [String: FileMeta], from info: DeviceInfo, session: String, asks: Bool) async -> Acceptance {
         self.asks.append(files.values.map(\.fileName))
         resumeKeys.append(files.values.map(\.resumeKey))
         guard holds else {
             await textCame(within: 1)
             events.append("answer")
-            return true
+            return .accepted
         }
-        return await withCheckedContinuation { answers.append($0) }
+        return await withCheckedContinuation { answers.append($0) } ? .accepted : .declined
     }
     func fileProgress(session: String, fileId: String, received: Int64, total: Int64) {}
     func fileReceived(session: String, fileId: String, at url: URL) { received.append(url) }
@@ -184,7 +184,7 @@ func withStorage(_ body: (Storage) async throws -> Void) async throws {
     let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: folder) }
-    try await body(Storage(folder: folder))
+    try await body(Storage(folder: folder, retriesAfter: .zero))
 }
 
 extension Storage {

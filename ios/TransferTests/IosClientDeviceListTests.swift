@@ -42,14 +42,18 @@ extension WholeApp {
             try await withStorage { storage in
                 storage.save(devices: devices)
                 storage.save(messages: messages)
-                let model = AppModel(usesMulticast: false, storage: storage)
-                let autoAccept = model.autoAccept
-                defer { model.autoAccept = autoAccept }
-                model.enterForeground()
-                defer { model.enterBackground() }
-                try await until("the phone's server") { model.isRunning }
-                try await body(model)
+                try await withApp(on: storage, body)
             }
+        }
+
+        private func withApp(on storage: Storage, _ body: (AppModel) async throws -> Void) async throws {
+            let model = AppModel(usesMulticast: false, storage: storage)
+            let autoAccept = model.autoAccept
+            defer { model.autoAccept = autoAccept }
+            model.enterForeground()
+            defer { model.enterBackground() }
+            try await until("the phone's server") { model.isRunning }
+            try await body(model)
         }
 
         private func hear(_ name: String, _ model: AppModel) {
@@ -84,6 +88,33 @@ extension WholeApp {
                 hear("three", model)
                 #expect(model.device("three") == nil)
                 #expect(model.devices.count == LocalSend.maxDevices)
+            }
+        }
+
+        // ios-client::REQ-006/AC-05, AC-06: without its device in the list, a message would show nowhere after a restart
+        @Test func aNewDeviceIsOnDiskBeforeWhatItSendsIsTaken() async throws {
+            try await withStorage { storage in
+                // No file can take its place
+                let list = storage.folder.appendingPathComponent("devices.json")
+                try FileManager.default.createDirectory(at: list, withIntermediateDirectories: true)
+                try await withApp(on: storage) { model in
+                    let info = DeviceInfo(alias: "new", fingerprint: "new", port: 1)
+                    #expect(model.lists(info, address: "127.0.0.1"))
+                    #expect(!model.textReceived("lost", from: info))
+                    let files = ["f": FileMeta(id: "f", fileName: "a", size: 1, fileType: "x")]
+                    #expect(await model.shouldAccept(files, from: info, session: "s", asks: true) == .noRoom)
+                    #expect(model.conversation("new").isEmpty)
+                    // A save that failed is made up for by the next
+                    model.enterBackground()
+                    try FileManager.default.removeItem(at: list)
+                    model.enterBackground()
+                    #expect(storage.loadDevices().map(\.fingerprint) == ["new"])
+                    let other = DeviceInfo(alias: "other", fingerprint: "other", port: 1)
+                    #expect(model.lists(other, address: "127.0.0.1"))
+                    #expect(model.textReceived("kept", from: other))
+                    #expect(storage.loadDevices().map(\.fingerprint) == ["new", "other"])
+                    #expect(storage.loadMessages(of: "other").count == 1)
+                }
             }
         }
 
@@ -216,7 +247,7 @@ extension WholeApp {
                 #expect(model.incoming?.totalSize == .max)
                 #expect(model.incoming?.fileNames.count == 1100)
                 model.answerIncoming(accept: false)
-                #expect(await ask.value == false)
+                #expect(await ask.value == .declined)
                 #expect(model.conversation("new").allSatisfy { $0.status == .declined })
             }
         }
@@ -231,8 +262,8 @@ extension WholeApp {
                 try await until("the ask") { model.incoming != nil }
                 #expect(model.conversation("new").map(\.status) == [.awaitingAnswer])
                 model.answerIncoming(accept: false)
-                #expect(await ask.value == false)
-                #expect(await model.shouldAccept(files, from: own, session: "s", asks: false))
+                #expect(await ask.value == .declined)
+                #expect(await model.shouldAccept(files, from: own, session: "s", asks: false) == .accepted)
             }
         }
     }

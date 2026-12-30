@@ -9,6 +9,12 @@ enum ReceiveFailure: Error {
     case cancelled
 }
 
+enum Acceptance {
+    case accepted, declined
+    /// Their messages cannot be kept, as on a full disk
+    case noRoom
+}
+
 /// What the server asks of the app. Files are named by session and file id, since ids are the sender's choice.
 @MainActor
 protocol PeerServerDelegate: AnyObject {
@@ -23,8 +29,9 @@ protocol PeerServerDelegate: AnyObject {
     func textReceived(_ text: String, from info: DeviceInfo) -> Bool
     /// Whether the files are wanted. Suspends until the user has answered or the time to answer is over. `asks`: the user
     /// is asked even where files are accepted automatically (discovery::REQ-006/AC-07).
-    func shouldAccept(_ files: [String: FileMeta], from info: DeviceInfo, session: String, asks: Bool) async -> Bool
+    func shouldAccept(_ files: [String: FileMeta], from info: DeviceInfo, session: String, asks: Bool) async -> Acceptance
     func fileProgress(session: String, fileId: String, received: Int64, total: Int64)
+    /// Its sender is told after this that the file arrived
     func fileReceived(session: String, fileId: String, at url: URL)
     func filesFailed(session: String, fileIds: [String], _ failure: ReceiveFailure)
     /// The bytes of a file from a sender that resumes are being kept at `url`, in the app's own data
@@ -42,7 +49,7 @@ protocol PeerServerDelegate: AnyObject {
     /// The kept bytes of such a file. They leave it, so they are claimed once; nil when they are gone.
     func claimKept(_ file: Message.ID) -> URL?
     /// The files that arrived whole to keep across a restart changed (transfer-chat::REQ-012/AC-08): these are to be kept
-    /// as they are now, and those no longer
+    /// as they are now, and those no longer. One of a file that arrived just now is on disk once `fileReceived` returns.
     func receiptsChanged(_ kept: [KeptReceipt], gone: [KeptReceipt])
 }
 
@@ -173,12 +180,13 @@ final class PeerServer {
         // discovery::REQ-006/AC-05
         guard body.files.count <= LocalSend.maxFiles else { return .message(413, "Too many files") }
         guard delegate.lists(body.info, address: request.remoteIP) else { return .message(403, "The device list is full") }
-        guard delegate.hasRoom else { return .message(500, "The storage is full") }
+        let full = HTTPResponse.message(500, "The storage is full")
+        guard delegate.hasRoom else { return full }
 
         // A text needs no answer from the user and nothing to upload follows it, so it is taken whatever the session
         // is doing, and a pending request from its own device stays as it was (transfer-chat::REQ-016/AC-03)
         if let text = body.textMessage {
-            return delegate.textReceived(text, from: body.info) ? HTTPResponse(status: 204) : .message(500, "The storage is full")
+            return delegate.textReceived(text, from: body.info) ? HTTPResponse(status: 204) : full
         }
 
         // Kept for as long as the transfer, a day when it waits: without a text nothing shows (discovery::REQ-006/AC-08)
@@ -198,9 +206,10 @@ final class PeerServer {
             return HTTPResponse(status: 204)
         }
 
-        guard await delegate.shouldAccept(files, from: body.info, session: id, asks: asks) else {
+        let acceptance = await delegate.shouldAccept(files, from: body.info, session: id, asks: asks)
+        guard acceptance == .accepted else {
             _ = sessions.end(id, now: now())
-            return .message(403, "Rejected")
+            return acceptance == .noRoom ? full : .message(403, "Rejected")
         }
         guard let tokens = sessions.accept(id, now: now()) else { return .message(403, "Rejected") }
         // The resume extension, only for a sender that resumes (ADR-0028)

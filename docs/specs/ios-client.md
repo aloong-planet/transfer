@@ -65,7 +65,8 @@ A Transfer app for the iPhone that talks to Transfer on Windows and macOS over t
 - ios-client::REQ-006/AC-02: Conversations are kept across restarts, until the device is removed (ios-client::REQ-001/AC-06) or dropped (ios-client::REQ-001/AC-09).
 - ios-client::REQ-006/AC-03: A device in the list shows the number of messages received from it since its conversation was last open; opening the conversation clears it. The Chats tab shows the sum over all devices.
 - ios-client::REQ-006/AC-04: However many messages are kept, and however long their texts are, the app starts and opens a conversation without taking all of them into memory.
-- ios-client::REQ-006/AC-05: While the phone's storage has no room for another message, a text or a file request that arrives is answered 500 and shows nothing on the phone: it fails at its sender. The conversations show as before, and a text the user sends goes out and shows. It is kept once there is room; when the app closes before that, it is gone at the next start.
+- ios-client::REQ-006/AC-05: While the phone cannot keep another message, as when its storage is full, a text or a file request that arrives is answered 500 and shows nothing on the phone: it fails at its sender. The conversations show as before, also when the app starts then, and a text the user sends goes out and shows. It is kept once it can be; when the app closes before that, it is gone at the next start. The app goes back to taking what arrives without being started again.
+- ios-client::REQ-006/AC-06: A text or a file that its sender was told arrived shows as arrived at the next start, however soon after the answer the app ended. The phone losing power, or having no room to keep that, can lose the last ones.
 
 ### ios-client::REQ-007 Notifications
 
@@ -112,7 +113,8 @@ A Transfer app for the iPhone that talks to Transfer on Windows and macOS over t
 - The phone is on no Wi-Fi, wired or hotspot network: an address that cannot be reached, in adding a device or in sending, is reported as 手机没有连接 Wi-Fi / This phone isn't connected to Wi-Fi. A cable to a Mac does not count as a network.
 - Another app holds port 53317: the next free port is used and is the one stated to peers.
 - The computer's certificate is not the saved one: nothing is sent, and the message fails with 证书不匹配 / Certificate mismatch.
-- The file the conversations are kept in is damaged and cannot be opened: the app starts with empty conversations, and the damaged file stays beside the new one as `messages.sqlite.damaged`. The devices and the received files are not affected.
+- The file the conversations are kept in is damaged: once the app comes upon the damage, at the start or later, a new file with the messages that can still be read takes its place, and the damaged one stays beside it as `messages.sqlite.damaged`. When it cannot be opened at all, the conversations are empty. While there is no room for the new file, ios-client::REQ-006/AC-05 applies. The devices and the received files are not affected.
+- The file the conversations are kept in is not damaged and cannot be opened: the conversations are empty until it can be, and ios-client::REQ-006/AC-05 applies.
 - The app is closed during a transfer: at the next start the message shows as failed, and a request that had no answer as expired.
 - The app is closed while a picked item is taken from the library: at the next start its message has failed with 传输中断 / Transfer interrupted, and ios-client::REQ-002/AC-14 applies.
 - A picked item is deleted from the library, or access to the library is taken away, before Send again: Send again finds an item that cannot be taken (ios-client::REQ-002/AC-13).
@@ -149,7 +151,7 @@ The `problem` of a sent message is `offline`, `timeout`, `refused`, `certificate
 | `storage`, `checksum`, `interrupted` | A received file | It could not be stored; its bytes are not the stated ones; it could not go on |
 | `cancelled` | A received file | Cancelled: while it waited, by either side, or with its whole transfer by its sender ([transfer-chat](transfer-chat.md), section B) |
 
-A row this version cannot read, such as one with another `status` or `problem`, is left out, and the others are read. A column added later is optional.
+A row this version cannot read, such as one with another `status` or `problem`, is left out, and the others are read; for ios-client::REQ-001/AC-09 it is a message all the same. A column added later is optional.
 
 The files that arrived whole (transfer-chat::REQ-012/AC-08) are the rows of the table `receipts`, whose key is `session` and `file`. Rows are kept and dropped as the desktop's table `kept_receipts` says ([transfer-chat](transfer-chat.md), Implementation Decisions).
 
@@ -159,9 +161,9 @@ The files that arrived whole (transfer-chat::REQ-012/AC-08) are the rows of the 
 | `size` | integer | The file's size in bytes, answered as `Upload-Offset` | `size` |
 | `ended_at` | real, optional | When the row's 24 hours start: when its transfer stopped, or when no file of it was left to receive. Absent while its transfer goes on; at a start a row without it takes that start's time | `endedAt` |
 
-An earlier version kept both as JSON arrays in the same folder, `messages.json` and `receipts.json`, with one object per message or file; what is optional above can be missing there. At the start the app takes over what these files hold, in their order. An entry that cannot be read is left out. The files are deleted once all of it is on disk; when it cannot be written, the messages show all the same and the files stay for the next start. An earlier version does not read the database, and starts with empty conversations.
+An earlier version kept both as JSON arrays in the same folder, `messages.json` and `receipts.json`, with one object per message or file; what is optional above can be missing there. At the start the app takes over what these files hold, in their order. An entry that cannot be read is left out. The files are deleted once all of it is on disk and would outlive the phone losing power. When it cannot be written, the messages show all the same and the files stay until it can be. A file that is no JSON array is not taken over and stays as `messages.json.damaged` or `receipts.json.damaged`. An earlier version does not read the database, and starts with empty conversations.
 
-At the start, files in the `Incoming` folder that no message names are deleted, except when the database cannot be opened.
+At the start, files in the `Incoming` folder that no message names are deleted, except when the messages cannot be read from the database.
 
 The device list is kept in `devices.json` in the app's Application Support folder. A port in it outside 1 to 65,535, which an earlier version could keep, is read as 53317.
 

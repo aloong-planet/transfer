@@ -7,6 +7,8 @@ struct MessageList {
     struct End: Equatable {
         /// The last message, of a long text the beginning
         fileprivate(set) var last: Message?
+        /// There is no message, not even one that cannot be read
+        fileprivate(set) var isEmpty = true
         fileprivate(set) var unread = 0
         fileprivate var readUntil: Date?
     }
@@ -26,11 +28,32 @@ struct MessageList {
     /// The one on screen
     private var open: Conversation?
     private let recent = Recent()
+    /// The store's when it was last read
+    private var generation = 0
+    /// Those the store could not take in yet
+    private var missed: Set<Message.ID> = []
 
     init(_ store: MessageStore, _ devices: [Device] = []) {
         self.store = store
-        for stored in store.unfinished { under[stored.message.id] = stored }
+        readAgain()
         devices.forEach { meet($0) }
+    }
+
+    /// Whether the store holds other messages than it did: they come from another database, or it took in what it missed
+    var isOutdated: Bool { store.generation != generation || !missed.isEmpty && !store.isBehind }
+
+    /// Reads what is in memory anew
+    mutating func readAgain() {
+        generation = store.generation
+        let ofThisRun = missed.union(under.keys)
+        (missed, under) = ([], [:])
+        recent.removeAll()
+        for stored in store.unfinished {
+            under[stored.message.id] = stored
+            if !ofThisRun.contains(stored.message.id) { update(stored.message.id) { $0 = $0.endedWithPreviousRun } }
+        }
+        ends.keys.forEach { renewEnd(of: $0) }
+        open = open.map { store.conversation(with: $0.peer) }
     }
 
     var unfinished: some Collection<Message> { under.values.lazy.map(\.message) }
@@ -66,18 +89,26 @@ struct MessageList {
     private mutating func renewEnd(of peer: String) {
         guard var end = ends[peer] else { return }
         end.last = store.last(of: peer)?.shortened
+        end.isEmpty = end.last == nil && store.isEmpty(peer)
         end.unread = store.received(from: peer, since: end.readUntil ?? .distantPast)
         ends[peer] = end
     }
 
     // MARK: Changes
 
-    mutating func append(_ message: Message) {
-        guard let place = store.save(message) else { return }
+    /// False when the store could not take it in: it shows once a commit put it there
+    @discardableResult
+    mutating func append(_ message: Message) -> Bool {
+        guard let place = store.save(message) else {
+            missed.insert(message.id)
+            return false
+        }
         if message.isUnfinished { under[message.id] = .init(place: place, message: message) }
         ends[message.peer, default: End()].last = message.shortened
+        ends[message.peer]?.isEmpty = false
         if message.direction == .received, message.date > ends[message.peer]?.readUntil ?? .distantPast { ends[message.peer]?.unread += 1 }
         if open?.peer == message.peer { open?.places.append(place) }
+        return true
     }
 
     /// Changes a message, and returns it as it is then; nil when it is gone
@@ -116,6 +147,7 @@ struct MessageList {
         recent.removeAll()
         ends[peer] = nil
         if open?.peer == peer { open = store.conversation(with: peer) }
+        if isOutdated { readAgain() }
     }
 
     // MARK: Conversations

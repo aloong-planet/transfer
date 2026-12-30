@@ -252,7 +252,7 @@ extension WholeApp {
                 #expect(counted >= start && counted <= started)
                 // One whose 24 hours are over while the app runs is no longer kept either
                 model.receiptsChanged([], gone: saved.filter { $0.sessionId == ended.sessionId })
-                #expect(storage.openMessages().receipts.map(\.sessionId) == ["s-going-on"])
+                try await until("the save") { storage.openMessages().receipts.map(\.sessionId) == ["s-going-on"] }
             }
         }
 
