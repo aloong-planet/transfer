@@ -1,7 +1,7 @@
 import Foundation
 import SQLite3
 
-/// The messages and the kept receipts, in `messages.sqlite` (ios-client, Implementation Decisions; ADR-0031). What is
+/// The messages and the kept receipts, in an SQLite database (ios-client, Implementation Decisions; ADR-0031). What is
 /// written is read back at once, and is on disk after `commit()`. Used by one thread at a time.
 final class MessageStore {
     struct Stored {
