@@ -164,6 +164,17 @@ describe('MessageStore', () => {
       expect(r[0].id).toBe('m7') // 取最新 200 条(m7..m206),升序返回
       expect(r[r.length - 1].id).toBe('m206')
     })
+
+    // The files of one request are stored within a millisecond or two
+    test('messages of the same time come in the order they were stored in', () => {
+      clock = 600
+      for (let i = 6; i <= 9; i++) store.insert(baseMsg({ id: `m${i}`, type: 'file', direction: 'recv', status: 'done' }))
+      expect(store.list().map((m) => m.id)).toEqual(['m1', 'm2', 'm3', 'm4', 'm5', 'm6', 'm7', 'm8', 'm9'])
+      expect(store.list({ limit: 3 }).map((m) => m.id)).toEqual(['m7', 'm8', 'm9'])
+      expect(store.list({ limit: 3, before: 601 }).map((m) => m.id)).toEqual(['m7', 'm8', 'm9'])
+      expect(store.listReceivedFiles({ limit: 3 }).map((m) => m.id)).toEqual(['m9', 'm8', 'm7'])
+      expect(store.listReceivedFiles({ limit: 3, before: 601 }).map((m) => m.id)).toEqual(['m9', 'm8', 'm7'])
+    })
   })
 
   test('file 消息完整字段往返', () => {

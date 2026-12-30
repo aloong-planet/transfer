@@ -1,16 +1,24 @@
-import { test, expect, describe, afterEach, beforeEach } from 'vitest'
+// Files and texts between a real HTTPS receiver and the real sender client, over real streams: what goes wrong here is the
+// timing between the two ends, or a stream that does not run to its end, and neither exists where one end is a mock.
+//
+// Time limits are driven with small values and the real clock: a fake clock shows neither backpressure nor buffering. Only
+// the bare timer has one (idle-timer.test.ts). A case for what must not happen has a counterpart in which it does: a server
+// that never ends a session would pass "a long transfer is not ended" too. Memory is judged by how it grows, as its size
+// follows the garbage collector.
+
+import { test, expect, describe, afterEach, beforeEach, vi } from 'vitest'
 import { mkdtempSync, writeFileSync, readFileSync, rmSync, existsSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { randomBytes } from 'node:crypto'
 import { createServer, request as httpsRequest } from 'node:https'
-import type { AddressInfo } from 'node:net'
+import { connect, type AddressInfo, type Socket } from 'node:net'
 import type { FastifyInstance } from 'fastify'
 import { createHttpServer } from './http-server'
 import { sendFiles, sendText, cancelSession, registerTo, type SendTarget } from './http-client'
 import { SessionManager } from './session'
-import type { PrepareUploadRequest } from '@shared/types'
+import type { DeviceInfo, PrepareUploadRequest } from '@shared/types'
 import { httpsPostJson, makeReceiverTls, selfInfo, sha256, waitUntil } from './testing/peers'
 
 const HOST = '127.0.0.1'
@@ -77,12 +85,18 @@ describe('文件收发(集成)', () => {
   let sessions: SessionManager
   let receivedTexts: string[]
   let registered: string[]
+  // What each sender told of itself, as the receiver hands it on
+  let told: DeviceInfo[]
   // Which prepare-upload path each request reached, with the sender's fingerprint
   let reached: [string, string][]
   let uploadCount: number
-  // Called when an upload request reaches the receiver
-  let onUpload: () => void
+  // Called when an upload request reaches the receiver, which goes on with it afterwards
+  let onUpload: () => void | Promise<void>
   let autoAcceptImpl: (files: PrepareUploadRequest['files']) => boolean
+  // Called for each file of an accepted request whose sender resumes
+  let onClaim: () => void
+  // How far the receiver's clock runs ahead, in ms
+  let ahead: number
   // 控制接收方"弹框"决策
   let askImpl: (req: PrepareUploadRequest) => Promise<string[] | false>
   // The received files the receiver reported as failed, with the reason
@@ -91,11 +105,14 @@ describe('文件收发(集成)', () => {
   beforeEach(async () => {
     recvDir = mkdtempSync(join(tmpdir(), 'transfer-recv-'))
     sendDir = mkdtempSync(join(tmpdir(), 'transfer-send-'))
-    sessions = new SessionManager({ now: () => Date.now() })
+    ahead = 0
+    sessions = new SessionManager({ now: () => Date.now() + ahead })
     receivedTexts = []
     registered = []
+    told = []
     reached = []
     autoAcceptImpl = () => false // 默认不自动接收
+    onClaim = () => {}
     askImpl = async (req) => Object.keys(req.files) // 默认全接受
     failures = []
 
@@ -107,16 +124,28 @@ describe('文件收发(集成)', () => {
       receiveDir: () => recvDir,
       onPrepareAsk: (_id, req) => {
         reached.push(['ask', req.info.fingerprint])
+        told.push(req.info)
         return askImpl(req)
       },
       onTextMessage: (text, info) => {
         receivedTexts.push(text)
         reached.push(['text', info.fingerprint])
+        told.push(info)
       },
       shouldAutoAcceptFiles: (files) => autoAcceptImpl(files),
-      onAutoAccept: (_files, info) => reached.push(['auto', info.fingerprint]),
-      onRegister: (info) => registered.push(info.fingerprint),
-      onFileFailed: (fileId, reason) => failures.push([fileId, reason])
+      claimKept: async () => {
+        onClaim()
+        return null
+      },
+      onAutoAccept: (_files, info) => {
+        reached.push(['auto', info.fingerprint])
+        told.push(info)
+      },
+      onRegister: (info) => {
+        registered.push(info.fingerprint)
+        told.push(info)
+      },
+      onFilesFailed: (fileIds, reason) => failures.push(...fileIds.map((id): [string, string] => [id, reason]))
     })
     // 计数 upload 路由调用(验证文本不产生 upload)
     uploadCount = 0
@@ -124,7 +153,7 @@ describe('文件收发(集成)', () => {
     server.addHook('onRequest', async (req) => {
       if (req.url.includes('/upload?')) {
         uploadCount++
-        onUpload()
+        await onUpload()
       }
     })
     const address = await server.listen({ host: HOST, port: 0 })
@@ -180,6 +209,24 @@ describe('文件收发(集成)', () => {
       const got = readFileSync(join(recvDir, f.id))
       expect(got.equals(f.content)).toBe(true)
     }
+  })
+
+  // transfer-chat::REQ-018/AC-04
+  test('the files of a send go out ten at a time, over ten connections in all', async () => {
+    let connections = 0
+    server.server.on('connection', () => connections++)
+    // None goes on before ten are on their way
+    let go = (): void => {}
+    const tenThere = new Promise<void>((resolve) => (go = resolve))
+    onUpload = () => {
+      if (uploadCount === 10) go()
+      return tenThere
+    }
+    const files = Array.from({ length: 35 }, (_, i) => makeFile(`${i}.bin`, 1000))
+    const res = await sendFiles(target, selfInfo('Sender', 'FP_SEND'), files)
+    expect(res).toMatchObject({ kind: 'done', sent: files.map((f) => f.id) })
+    for (const f of files) expect(readFileSync(join(recvDir, f.id)).equals(f.content)).toBe(true)
+    expect(connections).toBe(10)
   })
 
   test('接收方拒绝 → sender 得到 rejected,不产生文件', async () => {
@@ -622,7 +669,8 @@ describe('文件收发(集成)', () => {
     }
   })
 
-  // discovery::REQ-005: the limit is not for files, nor is one ever read as JSON. LocalSend up to 1.17 names the file's type
+  // discovery::REQ-005: the limit is not for files, nor is one ever read as JSON. LocalSend up to 1.17 names the file's type.
+  // Each is alone in its request, as a text message is: a text file without its text is no message (transfer-chat section E)
   test.each([
     ['data.json', 'application/json', '{"rows":[1,2,3]}'],
     ['broken.json', 'application/json', '{"rows": // a comment'],
@@ -632,11 +680,183 @@ describe('文件收发(集成)', () => {
     const base = `https://${HOST}:${target.port}/api/localsend/v2`
     const body = Buffer.from(text)
     const meta = { id: 'f', fileName, size: body.length, fileType, sha256: sha256(body) }
-    const other = { id: 'other', fileName: 'other.bin', size: 1, fileType: 'application/octet-stream' }
-    const answer = await httpsPostJson(`${base}/prepare-upload`, { info: selfInfo('LocalSend', 'c'.repeat(64)), files: { f: meta, other } })
+    const answer = await httpsPostJson(`${base}/prepare-upload`, { info: selfInfo('LocalSend', 'c'.repeat(64)), files: { f: meta } })
+    expect(answer.status).toBe(200)
     const { sessionId, files } = (await answer.json()) as { sessionId: string; files: Record<string, string> }
     expect(await httpsPostBytes(`${base}/upload?sessionId=${sessionId}&fileId=f&token=${files.f}`, body, fileType)).toBe(200)
     expect(readFileSync(join(recvDir, fileName)).equals(body)).toBe(true)
+    expect(reached).toEqual([['ask', 'c'.repeat(64)]])
+  })
+
+  // transfer-chat section E: as LocalSend sends one
+  test.each(['Hello', ''])('a text/plain file with its text, "%s", is a text message', async (preview) => {
+    const files = { f: { id: 'f', fileName: 'f.txt', size: preview.length, fileType: 'text/plain', preview } }
+    const url = `https://${HOST}:${target.port}/api/localsend/v2/prepare-upload`
+    expect((await httpsPostJson(url, { info: selfInfo('LocalSend', 'c'.repeat(64)), files })).status).toBe(204)
+    expect(reached).toEqual([['text', 'c'.repeat(64)]])
+  })
+
+  // discovery::REQ-006/AC-01
+  test('what a device tells of itself is cut to what is used, whichever request it comes with', async () => {
+    const base = `https://${HOST}:${target.port}/api/localsend/v2`
+    const info = { ...selfInfo('x'.repeat(50_000), 'c'.repeat(64)), port: 1234, padding: 'x'.repeat(1000) }
+    const file = { id: 'f', fileName: 'f.bin', size: 1, fileType: 'application/octet-stream' }
+    const text = { ...file, fileType: 'text', preview: 'Hello' }
+    expect((await httpsPostJson(`${base}/register`, info)).status).toBe(200)
+    expect((await httpsPostJson(`${base}/prepare-upload`, { info, files: { f: text } })).status).toBe(204)
+    askImpl = async () => false
+    expect((await httpsPostJson(`${base}/prepare-upload`, { info, files: { f: file } })).status).toBe(403)
+    autoAcceptImpl = () => true
+    expect((await httpsPostJson(`${base}/prepare-upload`, { info, files: { f: file } })).status).toBe(200)
+    expect(reached.map(([path]) => path)).toEqual(['text', 'ask', 'auto'])
+    expect(told).toEqual(Array(4).fill({ ...selfInfo('x'.repeat(128), 'c'.repeat(64)), port: 1234, textsAlongsideFiles: false }))
+  })
+
+  // discovery::REQ-006/AC-05
+  test('a request that names more than 30,000 files is refused', async () => {
+    const url = `https://${HOST}:${target.port}/api/localsend/v2/prepare-upload`
+    const info = selfInfo('Sender', 'c'.repeat(64))
+    askImpl = async () => false
+    const naming = (count: number): object =>
+      Object.fromEntries(Array.from({ length: count }, (_, i) => [`f${i}`, { id: `f${i}`, fileName: `${i}`, size: 1, fileType: 'x' }]))
+    expect((await httpsPostJson(url, { info, files: naming(30_001) })).status).toBe(413)
+    expect(reached).toEqual([])
+    expect(sessions.current).toBeNull()
+    expect((await httpsPostJson(url, { info, files: naming(30_000) })).status).toBe(403)
+    expect(reached).toHaveLength(1)
+  })
+
+  // discovery::REQ-006/AC-06
+  test.each([
+    ['no name', { fileName: undefined }],
+    ['a name that is no text', { fileName: 5 }],
+    ['a name of more than 4,096 characters', { fileName: 'x'.repeat(4097) }],
+    ['no size', { size: undefined }],
+    ['a size that is no number', { size: '1' }],
+    ['a size below zero', { size: -1 }],
+    ['a size that is no whole number', { size: 0.5 }],
+    // The store takes it and then throws whenever the message is read, at every start too
+    ['a size the store cannot give back', { size: 2 ** 53 }],
+    ['a SHA-256 of more than 128 characters', { sha256: 'a'.repeat(129) }],
+    ['a resume key of more than 128 characters', { resumeKey: 'a'.repeat(129) }]
+  ])('a request with a file that has %s is refused, and does not keep the receiver', async (_, odd) => {
+    const url = `https://${HOST}:${target.port}/api/localsend/v2/prepare-upload`
+    const info = selfInfo('Sender', 'c'.repeat(64))
+    const file = { id: 'f', fileName: 'x'.repeat(4096), size: 0, fileType: 'x', sha256: 'a'.repeat(128), resumeKey: 'a'.repeat(128) }
+    for (const files of [{ g: { ...file, ...odd } }, { f: file, g: { ...file, ...odd } }, { g: null }, { f: file, g: null }]) {
+      expect((await httpsPostJson(url, { info, files })).status).toBe(400)
+    }
+    expect(reached).toEqual([])
+    askImpl = async () => false
+    expect((await httpsPostJson(url, { info: selfInfo('Other', 'd'.repeat(64)), files: { f: file } })).status).toBe(403)
+  })
+
+  test('a request with a file whose id has more than 1,024 characters is refused', async () => {
+    const url = `https://${HOST}:${target.port}/api/localsend/v2/prepare-upload`
+    const named = (id: string): object => ({ info: selfInfo('Sender', 'c'.repeat(64)), files: { [id]: { id, fileName: 'f', size: 0, fileType: 'x' } } })
+    askImpl = async () => false
+    expect((await httpsPostJson(url, named('x'.repeat(1025)))).status).toBe(400)
+    expect(reached).toEqual([])
+    expect((await httpsPostJson(url, named('x'.repeat(1024)))).status).toBe(403)
+  })
+
+  // discovery::REQ-006/AC-08: a transfer that waits holds its request for a day
+  test.each([
+    ['asked about', false],
+    ['accepted without asking', true]
+  ])('of the files of a request that is %s only what is used is kept', async (_, auto) => {
+    const taken = vi.spyOn(sessions, 'onPrepareUpload')
+    let given: PrepareUploadRequest['files'] = {}
+    askImpl = async (req) => {
+      given = req.files
+      return false
+    }
+    autoAcceptImpl = (files) => {
+      given = files
+      return auto
+    }
+    const long = 'x'.repeat(100_000)
+    const more = { id: long, preview: long, metadata: { modified: long }, padding: [[], [], long] }
+    const files = {
+      a: { ...more, fileName: 'a.bin', size: 1, fileType: 'x', sha256: 'a'.repeat(64), resumeKey: 'k' },
+      // LocalSend's protocol allows null for a SHA-256
+      b: { ...more, fileName: 'b.bin', size: 2, fileType: long, sha256: null, resumeKey: 5 }
+    }
+    const answer = await httpsPostJson(`https://${HOST}:${target.port}/api/localsend/v2/prepare-upload`, { info: selfInfo('Sender', 'c'.repeat(64)), files })
+    expect(answer.status).toBe(auto ? 200 : 403)
+    expect(Object.entries(given)).toEqual([
+      ['a', { id: 'a', fileName: 'a.bin', size: 1, fileType: 'x', sha256: 'a'.repeat(64), resumeKey: 'k' }],
+      ['b', { id: 'b', fileName: 'b.bin', size: 2, fileType: '' }]
+    ])
+    expect(taken.mock.calls.map(([req]) => req.files)).toEqual([given])
+  })
+
+  const resumable = (count: number, prefix: string): PrepareUploadRequest['files'] =>
+    Object.fromEntries(
+      Array.from({ length: count }, (_, i) => {
+        const id = `${prefix}${i}`
+        return [id, { id, fileName: id, size: 1, fileType: 'x', sha256: 'a'.repeat(64), resumeKey: id }]
+      })
+    )
+
+  // discovery::REQ-006/AC-07
+  test('files are accepted without asking only while no more than 30,000 wait to continue, these included', async () => {
+    const url = `https://${HOST}:${target.port}/api/localsend/v2/prepare-upload`
+    const info = selfInfo('Sender', 'c'.repeat(64))
+    autoAcceptImpl = () => true
+    expect((await httpsPostJson(url, { info, files: resumable(20_000, 'a') })).status).toBe(200)
+    ahead = 60_000
+    expect(sessions.sweep().waiting?.fileIds).toHaveLength(20_000)
+    askImpl = async () => false
+    expect((await httpsPostJson(url, { info, files: resumable(10_001, 'b') })).status).toBe(403)
+    expect((await httpsPostJson(url, { info, files: resumable(10_000, 'b') })).status).toBe(200)
+    expect(reached.map(([path]) => path)).toEqual(['auto', 'ask', 'auto'])
+  })
+
+  test('while what is kept for the files of a request is looked for, the app goes on with other things', async () => {
+    const url = `https://${HOST}:${target.port}/api/localsend/v2/prepare-upload`
+    let [claims, turns] = [0, 0]
+    onClaim = () => {
+      if (claims++ === turns) setImmediate(() => turns++)
+    }
+    const answer = await httpsPostJson(url, { info: selfInfo('Sender', 'c'.repeat(64)), files: resumable(100, 'a') })
+    expect(answer.status).toBe(200)
+    expect(claims).toBe(100)
+    expect(turns).toBeGreaterThan(90)
+  })
+
+  // discovery::REQ-005/AC-05
+  test('no more than 2,048 connections are taken at once', async () => {
+    expect(server.server.maxConnections).toBe(2048)
+    // What happens at the limit is driven with a low one: each connection takes one of the system's ports, and with
+    // thousands open one of them is soon a port that another test file listens on
+    server.server.maxConnections = 8
+    const open: Socket[] = []
+    const connected = (): Promise<Socket> =>
+      new Promise((resolve, reject) => {
+        const socket = connect(target.port, HOST, () => resolve(socket)).on('error', reject).resume()
+        open.push(socket)
+      })
+    const taken = (): Promise<number> => new Promise((resolve) => server.server.getConnections((_, count) => resolve(count)))
+    const untilTaken = async (count: number): Promise<void> => {
+      while ((await taken()) !== count) await new Promise((resolve) => setTimeout(resolve, 1))
+    }
+    try {
+      await Promise.all(Array.from({ length: 8 }, connected))
+      await untilTaken(8)
+      const closed = (socket: Socket): Promise<boolean> =>
+        Promise.race([
+          new Promise<boolean>((resolve) => socket.on('close', () => resolve(true))),
+          new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 1000))
+        ])
+      expect(await closed(await connected())).toBe(true)
+      expect(open.filter((s) => !s.destroyed)).toHaveLength(8)
+      open[0].destroy()
+      await untilTaken(7)
+      expect(await closed(await connected())).toBe(false)
+    } finally {
+      for (const socket of open) socket.destroy()
+    }
   })
 
   // discovery::REQ-005: the answer of a device that merely announced itself is read too

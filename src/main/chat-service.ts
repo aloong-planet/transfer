@@ -11,7 +11,8 @@ import { MessageStore, type CancelledUpload } from './db/messages'
 import { canResend, isTerminal, type ErrorReason, type Message } from '@shared/message'
 import { SettingsStore } from './settings'
 import { isTextMessage, isTextTooLarge } from './transfer/text-message'
-import type { CancelResult, FileOutcome, HeldResult, SendTarget, SendResult, SendTextResult, SentFile } from './transfer/http-client'
+import { foundGone, type CancelResult, type FileOutcome, type HeldResult, type SendTarget, type SendResult, type SendTextResult, type SentFile } from './transfer/http-client'
+import { tenAtATime } from './transfer/ten-at-a-time'
 
 export interface ChatSender {
   sendFiles: (
@@ -340,24 +341,51 @@ export class ChatService {
 
   /** 自动接收的文件请求到达:入库 recv accepted 消息 + 建 fileId 映射(落盘完成/失败据此精确关联) */
   handleAutoAccept(files: PrepareUploadRequest['files'], from: DeviceInfo): void {
-    for (const [fileId, meta] of Object.entries(files)) {
-      const msg = this.d.store.insert({
-        id: randomUUID(),
-        type: 'file',
-        direction: 'recv',
-        peerFp: from.fingerprint,
-        peerAlias: from.alias,
-        content: null,
-        fileName: meta.fileName,
-        fileSize: meta.size,
-        filePath: null,
-        status: 'accepted',
-        errorReason: null,
-        transferId: null
-      }, resumeOf(meta))
-      this.recvFileMsg.set(fileId, msg.id) // ③-A:精确关联
+    this.addReceived(files, from, 'accepted', null)
+  }
+
+  /** One message for each file of a request. Returns their ids, in the order of the files */
+  private addReceived(
+    files: PrepareUploadRequest['files'],
+    from: DeviceInfo,
+    status: 'pending' | 'accepted',
+    transferId: string | null
+  ): string[] {
+    const entries = Object.entries(files)
+    const messages = this.d.store.asOne(() =>
+      entries.map(([, meta]) =>
+        this.d.store.insert({
+          id: randomUUID(),
+          type: 'file',
+          direction: 'recv',
+          peerFp: from.fingerprint,
+          peerAlias: from.alias,
+          content: null,
+          fileName: meta.fileName,
+          fileSize: meta.size,
+          filePath: null,
+          status,
+          errorReason: null,
+          transferId
+        }, resumeOf(meta))
+      )
+    )
+    messages.forEach((msg, i) => {
+      this.recvFileMsg.set(entries[i][0], msg.id) // ③-A:精确关联
       this.upsert(msg)
-    }
+    })
+    return messages.map((msg) => msg.id)
+  }
+
+  /** Changes the messages of a request's files as one, then shows them */
+  private changeAll(ids: string[], change: (id: string) => Message | null): void {
+    const changed = this.d.store.asOne(() => ids.map(change))
+    for (const msg of changed) if (msg) this.upsert(msg)
+  }
+
+  /** The messages of these received files, those that are not over */
+  private messagesOf(fileIds: string[]): string[] {
+    return fileIds.flatMap((fileId) => this.recvFileMsg.get(fileId) ?? [])
   }
 
   /**
@@ -377,27 +405,7 @@ export class ChatService {
    */
   askUser(transferId: string, req: PrepareUploadRequest, _fromIp: string): Promise<string[] | false> {
     // 为每个文件入库一条 pending recv 消息
-    const messageIds: string[] = []
-    for (const [fileId, meta] of Object.entries(req.files)) {
-      const msg = this.d.store.insert({
-        id: randomUUID(),
-        type: 'file',
-        direction: 'recv',
-        peerFp: req.info.fingerprint,
-        peerAlias: req.info.alias,
-        content: null,
-        fileName: meta.fileName,
-        fileSize: meta.size,
-        filePath: null,
-        status: 'pending',
-        errorReason: null,
-        transferId
-      }, resumeOf(meta))
-      messageIds.push(msg.id)
-      this.recvFileMsg.set(fileId, msg.id) // ③-A:精确关联
-      this.upsert(msg)
-    }
-
+    const messageIds = this.addReceived(req.files, req.info, 'pending', transferId)
     const fileIds = Object.keys(req.files)
     return new Promise<string[] | false>((resolve) => {
       const timer = this.setTimer(() => {
@@ -427,18 +435,16 @@ export class ChatService {
 
     if (outcome === 'accept') {
       // 接受全部:标 accepted(落盘完成后由 handleFileDone 转 done)
-      for (const id of p.messageIds) {
-        const m = this.d.store.updateStatus(id, 'accepted')
-        if (m) this.upsert(m)
-      }
+      this.changeAll(p.messageIds, (id) => this.d.store.updateStatus(id, 'accepted'))
       p.resolve(p.fileIds) // resolve 真实 fileId 列表,http-server 据此生成 token
     } else {
       // 拒绝或超时
       const status = outcome === 'expired' ? 'expired' : 'rejected'
-      for (const id of p.messageIds) {
-        const m = this.d.store.updateStatus(id, status)
-        if (m) this.upsert(m)
-      }
+      this.changeAll(p.messageIds, (id) => this.d.store.updateStatus(id, status))
+      // None of its files comes any more. An id may meanwhile stand for the file of a later request
+      p.fileIds.forEach((fileId, i) => {
+        if (this.recvFileMsg.get(fileId) === p.messageIds[i]) this.recvFileMsg.delete(fileId)
+      })
       p.resolve(false)
     }
   }
@@ -457,15 +463,14 @@ export class ChatService {
   }
 
   /** 文件落盘失败(http-server 落盘错误,③-C):对应消息转 failed,不留"已接收"假象。 */
-  handleFileFailed(fileId: string, reason: ErrorReason): void {
-    const msgId = this.recvFileMsg.get(fileId)
-    if (!msgId) return
-    this.recvFileMsg.delete(fileId)
-    this.lastProgressAt.delete(msgId)
-    // every path that fails a received file has deleted its bytes first
-    this.d.store.setPartialPath(msgId, null)
-    const m = this.d.store.updateStatus(msgId, 'failed', { errorReason: reason })
-    if (m) this.upsert(m)
+  handleFilesFailed(fileIds: string[], reason: ErrorReason): void {
+    const ids = this.messagesOf(fileIds)
+    for (const fileId of fileIds) this.recvFileMsg.delete(fileId)
+    this.changeAll(ids, (id) => {
+      // every path that fails a received file has deleted its bytes first
+      this.d.store.setPartialPath(id, null)
+      return this.d.store.updateStatus(id, 'failed', { errorReason: reason })
+    })
   }
 
   /**
@@ -493,25 +498,17 @@ export class ChatService {
 
   /** The receiver's transfer stopped: its files not yet received wait (transfer-chat::REQ-012/AC-01) */
   handleFilesWaiting(fileIds: string[], stoppedAt: number): void {
-    for (const fileId of fileIds) {
-      const msgId = this.recvFileMsg.get(fileId)
-      if (!msgId) continue
-      const m = this.d.store.updateStatus(msgId, 'waiting', { stoppedAt })
-      if (m) this.upsert(m)
-    }
+    this.changeAll(this.messagesOf(fileIds), (id) => this.d.store.updateStatus(id, 'waiting', { stoppedAt }))
   }
 
   /** A waiting transfer continues: its files are being received again (transfer-chat::REQ-012/AC-02) */
   handleFilesResumed(fileIds: string[]): void {
-    for (const fileId of fileIds) {
-      const msgId = this.recvFileMsg.get(fileId)
-      if (!msgId) continue
+    this.changeAll(this.messagesOf(fileIds), (id) => {
       // Its earlier stop no longer counts: if the app quits before the file arrives, the next start takes the
       // stop from the kept bytes' last write (transfer-chat::REQ-013/AC-01)
-      this.d.store.setStoppedAt(msgId, null)
-      const m = this.d.store.updateStatus(msgId, 'accepted')
-      if (m) this.upsert(m)
-    }
+      this.d.store.setStoppedAt(id, null)
+      return this.d.store.updateStatus(id, 'accepted')
+    })
   }
 
   /** 接收进度(http-server onFileProgress):按 fileId 找 recv 消息 id,节流推 UI(§12.3)。 */
@@ -886,27 +883,29 @@ export class ChatService {
     const inProgress: AttachmentInProgress = { answered: Promise.resolve(), over: new Promise<void>((r) => (markOver = r)) }
     this.attachments.set(peerFp, inProgress)
     try {
-      await Promise.all(files.map((w) => this.resumeOne(target, w)))
+      // those not started go on waiting, for the next round
+      await tenAtATime(files, (w) => this.resumeOne(target, w))
     } finally {
       if (this.attachments.get(peerFp) === inProgress) this.attachments.delete(peerFp)
       markOver()
     }
   }
 
-  private async resumeOne(target: SendTarget, w: WaitingFile): Promise<void> {
-    if (this.waitingFiles.get(w.msgId) !== w) return
+  /** Gives whether the receiver was there; true too when it was not looked for */
+  private async resumeOne(target: SendTarget, w: WaitingFile): Promise<boolean> {
+    if (this.waitingFiles.get(w.msgId) !== w) return true
     // A file that can no longer be read fails here, as a file sent new would (section D), before its
     // receiver is asked: asking would take the receiver back for a transfer that cannot go on
     const unreadable = await this.d.sourceError(w.path)
     // meanwhile the app may have quit, or a round may have ended the file (its 24 hours)
-    if (this.stopped || this.waitingFiles.get(w.msgId) !== w) return
+    if (this.stopped || this.waitingFiles.get(w.msgId) !== w) return true
     if (unreadable) {
       this.waitingFiles.delete(w.msgId)
       this.fail(w.msgId, classifySendError({ message: unreadable, code: unreadable }))
-      return
+      return true
     }
     const held = await this.d.sender.queryOffset(target, w.sessionId, w.fileId, w.token)
-    if (this.stopped || this.waitingFiles.get(w.msgId) !== w) return
+    if (this.stopped || this.waitingFiles.get(w.msgId) !== w) return true
     if (held.kind !== 'held') {
       // 410: the receiver cancelled it (AC-06); 404: the receiver no longer knows it (AC-07).
       // Anything else (unreachable, busy, another address refused) waits for the next round.
@@ -915,7 +914,7 @@ export class ChatService {
         this.waitingFiles.delete(w.msgId)
         this.fail(w.msgId, reason)
       }
-      return
+      return held.kind !== 'unreachable'
     }
     // being transferred again: its stop no longer stands (the stopped_at column, transfer-chat data table)
     this.d.store.setStoppedAt(w.msgId, null)
@@ -931,9 +930,10 @@ export class ChatService {
     } finally {
       this.flowing.delete(w.msgId)
     }
-    if (this.stopped) return
+    if (this.stopped) return true
     // bytes flowed: a later stop counts its 24 hours from then
     this.applyOutcome(w.msgId, outcome, () => ({ ...w, stoppedAt: moved ? this.nowMs() : w.stoppedAt }))
+    return !foundGone(outcome)
   }
 
   /** Tells the receiver of a cancelled file; it has it once it answers 204, or 404 when it no longer knows the file */

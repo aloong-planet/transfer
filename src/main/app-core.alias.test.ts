@@ -1,7 +1,7 @@
 // 设备备注(applyAliases 合并 + setRemoteAlias 刷新)单测。见 device-alias::REQ-001、device-alias::REQ-002、device-alias::REQ-003。
 // 不起网络(不 call start):只驱动 handleDevice(填 registry + 触发 emitDevices)、listDevices、setRemoteAlias。
 
-import { test, expect, describe, afterEach } from 'vitest'
+import { test, expect, describe, afterEach, vi } from 'vitest'
 import { chmodSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -176,11 +176,13 @@ describe('AppCore 设备备注', () => {
   })
 
   // device-alias::REQ-002/AC-01, device-alias::REQ-003/AC-04
-  test.each(ODD_FPS)('a device with fingerprint %s and no alias is listed and pushed by its own name', (fp) => {
+  test.each(ODD_FPS)('a device with fingerprint %s and no alias is listed and pushed by its own name', async (fp) => {
     const { core, settings, updates, addDevice } = makeCore()
     settings.setDeviceAlias('fp-A', '老张的电脑')
     addDevice('fp-A', 'Alice-MacBook')
     addDevice(fp, 'Odd-PC')
+    // The second device follows the first at once, so its push comes a moment later (discovery::REQ-006/AC-03)
+    await vi.waitUntil(() => updates[updates.length - 1].length === 2)
     const pushed = updates[updates.length - 1]
     for (const list of [core.listDevices(), pushed]) {
       const odd = list.find((d) => d.info.fingerprint === fp)!

@@ -166,7 +166,7 @@ src/
     transfer/
       http-server.ts      # Fastify:/register /prepare-upload /upload /cancel /info
                           #   upload 用 addContentTypeParser(done()) + pipe request.raw,不用 multipart
-      http-client.ts      # 主动发送:prepare-upload -> 并行 upload(裸二进制 body)
+      http-client.ts      # 主动发送:prepare-upload -> 并行 upload(裸二进制 body,同时最多 10 个)
       session.ts          # 会话状态机(见 §5,注入 now,可单测)
       receive-file.ts     # 落盘:O_EXCL 原子占位去重 + 同目录 .part→rename + sha256
   preload/
@@ -322,7 +322,7 @@ export const T_RESUME_RETRY_MS = 5_000             // 发送方隔多久再看�
 | 重复 upload 同一已收 fileId | 幂等忽略,不重复落盘 |
 | 发送方中途 `POST cancel` | 停止接收、删除该会话 .part、清 session、通知本地 UI(H2)。**已 `rename` 落盘的文件删不掉**(S3 已知限制,留后续) |
 | upload 中途连接断开 | 会话空闲超时 `T_idle` 清理;部分文件写 `.part` 临时名,完成才 rename |
-| **磁盘写满 / 写入 ENOSPC**(H2) | 落盘失败 → `cleanup` 删 .part+占位、upload 返回 500、`onUploadFailed` 清会话;**聊天层(③-C)`onFileFailed(fileId, reason)` 把对应 recv 消息按 fileId 精确转 `failed`**(sha256 不符归 sha256,其余归 enospc),不留"已接收"假象。其他文件不受影响。**已实现** |
+| **磁盘写满 / 写入 ENOSPC**(H2) | 落盘失败 → `cleanup` 删 .part+占位、upload 返回 500、`onUploadFailed` 结束该文件(没有别的待收文件时才清会话);**聊天层(③-C)`onFilesFailed(fileIds, reason)` 把对应 recv 消息按 fileId 精确转 `failed`**(sha256 不符归 sha256,其余归 enospc),不留"已接收"假象。其他文件不受影响。**已实现** |
 | **接收目录不存在/无写权限**(H2) | 设计意图:prepare-upload 阶段预检目录可写。**⚠️ MVP 未实现**——接收目录固定为 Downloads(几乎总可写),且落盘失败有 500+cleanup 兜底。预检留待后续(接收目录可配后再做) |
 | 大文件内存 | pipe `request.raw` 流式落盘(不用 multipart、不整块读入内存) |
 | 文件名注入(../、绝对路径) | 接收时 sanitize fileName,只取 basename,落到指定接收目录内 |
@@ -416,7 +416,7 @@ export const T_RESUME_RETRY_MS = 5_000             // 发送方隔多久再看�
 LocalSend `github.com/localsend/localsend` main 分支源码确认:
 - **发送方超时 = 30 天**(`http_provider.dart`:`longLiving = Duration(days:30)`)。故意为容忍慢确认 → "聊天流内异步确认、用户过很久才点"**协议兼容**,无需真挂起,只要最终按状态码回应。
 - **prepare-upload 需确认时同步挂起**(`receive_controller.dart` L345 `await streamController.stream.first`),accept→200+token map,decline→403,空选/消息已读→204。
-- **文本消息**:`selected_sending_files_provider.dart` 造 `name=uuid.txt, fileType=text, size=utf8 长度`;`send_provider.dart` L85 `preview = utf8.decode(bytes)`(正文进 preview);接收方识别 `files.length==1 && fileType==text` → 取 preview 为正文,accept 时 `acceptFileRequest({})` 空 map → 返回 **204,不发起 upload**。
+- **文本消息**:`selected_sending_files_provider.dart` 造 `name=uuid.txt, fileType=text, size=utf8 长度`;`send_provider.dart` L85 `preview = utf8.decode(bytes)`(正文进 preview);接收方识别 `files.length==1 && fileType==text` 且带 preview → 取 preview 为正文(发 `.txt` 文件时类型相同而没有 preview,按文件收),accept 时 `acceptFileRequest({})` 空 map → 返回 **204,不发起 upload**。
 - **quickSave 默认 false**,消息类永不 quickSave(`receive_controller.dart` L262 `quickSave && session.message==null`)。
 - **单会话 409**:一次只允许一个活跃 session,第二个 prepare-upload→409;真 LocalSend 发送方收 409 会放弃(`recipientBusy`)。排队等确认放应用层。
 
@@ -560,7 +560,7 @@ settings.ts            # 自动接收开关+阈值(持久化,复用 identity.jso
 
 - **未读状态在 renderer**:`unread: Map<peerFp, number>`;每个 peer 一个未读数,侧栏 `DeviceRow` 显红底数字角标(>99→99+)。
 - **计未读门控**(纯函数 `shared/unread.ts` `shouldCountUnread`,有单测):`direction==='recv'` && 新消息(id 未见过) && **非**(窗口聚焦 && chat 视图 && 选中的就是该 peer)。即"正盯着该会话看"时不计。
-  - ⚠️ 累加放在 `setMessages` updater **之外**,用 `seenIdsRef` 幂等判"新消息"——否则 StrictMode 双调 updater 会让未读翻倍(实测"发 1 条显示 2",已修)。
+  - ⚠️ "新消息"由窗口收下消息时判定(`MessageList.put` 的 `isNew`),`setUnread` 的调用**不放进**别的 state updater——否则 StrictMode 双调 updater 会让未读翻倍(实测"发 1 条显示 2",已修)。
 - **窗口聚焦态**:main `mainWindow.on('focus'/'blur')` → `EVT.windowFocus` 推给 renderer;renderer 用 **ref**(非 state)存 focused/peer/view,规避消息订阅 effect(空依赖数组)的闭包陷阱。
 - **清零**:`useEffect([peer,view])` 里 chat 视图 + 选中 peer → 清该 peer 未读。
 - **Dock/任务栏(跨平台差异)**:renderer 未读变化 → `CMD.setUnread(总数)` → main `app.setBadgeCount`(**仅 mac** Dock 数字角标;Windows 无效);同一份总数在 main 侧经 `TaskbarFlasher`:**总数上升**且窗口未聚焦 → `mainWindow.flashFrame(true)`(**Windows** 任务栏闪),focus 时 `flashFrame(false)` 停。闪烁跟计数走同一道门——总数只在 `shouldCountUnread` 放行时才涨,main 不判"是否新消息",已显示消息的状态更新不会让总数涨,故不闪。

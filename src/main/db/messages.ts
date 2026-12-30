@@ -15,6 +15,7 @@ import { isTransferring, type Direction, type ErrorReason, type Message, type Me
 const require = createRequire(import.meta.url)
 const { DatabaseSync } = require('node:sqlite') as typeof import('node:sqlite')
 type DatabaseSyncInstance = InstanceType<typeof DatabaseSync>
+type StatementSyncInstance = ReturnType<DatabaseSyncInstance['prepare']>
 
 /** list 硬上限(DESIGN §11.3:禁止无分页全量查询) */
 export const LIST_MAX_LIMIT = 200
@@ -184,6 +185,8 @@ function rowToMessage(r: Row): Message {
 
 export class MessageStore {
   private db: DatabaseSyncInstance
+  /** By their text, which never holds a value: there are only so many */
+  private readonly statements = new Map<string, StatementSyncInstance>()
 
   /**
    * 传输起点(消息 id → 时刻),**只在内存**。
@@ -270,12 +273,29 @@ export class MessageStore {
     this.addMissingColumns('messages', MESSAGE_COLUMNS)
     this.addMissingColumns('kept_cancels', CANCEL_COLUMNS)
     this.addMissingColumns('kept_receipts', RECEIPT_COLUMNS)
+    // For findKept, once for each file of a resend. After the columns: an older database has none of these
+    this.db.exec(
+      `CREATE INDEX IF NOT EXISTS idx_messages_kept ON messages(peer_fp, resume_key) WHERE partial_path IS NOT NULL`
+    )
+  }
+
+  /**
+   * The statement for `sql`, prepared once. What SQLite holds for a statement is freed only when the garbage collector takes
+   * the object, which does not see how large it is: one prepared for each use took 600 MB for a request with 30,000 files.
+   */
+  private prepare(sql: string): StatementSyncInstance {
+    let statement = this.statements.get(sql)
+    if (!statement) {
+      statement = this.db.prepare(sql)
+      this.statements.set(sql, statement)
+    }
+    return statement
   }
 
   private addMissingColumns(table: string, columns: Record<string, string>): void {
     const existing = new Set(
       (
-        this.db.prepare(`SELECT name FROM pragma_table_info('${table}')`).all() as unknown as {
+        this.prepare(`SELECT name FROM pragma_table_info('${table}')`).all() as unknown as {
           name: string
         }[]
       ).map((r) => r.name)
@@ -291,6 +311,26 @@ export class MessageStore {
   }
 
   /**
+   * Makes the changes of `change` as one: all of them are stored, or none. A change on its own is written to the disk before
+   * the next, some 0.6 ms each, and nothing else runs meanwhile; a request may name 30,000 files (discovery::REQ-006/AC-05).
+   */
+  asOne<T>(change: () => T): T {
+    this.db.exec('BEGIN')
+    try {
+      const result = change()
+      this.db.exec('COMMIT')
+      return result
+    } catch (error) {
+      try {
+        this.db.exec('ROLLBACK')
+      } catch {
+        // SQLite has undone it already, as it does when the disk is full
+      }
+      throw error
+    }
+  }
+
+  /**
    * 插入一条消息(createdAt 未给则用 now)。
    * **durationMs 不在入参里**:它由本类在终态时算出并落库,调用方给不了也不该给 ——
    * 允许外部塞值等于允许伪造耗时。
@@ -301,7 +341,7 @@ export class MessageStore {
     resume?: { resumeKey?: string; sha256?: string }
   ): Message {
     const createdAt = msg.createdAt ?? this.now()
-    this.db
+    this
       .prepare(
         `INSERT INTO messages
          (id,type,direction,peer_fp,peer_alias,content,file_name,file_size,file_path,status,error_reason,transfer_id,created_at,resume_key,sha256)
@@ -368,7 +408,7 @@ export class MessageStore {
     }
     if (TERMINAL_FOR_START.has(status)) this.startedAt.delete(id)
 
-    this.db
+    this
       .prepare(
         `UPDATE messages SET status=?, error_reason=?, file_path=?, duration_ms=?, stopped_at=COALESCE(?, stopped_at) WHERE id=?`
       )
@@ -382,7 +422,7 @@ export class MessageStore {
     status: MessageStatus,
     extra?: { errorReason?: ErrorReason }
   ): string[] {
-    const rows = this.db
+    const rows = this
       .prepare(`SELECT id FROM messages WHERE transfer_id=?`)
       .all(transferId) as unknown as { id: string }[]
     for (const { id } of rows) this.updateStatus(id, status, extra)
@@ -391,10 +431,10 @@ export class MessageStore {
 
   /** 把所有 pending 消息标为 expired(App 启动时调用,DESIGN §11.6) */
   expireAllPending(): number {
-    const rows = this.db
+    const rows = this
       .prepare(`SELECT id FROM messages WHERE status='pending'`)
       .all() as unknown as { id: string }[]
-    for (const { id } of rows) this.updateStatus(id, 'expired')
+    this.asOne(() => rows.forEach(({ id }) => this.updateStatus(id, 'expired')))
     return rows.length
   }
 
@@ -404,38 +444,38 @@ export class MessageStore {
    * still being asked about (`pending`) is not among them; expireAllPending handles that one.
    */
   interruptUnfinished(): number {
-    const rows = this.db
+    const rows = this
       .prepare(`SELECT id FROM messages WHERE type='file' AND status IN ('waiting','accepted')`)
       .all() as unknown as { id: string }[]
-    for (const { id } of rows) this.updateStatus(id, 'failed', { errorReason: 'interrupted' })
+    this.asOne(() => rows.forEach(({ id }) => this.updateStatus(id, 'failed', { errorReason: 'interrupted' })))
     return rows.length
   }
 
   /** Whether any file, sent or received, has not finished (app-update::REQ-002/AC-01) */
   hasUnfinishedFile(): boolean {
-    const rows = this.db.prepare(`SELECT DISTINCT status FROM messages WHERE type='file'`).all() as unknown as { status: string }[]
+    const rows = this.prepare(`SELECT DISTINCT status FROM messages WHERE type='file'`).all() as unknown as { status: string }[]
     return rows.some((r) => isTransferring(r.status as MessageStatus))
   }
 
   /** The `resumeKey` a message carries, or null */
   resumeKeyOf(id: string): string | null {
-    const r = this.db.prepare(`SELECT resume_key FROM messages WHERE id=?`).get(id) as { resume_key: string | null } | undefined
+    const r = this.prepare(`SELECT resume_key FROM messages WHERE id=?`).get(id) as { resume_key: string | null } | undefined
     return r?.resume_key ?? null
   }
 
   /** Records where a received file's kept bytes are, or that none are kept (null) (transfer-chat::REQ-013/AC-01) */
   setPartialPath(id: string, partialPath: string | null): void {
-    this.db.prepare(`UPDATE messages SET partial_path=? WHERE id=?`).run(partialPath, id)
+    this.prepare(`UPDATE messages SET partial_path=? WHERE id=?`).run(partialPath, id)
   }
 
   /** Records when a file's transfer stopped, or that it is going on again (null) */
   setStoppedAt(id: string, stoppedAt: number | null): void {
-    this.db.prepare(`UPDATE messages SET stopped_at=? WHERE id=?`).run(stoppedAt, id)
+    this.prepare(`UPDATE messages SET stopped_at=? WHERE id=?`).run(stoppedAt, id)
   }
 
   /** The received files whose bytes are kept, with when they stopped (null when that was not recorded) */
   listKept(): KeptRow[] {
-    const rows = this.db
+    const rows = this
       .prepare(`SELECT id, status, partial_path, stopped_at FROM messages WHERE partial_path IS NOT NULL`)
       .all() as unknown as { id: string; status: string; partial_path: string; stopped_at: number | null }[]
     return rows.map((r) => ({ id: r.id, status: r.status, partialPath: r.partial_path, stoppedAt: r.stopped_at }))
@@ -446,7 +486,7 @@ export class MessageStore {
    * `resumeKey`, size and SHA-256 (transfer-chat::REQ-014/AC-04). The newest when several match.
    */
   findKept(peerFp: string, resumeKey: string, sha256: string, size: number): KeptRow | null {
-    const r = this.db
+    const r = this
       .prepare(
         `SELECT id, status, partial_path, stopped_at FROM messages
          WHERE direction='recv' AND type='file' AND status='failed' AND partial_path IS NOT NULL
@@ -459,7 +499,7 @@ export class MessageStore {
 
   /** Keeps the cancel of a file the user cancelled while it waited */
   keepCancel(c: KeptCancel): void {
-    this.db
+    this
       .prepare(
         `INSERT OR REPLACE INTO kept_cancels (session_id, file_id, token, direction, peer_fp, stopped_at) VALUES (?,?,?,?,?,?)`
       )
@@ -468,12 +508,12 @@ export class MessageStore {
 
   /** The cancel of this upload no longer has to be kept */
   dropCancel(upload: CancelledUpload): void {
-    this.db.prepare(`DELETE FROM kept_cancels WHERE session_id=? AND file_id=?`).run(upload.sessionId, upload.fileId)
+    this.prepare(`DELETE FROM kept_cancels WHERE session_id=? AND file_id=?`).run(upload.sessionId, upload.fileId)
   }
 
   /** The cancels kept. A direction this version does not know counts as none */
   listCancels(): KeptCancel[] {
-    const rows = this.db
+    const rows = this
       .prepare(`SELECT session_id, file_id, token, direction, peer_fp, stopped_at FROM kept_cancels`)
       .all() as unknown as { session_id: string; file_id: string; token: string; direction: string; peer_fp: string; stopped_at: number }[]
     return rows.flatMap((r) =>
@@ -485,23 +525,23 @@ export class MessageStore {
 
   /** Keeps the receipt of a file that arrived whole */
   keepReceipt(r: KeptReceiptRow): void {
-    this.db
+    this
       .prepare(`INSERT OR REPLACE INTO kept_receipts (session_id, file_id, token, size, ended_at) VALUES (?,?,?,?,?)`)
       .run(r.sessionId, r.fileId, r.token, r.size, r.endedAt)
   }
 
   /** Every receipt of a transfer counts from `endedAt`; null while the transfer goes on */
   endReceipts(sessionId: string, endedAt: number | null): void {
-    this.db.prepare(`UPDATE kept_receipts SET ended_at=? WHERE session_id=?`).run(endedAt, sessionId)
+    this.prepare(`UPDATE kept_receipts SET ended_at=? WHERE session_id=?`).run(endedAt, sessionId)
   }
 
   dropReceipt(sessionId: string, fileId: string): void {
-    this.db.prepare(`DELETE FROM kept_receipts WHERE session_id=? AND file_id=?`).run(sessionId, fileId)
+    this.prepare(`DELETE FROM kept_receipts WHERE session_id=? AND file_id=?`).run(sessionId, fileId)
   }
 
   /** The receipts kept */
   listReceipts(): KeptReceiptRow[] {
-    const rows = this.db
+    const rows = this
       .prepare(`SELECT session_id, file_id, token, size, ended_at FROM kept_receipts`)
       .all() as unknown as { session_id: string; file_id: string; token: string; size: number; ended_at: number | null }[]
     return rows.map((r) => ({ sessionId: r.session_id, fileId: r.file_id, token: r.token, size: r.size, endedAt: r.ended_at }))
@@ -509,40 +549,33 @@ export class MessageStore {
 
   /** Removes a message (a failed message that is sent again, transfer-chat::REQ-014/AC-02) */
   delete(id: string): void {
-    this.db.prepare(`DELETE FROM messages WHERE id=?`).run(id)
+    this.prepare(`DELETE FROM messages WHERE id=?`).run(id)
     this.startedAt.delete(id)
   }
 
   get(id: string): Message | null {
-    const r = this.db.prepare(`SELECT * FROM messages WHERE id=?`).get(id) as unknown as Row | undefined
+    const r = this.prepare(`SELECT * FROM messages WHERE id=?`).get(id) as unknown as Row | undefined
     return r ? rowToMessage(r) : null
   }
 
   /**
    * 拉历史(按 created_at 升序,聊天视图)。分页:before=游标(created_at),limit 上限 LIST_MAX_LIMIT。
    * 返回该页消息(升序)。
+   * By `rowid` where the times are the same, as for the files of one request: in the order they were stored in.
    */
   list(opts?: { limit?: number; before?: number }): Message[] {
     const limit = Math.min(opts?.limit ?? LIST_MAX_LIMIT, LIST_MAX_LIMIT)
-    let rows: Row[]
-    if (opts?.before !== undefined) {
-      // 取 before 之前最近的 limit 条,再升序返回
-      rows = this.db
-        .prepare(
-          `SELECT * FROM (SELECT * FROM messages WHERE created_at < ? ORDER BY created_at DESC LIMIT ?)
-           ORDER BY created_at ASC`
-        )
-        .all(opts.before, limit) as unknown as Row[]
-    } else {
-      // 最新 limit 条,升序
-      rows = this.db
-        .prepare(
-          `SELECT * FROM (SELECT * FROM messages ORDER BY created_at DESC LIMIT ?)
-           ORDER BY created_at ASC`
-        )
-        .all(limit) as unknown as Row[]
-    }
-    return rows.map(rowToMessage)
+    // 取(before 之前)最近的 limit 条,再升序返回
+    const rows = (
+      opts?.before !== undefined
+        ? this
+            .prepare(`SELECT * FROM messages WHERE created_at < ? ORDER BY created_at DESC, rowid DESC LIMIT ?`)
+            .all(opts.before, limit)
+        : this
+            .prepare(`SELECT * FROM messages ORDER BY created_at DESC, rowid DESC LIMIT ?`)
+            .all(limit)
+    ) as unknown as Row[]
+    return rows.reverse().map(rowToMessage)
   }
 
   /**
@@ -554,13 +587,13 @@ export class MessageStore {
     const where = `direction = 'recv' AND type = 'file' AND status = 'done'`
     const rows = (
       opts?.before !== undefined
-        ? this.db
+        ? this
             .prepare(
-              `SELECT * FROM messages WHERE ${where} AND created_at < ? ORDER BY created_at DESC LIMIT ?`
+              `SELECT * FROM messages WHERE ${where} AND created_at < ? ORDER BY created_at DESC, rowid DESC LIMIT ?`
             )
             .all(opts.before, limit)
-        : this.db
-            .prepare(`SELECT * FROM messages WHERE ${where} ORDER BY created_at DESC LIMIT ?`)
+        : this
+            .prepare(`SELECT * FROM messages WHERE ${where} ORDER BY created_at DESC, rowid DESC LIMIT ?`)
             .all(limit)
     ) as unknown as Row[]
     return rows.map(rowToMessage)
