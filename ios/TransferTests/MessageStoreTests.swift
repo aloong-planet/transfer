@@ -156,14 +156,31 @@ struct MessageStoreTests {
 
     // MARK: Damage
 
-    @Test func aFileThatIsNoDatabaseIsSetAsideAndANewOneBegun() async throws {
+    @Test func aFileThatIsNoDatabaseStaysAndANewOneIsBegun() async throws {
         try await withStorage { storage in
             let database = storage.folder.appendingPathComponent("messages.sqlite")
             let damaged = Data(repeating: 7, count: 10_000)
             try damaged.write(to: database)
             storage.save(messages: [text("new")])
             #expect(storage.loadMessages(of: "p").map(\.content) == [.text("new")])
-            #expect(try Data(contentsOf: storage.folder.appendingPathComponent("messages.sqlite.damaged")) == damaged)
+            #expect(try Data(contentsOf: database) == damaged)
+        }
+    }
+
+    @Test func theDamagedDatabaseBeforeStaysAndEarlierOnesGo() async throws {
+        try await withStorage { storage in
+            let names = { try FileManager.default.contentsOfDirectory(atPath: storage.folder.path).filter { !$0.contains("-shm") && !$0.contains("-wal") }.sorted() }
+            storage.save(messages: [text("early")])
+            let early = try Data(contentsOf: storage.folder.appendingPathComponent("messages.sqlite"))
+            for number in 2...11 {
+                try Data(repeating: 7, count: 10_000)
+                    .write(to: storage.folder.appendingPathComponent(number == 2 ? "messages.sqlite" : "messages-\(number - 1).sqlite"))
+                // Of a repair that the app was closed over
+                try early.write(to: storage.folder.appendingPathComponent("messages.new"))
+                storage.save(messages: [text("\(number)")])
+                #expect(storage.loadMessages(of: "p").compactMap(\.text) == ["\(number)"])
+                #expect(try names() == [number == 2 ? "messages.sqlite" : "messages-\(number - 1).sqlite", "messages-\(number).sqlite"].sorted())
+            }
         }
     }
 
@@ -205,7 +222,7 @@ struct MessageStoreTests {
                     #expect(isInOrder, "page \(page)")
                     // SQLite does not notice damage in the middle of a long text
                     #expect(zip(shown, left).count { $0 != $1 } <= 1, "page \(page)")
-                    if FileManager.default.fileExists(atPath: copy.path + ".damaged") { repairs += 1 }
+                    if FileManager.default.fileExists(atPath: storage.folder.path + "/messages-2.sqlite") { repairs += 1 }
                     if !roots.contains(page) {
                         worst = max(worst, messages.count + 1 - shown.count)
                         #expect(storage.openMessages().receipts == [receipt], "page \(page)")
@@ -220,19 +237,96 @@ struct MessageStoreTests {
         }
     }
 
+    /// The page of the messages that holds a text
+    private func page(holding text: String, of file: URL) throws -> Int { try page(holding: text, in: Data(contentsOf: file)) }
+
+    private func page(holding text: String, in database: Data) throws -> Int {
+        try #require(database.range(of: Data(text.utf8))).lowerBound / 4096 + 1
+    }
+
     @Test func whatIsBetweenDamagedPlacesIsKept() async throws {
         try await withStorage { storage in
             let file = storage.folder.appendingPathComponent("messages.sqlite")
-            let messages = (0..<4000).map { text(String(repeating: "\($0) ", count: 20)) }
+            let messages = (0..<600).map { text("m\($0) " + String(repeating: "x", count: 600)) }
             storage.save(messages: messages)
-            let (roots, count) = try pages(of: file)
-            for page in Set(stride(from: 20, through: count, by: 20)).subtracting(roots) { try damage(page, of: file) }
+            let pages = try messages.indices.map { try page(holding: "m\($0) ", of: file) }
+            // Many in a row but for one, and some alone
+            let damaged = Set(pages[100..<250]).subtracting([pages[170]]).union([pages[0], pages[300], pages[400], pages[599]])
+            for page in damaged { try damage(page, of: file) }
             let store = storage.openMessages()
             _ = store.messages(of: "p")
             #expect(store.commit())
-            let kept = store.messages(of: "p"), ids = Set(kept.map(\.id)), isInOrder = kept == messages.filter { ids.contains($0.id) }
-            #expect(isInOrder)
-            #expect(kept.count > 3000)
+            let isAll = store.messages(of: "p") == messages.indices.filter { !damaged.contains(pages[$0]) }.map { messages[$0] }
+            #expect(isAll)
+        }
+    }
+
+    // As after a very long conversation between them was removed
+    @Test func whatFollowsADamagedPageFarBehindIsKept() async throws {
+        try await withStorage { storage in
+            let file = storage.folder.appendingPathComponent("messages.sqlite")
+            let messages = (0..<600).map { text("m\($0) " + String(repeating: "x", count: 600)) }
+            storage.save(messages: Array(messages[..<302]))
+            try Database(file.path).run("UPDATE sqlite_sequence SET seq = 400000")
+            storage.save(messages: Array(messages[302...]))
+            let pages = try messages.indices.map { try page(holding: "m\($0) ", of: file) }
+            try #require(pages[301] == pages[302])
+            try damage(pages[302], of: file)
+            let store = storage.openMessages()
+            _ = store.messages(of: "p")
+            #expect(store.commit())
+            let isAll = store.messages(of: "p") == messages.indices.filter { pages[$0] != pages[302] }.map { messages[$0] }
+            #expect(isAll)
+        }
+    }
+
+    // A write that never reached the disk leaves a page as it was before, with messages that come later or have gone since
+    @Test func aPageThatIsAnOlderOneIsRepairedToo() async throws {
+        try await withStorage { storage in
+            let file = storage.folder.appendingPathComponent("messages.sqlite")
+            func saved(_ range: Range<Int>, _ letter: String, _ peer: (Int) -> String) -> [Message] {
+                range.map { text("m\($0) " + String(repeating: letter, count: $0 % 7 == 0 ? 9000 : 300), from: peer($0), at: Double($0)) }
+            }
+            let early = saved(0..<600, "o") { $0 % 3 == 0 ? "p" : "gone" }, late = saved(600..<1200, "n") { _ in "p" }
+            storage.save(messages: early)
+            let before = try Data(contentsOf: file)
+            do {
+                let store = storage.openMessages()
+                store.removeAll(of: "gone")
+                while store.commit(), store.giveBackSpace() {}
+            }
+            storage.save(messages: late)
+            let after = try Data(contentsOf: file), whole = early.filter { $0.peer == "p" } + late
+            let numbers = Array(stride(from: 0, to: 600, by: 3)) + Array(600..<1200), pages = try numbers.map { try page(holding: "m\($0) ", in: after) }
+            // The page of the messages that come after those of a page
+            let following = Dictionary(zip(pages, pages.dropFirst()).filter { $0 != $1 }) { $1 }
+            let changed = (1..<min(before.count, after.count) / 4096).filter { before[$0 * 4096..<($0 + 1) * 4096] != after[$0 * 4096..<($0 + 1) * 4096] }
+                .map { $0 + 1 }
+            // With messages before and after
+            let older = changed.filter { before[($0 - 1) * 4096] == 13 && following[$0] != nil }
+            #expect(older.count > 10)
+            var (repairs, worst) = (0, 0)
+            for (page, damaged) in stride(from: 0, to: changed.count, by: 3).map({ (changed[$0], nil) }) + older.map({ ($0, following[$0]) }) {
+                try await withStorage { storage in
+                    let place = (page - 1) * 4096..<page * 4096, copy = storage.folder.appendingPathComponent("messages.sqlite")
+                    var data = after
+                    data.replaceSubrange(place, with: before[place])
+                    try data.write(to: copy)
+                    if let damaged { try damage(damaged, of: copy) }
+                    let store = storage.openMessages()
+                    ["p", "gone"].forEach { _ = store.messages(of: $0) }
+                    #expect(store.commit(), "\(page)")
+                    let kept = store.messages(of: "p"), ids = Set(kept.map(\.id)), isInOrder = kept.map(\.id) == whole.map(\.id).filter(ids.contains)
+                    #expect(isInOrder, "\(page)")
+                    if FileManager.default.fileExists(atPath: storage.folder.path + "/messages-2.sqlite") {
+                        repairs += 1
+                        worst = max(worst, whole.count - kept.count)
+                    }
+                }
+            }
+            #expect(repairs > 10)
+            // What is on two pages
+            #expect(worst < 60)
         }
     }
 
@@ -265,6 +359,7 @@ struct MessageStoreTests {
             #expect(model.conversation("p").isEmpty)
             #expect(!model.hasRoom)
             model.sendText("mine", to: "p")
+            #expect(model.conversation("p").compactMap(\.text) == ["mine"])
             #expect(!model.textReceived("no room", from: peer))
             disk.isFull = false
             #expect(model.textReceived("late", from: peer))
@@ -274,6 +369,65 @@ struct MessageStoreTests {
             #expect(model.conversation("p").filter(\.isUnfinished).compactMap(\.text) == ["mine"])
             let isOnDisk = storage.loadMessages(of: "p").compactMap(\.text) == shown
             #expect(isOnDisk)
+        }
+    }
+
+    // Whether a text of the user's went out is known though it cannot be kept yet
+    @MainActor @Test func howASendEndsIsKeptOnceTheDatabaseIsRepaired() async throws {
+        try await withStorage { storage in
+            storage.save(messages: (0..<2000).map { text("\($0)") })
+            try damageIndex("messages_of_peer", in: storage)
+            let disk = TestDisk(under: storage)
+            disk.isFull = true
+            let model = AppModel(usesMulticast: false, storage: storage)
+            ["mine", "removed"].forEach { model.sendText($0, to: "p") }
+            model.remove(try #require(model.conversation("p").last))
+            // There is no such device
+            try await until("the end") { model.conversation("p").map(\.status) == [.failed(.offline)] }
+            disk.isFull = false
+            #expect(model.hasRoom)
+            let mine = model.conversation("p").filter { $0.direction == .sent }
+            #expect(mine.map(\.status) == [.failed(.offline)])
+            #expect(mine.compactMap(\.text) == ["mine"])
+            #expect(storage.loadMessages(of: "p").last == mine[0])
+        }
+    }
+
+    @MainActor @Test func whatIsUnderWayOutlivesDamageToItsPage() async throws {
+        try await withStorage { storage in
+            let model = AppModel(usesMulticast: false, storage: storage), file = storage.folder.appendingPathComponent("messages.sqlite")
+            for index in 0..<300 { #expect(model.textReceived("\(index)", from: peer)) }
+            model.sendText("under way", to: "p")
+            do {
+                let other = try Database(file.path)
+                try other.run("PRAGMA wal_checkpoint(TRUNCATE)")
+                try damage(page(holding: "under way", of: file), of: file)
+                // The app's own pages are read again once another connection wrote
+                try other.run("DELETE FROM receipts")
+                try other.run("INSERT INTO receipts VALUES ('x', 'y', 'z', 1, 1)")
+            }
+            #expect(model.textReceived("late", from: peer))
+            #expect(FileManager.default.fileExists(atPath: storage.folder.path + "/messages-2.sqlite"))
+            #expect(model.conversation("p").filter(\.isUnfinished).compactMap(\.text) == ["under way"])
+            // There is no such device
+            try await until("the end") { storage.loadMessages(of: "p").contains { $0.text == "under way" && $0.status == .failed(.offline) } }
+        }
+    }
+
+    // Only the Files tab reads who sent a file, over a connection of its own
+    @MainActor @Test func damageThatTheFilesTabMeetsIsRepaired() async throws {
+        try await withStorage { storage in
+            let name = "\(UUID().uuidString).pdf", url = AppFolders.received.appendingPathComponent(name)
+            try Data("pdf".utf8).write(to: url)
+            defer { try? FileManager.default.removeItem(at: url) }
+            var arrived = file(name, .done)
+            arrived.content = .file(name: name, size: 3, path: name)
+            storage.save(messages: [arrived])
+            try damageIndex("messages_arrived", in: storage)
+            let model = AppModel(usesMulticast: false, storage: storage), before = model.arrivals
+            #expect(await model.receivedFiles(from: "p").isEmpty)
+            try await until("the repair") { model.arrivals > before }
+            #expect(await model.receivedFiles(from: "p").map(\.name) == [name])
         }
     }
 
@@ -291,34 +445,9 @@ struct MessageStoreTests {
             #expect(store.partialPaths == nil)
             #expect(store.commit())
             #expect(store.partialPaths == ["part"])
-            for end in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: database.path + end) }
-            try FileManager.default.createDirectory(at: database, withIntermediateDirectories: true)
+            // Not a file that opens
+            try FileManager.default.createDirectory(at: storage.folder.appendingPathComponent("messages-3.sqlite"), withIntermediateDirectories: true)
             #expect(storage.openMessages().partialPaths == nil)
-        }
-    }
-
-    // The app was closed after the damaged one was set aside, and before what is left of it was
-    @Test func aRepairedDatabaseTakesItsPlaceAtTheNextStart() async throws {
-        try await withStorage { storage in
-            let file = storage.folder.appendingPathComponent("messages.sqlite")
-            let messages = (0..<500).map { text("\($0)") }
-            let other = storage.openMessages()
-            for index in 0..<50 { other.save(text("other \(index)", from: "q")) }
-            other.commit()
-            let left = try Data(contentsOf: URL(fileURLWithPath: file.path + "-wal"))
-            try await withStorage { repaired in
-                repaired.save(messages: messages)
-                for end in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: file.path + end) }
-                try FileManager.default.moveItem(atPath: repaired.folder.path + "/messages.sqlite", toPath: file.path + ".new")
-            }
-            try left.write(to: URL(fileURLWithPath: file.path + "-wal"))
-            #expect(storage.loadMessages(of: "p") == messages)
-            #expect(storage.loadMessages(of: "q").isEmpty)
-            #expect(!FileManager.default.fileExists(atPath: file.path + ".new"))
-            // One that the app was closed before it was whole is no use
-            try left.write(to: URL(fileURLWithPath: file.path + ".new"))
-            #expect(storage.loadMessages(of: "p") == messages)
-            #expect(!FileManager.default.fileExists(atPath: file.path + ".new"))
         }
     }
 
@@ -342,6 +471,48 @@ struct MessageStoreTests {
             #expect(store.commit())
             #expect(store.places(of: "p") == [1, 2, 3])
             #expect(storage.loadMessages(of: "p") == [early] + late)
+        }
+    }
+
+    // SQLite takes back all that was not committed when it fails to read
+    @MainActor @Test func aFailedReadLosesNothing() async throws {
+        try await withStorage { storage in
+            storage.save(messages: (0..<3000).map { text("\($0) " + String(repeating: "x", count: 2000)) })
+            let disk = TestDisk(under: storage)
+            do {
+                let model = AppModel(usesMulticast: false, storage: storage)
+                disk.failsToRead = true
+                #expect(model.textReceived("late", from: peer))
+                #expect(!disk.failsToRead)
+                let isInOrder = model.conversation(with: "p").places == Array(1...3001)
+                #expect(isInOrder)
+                #expect(model.conversation("p").last?.text == "late")
+            }
+            let store = storage.openMessages(), late = [text("a"), text("b")]
+            store.save(late[0])
+            disk.failsToRead = true
+            #expect(store.message(at: 1500) == nil)
+            #expect(!disk.failsToRead)
+            store.save(late[1])
+            #expect(store.commit())
+            #expect(store.messages(of: "p").suffix(2) == late)
+            #expect(storage.loadMessages(of: "p").suffix(2) == late)
+        }
+    }
+
+    @MainActor @Test(arguments: [SQLITE_FULL, SQLITE_CANTOPEN, SQLITE_IOERR | 19 << 8])
+    func whatIsThereShowsAtAStartOnAFullDisk(_ code: Int32) async throws {
+        try await withStorage { storage in
+            storage.save(messages: (0..<1000).map { text("\($0)") })
+            let disk = TestDisk(under: storage)
+            (disk.isFull, disk.noRoomToShare) = (true, code)
+            let model = AppModel(usesMulticast: false, storage: storage)
+            #expect(model.conversation("p").count == 1000)
+            #expect(!model.textReceived("no room", from: peer))
+            #expect(model.conversation("p").count == 1000)
+            disk.isFull = false
+            #expect(model.textReceived("room", from: peer))
+            #expect(storage.loadMessages(of: "p").count == 1001)
         }
     }
 

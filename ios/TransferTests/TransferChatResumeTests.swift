@@ -256,6 +256,28 @@ extension WholeApp {
             }
         }
 
+        // transfer-chat::REQ-012/AC-08: also when the phone's messages could not be opened at the start
+        @Test func theFilesKeptAreAnsweredOnceTheMessagesCanBeOpened() async throws {
+            try await withStorage { storage in
+                let receipts = ["s", "s-of-this-run"].map { KeptReceipt(sessionId: $0, fileId: "f", token: "t", size: 3000, endedAt: Date()) }
+                storage.save(receipts: [receipts[0]])
+                let database = storage.folder.appendingPathComponent("messages.sqlite"), away = storage.folder.appendingPathComponent("away")
+                try FileManager.default.moveItem(at: database, to: away)
+                try FileManager.default.createDirectory(at: database, withIntermediateDirectories: true)
+                let model = AppModel(usesMulticast: false, storage: storage)
+                model.receiptsChanged([receipts[1]], gone: [])
+                #expect(!model.hasRoom)
+                try FileManager.default.removeItem(at: database)
+                try FileManager.default.moveItem(at: away, to: database)
+                #expect(model.hasRoom)
+                #expect(storage.openMessages().receipts == receipts)
+                try await backInFront(model)
+                defer { model.enterBackground() }
+                let asker = RawSender(port: model.port, as: DeviceInfo(alias: "Sender", fingerprint: "receipt-test-sender", port: 1, protocol: "https"))
+                #expect(try await asker.send(asker.request(PrepareUploadResponse(sessionId: "s", files: ["f": "t"]), "HEAD")).statusCode == 204)
+            }
+        }
+
         enum Cancelled { case first, second }
 
         // transfer-chat::REQ-012/AC-06, REQ-013/AC-02 on the phone as receiver, and section B's row for the app that

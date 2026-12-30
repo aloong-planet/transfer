@@ -401,6 +401,9 @@ final class PeerServer {
         return cancel
     }
 
+    /// The files that arrived whole, by `KeptReceipt.key`
+    var receipts: [String: KeptReceipt] { sessions.receipts }
+
     /// A file that arrived whole, kept from before a restart: its sender asking about it learns that it arrived until 24
     /// hours from its transfer's end are over (transfer-chat::REQ-012/AC-08)
     func rememberReceipt(_ receipt: KeptReceipt) {

@@ -113,7 +113,7 @@ A Transfer app for the iPhone that talks to Transfer on Windows and macOS over t
 - The phone is on no Wi-Fi, wired or hotspot network: an address that cannot be reached, in adding a device or in sending, is reported as 手机没有连接 Wi-Fi / This phone isn't connected to Wi-Fi. A cable to a Mac does not count as a network.
 - Another app holds port 53317: the next free port is used and is the one stated to peers.
 - The computer's certificate is not the saved one: nothing is sent, and the message fails with 证书不匹配 / Certificate mismatch.
-- The file the conversations are kept in is damaged: once the app comes upon the damage, at the start or later, a new file with the messages that can still be read takes its place, and the damaged one stays beside it as `messages.sqlite.damaged`. When it cannot be opened at all, the conversations are empty. While there is no room for the new file, ios-client::REQ-006/AC-05 applies. The devices and the received files are not affected.
+- The file the conversations are kept in is damaged: once the app comes upon the damage, at the start or later, a new file with the messages that can still be read takes its place, and the damaged one stays beside it. When it cannot be opened at all, the conversations are empty. While there is no room for the new file, the messages that can still be read show, and ios-client::REQ-006/AC-05 applies. The devices and the received files are not affected.
 - The file the conversations are kept in is not damaged and cannot be opened: the conversations are empty until it can be, and ios-client::REQ-006/AC-05 applies.
 - The app is closed during a transfer: at the next start the message shows as failed, and a request that had no answer as expired.
 - The app is closed while a picked item is taken from the library: at the next start its message has failed with 传输中断 / Transfer interrupted, and ios-client::REQ-002/AC-14 applies.
@@ -121,7 +121,7 @@ A Transfer app for the iPhone that talks to Transfer on Windows and macOS over t
 
 ## Implementation Decisions
 
-Conversations are kept in the SQLite database `messages.sqlite` in the app's Application Support folder ([ADR-0031](../adr/0031-iphone-messages-in-sqlite.md)). Its table `messages` has one row per message. Times are in seconds since 2001-01-01 00:00 UTC.
+Conversations are kept in an SQLite database in the app's Application Support folder ([ADR-0031](../adr/0031-iphone-messages-in-sqlite.md)). The first is `messages.sqlite`. One that takes the place of a damaged one has the next number, from `messages-2.sqlite` on, and the one with the greatest number is in use. Of the damaged ones, only the one before it is kept. Its table `messages` has one row per message. Times are in seconds since 2001-01-01 00:00 UTC.
 
 | Column | Type | Meaning | In `messages.json` |
 |---|---|---|---|

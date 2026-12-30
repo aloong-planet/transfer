@@ -27,7 +27,7 @@ final class MessageStore {
         case memory
     }
 
-    /// Where the database's file is, for the store that writes it
+    /// Where the database is, for the store that writes it
     private let folder: URL?
     private var database: Database
     private var home: Home
@@ -37,9 +37,9 @@ final class MessageStore {
     private var uncommitted: [(sql: String, values: [Database.Value])] = []
     /// Whether some of `uncommitted` is not in the database
     private(set) var isBehind = false
-    /// The database's file is damaged: the next commit repairs it
-    private var isDamaged = false
-    /// Called when a read finds the file damaged
+    /// The database is damaged: the next commit puts a new one in its place
+    private(set) var isDamaged = false
+    /// Called when a read finds the database damaged
     var onDamage: (() -> Void)?
     private let retriesAfter: Duration
     private var nextTry = ContinuousClock.now
@@ -74,30 +74,35 @@ final class MessageStore {
         return database
     }
 
-    private static func file(in folder: URL) -> URL { folder.appendingPathComponent("messages.sqlite") }
-    /// Where a repaired database is until it is whole
-    private static func repaired(_ file: URL) -> URL { URL(fileURLWithPath: file.path + ".new") }
+    /// No message has this place or a greater one
+    static let unused: Int64 = 1 << 60
+
+    /// The one that takes the place of a damaged database has the next number: nothing is moved, for which a full disk can
+    /// have no room, and which the app closing can cut short
+    private static func file(_ number: Int, in folder: URL) -> URL {
+        folder.appendingPathComponent(number == 1 ? "messages.sqlite" : "messages-\(number).sqlite")
+    }
+
+    /// The numbers of the databases in a folder, the one in use first, which there may not be yet
+    private static func numbers(in folder: URL) throws -> [Int] {
+        let later = try FileManager.default.contentsOfDirectory(atPath: folder.path)
+            .compactMap { $0.wholeMatch(of: #/messages-([0-9]+)\.sqlite/#).flatMap { Int($0.1) } }
+        return (later + [1]).sorted(by: >)
+    }
 
     /// The database in a folder, with what an earlier version kept there. Nil when it cannot be opened, or has no room for
-    /// that. A database so damaged that it does not open is set aside, and a new one begun.
+    /// that. One so damaged that it does not open is replaced.
     private static func opened(in folder: URL) -> (Database, Home)? {
-        let file = file(in: folder)
-        if FileManager.default.fileExists(atPath: file.path) {
-            discard(repaired(file))
-        } else {
-            // The app was closed while a repaired one took its place
-            setAside(file)
-            rename(repaired(file).path, file.path)
-        }
         func open() throws -> (Database, Home) {
-            let opened = try Self.open(file)
+            let numbers = try numbers(in: folder), opened = try Self.open(file(numbers[0], in: folder))
             try takeOver(from: folder, into: opened.0, letsGo: true)
+            // Of the damaged ones the last stays
+            numbers.dropFirst(2).forEach { discard(file($0, in: folder)) }
             return opened
         }
         var opened: (Database, Home)?
         do { opened = try open() } catch {
-            guard (error as? Database.Failure)?.isDamage == true else { return nil }
-            setAside(file)
+            guard (error as? Database.Failure)?.isDamage == true, replace(in: folder) else { return nil }
             opened = try? open()
         }
         guard let (database, home) = opened else { return nil }
@@ -110,19 +115,15 @@ final class MessageStore {
         return (database, home)
     }
 
-    /// Moves a database out of the way, its own file first: a database never meets what is left of another's
-    private static func setAside(_ file: URL) {
-        for end in ["", "-wal", "-shm"] { rename(file.path + end, file.path + ".damaged" + end) }
-    }
-
-    /// Deletes a database that did not get whole
+    /// Deletes a database, its own file last: without the others it is still found
     private static func discard(_ file: URL) {
-        for end in ["", "-journal"] { unlink(file.path + end) }
+        for end in ["-journal", "-wal", "-shm", ""] { unlink(file.path + end) }
     }
 
     private static func open(_ file: URL) throws -> (Database, Home) {
-        do { return (try open(file, alone: false), .shared) } catch let failure as Database.Failure where failure.code & 0xff == SQLITE_IOERR {
-            // One connection alone does without the file there is no room for, and shows what there is
+        do { return (try open(file, alone: false), .shared) } catch let failure as Database.Failure where !failure.isDamage {
+            // One connection alone does without the file that connections share, for which a full disk has no room, and
+            // shows what there is
             return (try open(file, alone: true), .alone)
         }
     }
@@ -151,8 +152,15 @@ final class MessageStore {
     /// read it. False when that changed nothing for the better.
     private func reopen() -> Bool {
         guard let folder, ContinuousClock.now >= nextTry else { return false }
-        nextTry = .now + retriesAfter
-        if isDamaged, !repair(Self.file(in: folder)) { return false }
+        // From its end: a try can take a while
+        defer { nextTry = .now + retriesAfter }
+        if isDamaged {
+            if database.isInTransaction { try? database.run("ROLLBACK") }
+            guard Self.replace(in: folder, database) else {
+                writeAgain()
+                return false
+            }
+        }
         // It locks out every other connection
         if home == .alone { database = Self.empty() }
         if let (database, home) = Self.opened(in: folder) {
@@ -169,68 +177,89 @@ final class MessageStore {
         writeAgain()
     }
 
-    /// Puts a new database in the place of a damaged one, with every row that can still be read. False when it cannot be
-    /// written, as on a full disk.
-    private func repair(_ file: URL) -> Bool {
-        let repaired = Self.repaired(file)
-        if database.isInTransaction { try? database.run("ROLLBACK") }
-        Self.discard(repaired)
+    /// Puts a new database in the place of the damaged one in use, with every row that can still be read. False when that
+    /// cannot be done, as on a full disk: then the damaged one is in use as before.
+    private static func replace(in folder: URL, _ damaged: Database? = nil) -> Bool {
+        let new = folder.appendingPathComponent("messages.new")
+        // Also one that the app was closed over
+        discard(new)
+        defer { discard(new) }
         do {
-            let new = try Database(repaired.path)
-            try new.run("PRAGMA auto_vacuum = INCREMENTAL")
-            try Self.waitForTheDisk(new)
-            try Self.setUp(new)
-            try new.run("BEGIN")
-            try Self.copy(from: database, to: new)
-            try new.run("COMMIT")
-        } catch {
-            Self.discard(repaired)
-            writeAgain()
-            return false
-        }
-        database = Self.empty()
-        Self.setAside(file)
-        rename(repaired.path, file.path)
-        return true
+            let number = try numbers(in: folder)[0]
+            try fill(new, from: damaged ?? Database(file(number, in: folder).path))
+            // In use from here on
+            return renamex_np(new.path, file(number + 1, in: folder).path, UInt32(RENAME_EXCL)) == 0
+        } catch { return false }
+    }
+
+    private static func fill(_ file: URL, from damaged: Database) throws {
+        let new = try Database(file.path)
+        try new.run("PRAGMA auto_vacuum = INCREMENTAL")
+        try waitForTheDisk(new)
+        try setUp(new)
+        try new.run("BEGIN")
+        try copy(from: damaged, to: new)
+        try new.run("COMMIT")
+        // Now, as there may be no room for it when it is opened
+        try new.run("PRAGMA journal_mode = WAL")
     }
 
     /// Copies the rows of a damaged database that can be read, each message to the place it has. Throws when the new one
     /// cannot take them.
     private static func copy(from damaged: Database, to new: Database) throws {
-        /// Copies until a row cannot be read, and returns the last one's key and whether it came to the end
-        func rows(of table: String, _ columns: String, _ rest: String = "", _ places: Int64...) throws -> (last: Int64?, isAll: Bool) {
+        /// Copies rows for as long as they can be read and `goesOn` with them. False when that was not to the end.
+        func rows(
+            of table: String, _ columns: String, _ rest: String = "", _ places: [Int64] = [], while goesOn: (Database.Row) -> Bool = { _ in true }
+        ) throws -> Bool {
             // Not by an index, which can be damaged itself
             let selection = "SELECT \(columns) FROM \(table) NOT INDEXED \(rest)"
             // One with something missing is left out
             let insertion = "INSERT OR IGNORE INTO \(table) (\(columns)) VALUES (\(columns.split(separator: ",").map { _ in "?" }.joined(separator: ", ")))"
-            var (last, failure): (Int64?, Error?) = (nil, nil)
-            let isAll = (try? damaged.run(selection, places.map(Database.Value.integer)) { row in
+            var (isAll, failure): (Bool, Error?) = (true, nil)
+            let isRead: Void? = try? damaged.run(selection, places.map(Database.Value.integer)) { row in
+                guard goesOn(row) else {
+                    isAll = false
+                    return false
+                }
                 do { try new.run(insertion, row.values) } catch { failure = error }
-                last = row.integer(0)
                 return failure == nil
-            }) != nil
+            }
             if let failure { throw failure }
-            return (last, isAll)
+            return isAll && isRead != nil
         }
         func place(_ sql: String, _ values: Int64...) -> Int64? {
             (try? damaged.first(sql, values.map(Database.Value.integer)) { $0.integer(0) }) ?? nil
         }
 
-        let greatest = place("SELECT seq FROM sqlite_sequence WHERE name = 'messages'")
-            ?? place("SELECT place FROM messages NOT INDEXED ORDER BY place DESC LIMIT 1") ?? 0
-        var done: Int64 = 0
+        let greatest = min(unused - 1, max(
+            place("SELECT seq FROM sqlite_sequence WHERE name = 'messages'") ?? 0,
+            place("SELECT place FROM messages NOT INDEXED ORDER BY place DESC LIMIT 1") ?? 0
+        ))
+        // A damaged page can be an older one, whose rows are not in order with the others. Only a greater place leads on,
+        // so that this comes to an end whatever is in the file.
+        var (done, misses): (Int64, Int) = (0, 0)
         while true {
-            let (last, isAll) = try rows(of: "messages", fields, "WHERE place > ? ORDER BY place", done)
-            done = last ?? done
-            if isAll { break }
-            // Over what cannot be read to a row that can, and back from there
-            var (next, probe, step): (Int64?, Int64, Int64) = (nil, done + 1, 1)
-            while next == nil, probe <= greatest {
-                next = place("SELECT place FROM messages NOT INDEXED WHERE place >= ? ORDER BY place LIMIT 1", probe)
-                probe += step
-                step = min(step * 2, 64)
+            let isAll = try rows(of: "messages", fields, "WHERE place > ? ORDER BY place", [done]) { row in
+                guard let place = row.integer(0), place > done, place < unused else { return false }
+                done = place
+                return true
             }
-            _ = try rows(of: "messages", fields, "WHERE place > ? AND place <= ? ORDER BY place DESC", done, next ?? .max)
+            if isAll { break }
+            // Over what cannot be read to a row that can, and back from there. Place by place, which takes some microseconds
+            // for each, until that has been very many.
+            var (next, probe, step): (Int64?, Int64, Int64) = (nil, done, 1)
+            while next == nil, probe < greatest {
+                probe = min(probe + step, greatest)
+                next = place("SELECT place FROM messages NOT INDEXED WHERE place >= ? ORDER BY place LIMIT 1", probe).flatMap { $0 >= probe ? $0 : nil }
+                misses += 1
+                if misses > 10_000 { step *= 2 }
+            }
+            var last = next.map { $0 + 1 } ?? unused
+            _ = try rows(of: "messages", fields, "WHERE place > ? AND place < ? ORDER BY place DESC", [done, last]) { row in
+                guard let place = row.integer(0), place > done, place < last else { return false }
+                last = place
+                return true
+            }
             guard let next else { break }
             done = next
         }
@@ -312,12 +341,23 @@ final class MessageStore {
     /// What `work` gives; nil when it fails
     private func attempt<T>(_ work: (Database) throws -> T) -> T? {
         do { return try work(database) } catch {
-            if (error as? Database.Failure)?.isDamage == true, folder != nil, home != .memory, !isDamaged {
-                isDamaged = true
-                onDamage?()
-            }
+            if (error as? Database.Failure)?.isDamage == true { foundDamage() }
+            // SQLite can take back what was written when it fails to read, too
+            if !uncommitted.isEmpty, !database.isInTransaction { isBehind = true }
             return nil
         }
+    }
+
+    private func foundDamage() {
+        guard home != .memory, !isDamaged else { return }
+        isDamaged = true
+        onDamage?()
+    }
+
+    /// The reader of a snapshot found the database damaged
+    func foundDamage(in snapshot: Snapshot) {
+        // Not one that has been replaced since
+        if snapshot.file == self.snapshot()?.file { foundDamage() }
     }
 
     /// Saves a message, a new one behind all others, and returns the place of a new one; nil when it could not be written
@@ -455,7 +495,10 @@ final class MessageStore {
 
     /// The messages as they were at the last commit, over a connection of its own that another thread can use. Nil when
     /// there cannot be another connection.
-    func snapshot() -> Snapshot? { home == .shared ? folder.map(Self.file).map(Snapshot.init) : nil }
+    func snapshot() -> Snapshot? {
+        guard home == .shared, let folder, let number = try? Self.numbers(in: folder)[0] else { return nil }
+        return Snapshot(file: Self.file(number, in: folder))
+    }
 
     struct Snapshot: Sendable {
         fileprivate let file: URL

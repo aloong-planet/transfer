@@ -18,6 +18,10 @@ final class TestDisk: @unchecked Sendable {
 
     /// Nothing more can be written
     var isFull = false
+    /// What SQLite learns when there is no room for the file that connections share: that depends on how full a disk is
+    var noRoomToShare = SQLITE_IOERR | 19 << 8
+    /// The next read fails
+    var failsToRead = false
     /// The files that hold something a phone losing power would lose
     private(set) var unsynced: Set<String> = []
 
@@ -53,6 +57,14 @@ final class TestDisk: @unchecked Sendable {
                 _ = TestDisk.lock.withLock { under.disk.unsynced.insert(under.name) }
                 return under.methods.xWrite(file, bytes, count, offset)
             }
+            own.pointee.xRead = { file, bytes, count, offset in
+                let under = TestDisk.file(file)
+                guard !under.disk.failsToRead else {
+                    under.disk.failsToRead = false
+                    return SQLITE_IOERR | 1 << 8
+                }
+                return under.methods.xRead(file, bytes, count, offset)
+            }
             own.pointee.xSync = { file, flags in
                 let under = TestDisk.file(file)
                 if flags & 0xf == SQLITE_SYNC_FULL { _ = TestDisk.lock.withLock { under.disk.unsynced.remove(under.name) } }
@@ -62,7 +74,7 @@ final class TestDisk: @unchecked Sendable {
             own.pointee.xShmMap = { file, region, size, extends, mapped in
                 let under = TestDisk.file(file)
                 let code = under.methods.xShmMap(file, region, size, under.disk.isFull ? 0 : extends, mapped)
-                return code == SQLITE_OK && extends != 0 && mapped?.pointee == nil ? SQLITE_IOERR | 19 << 8 : code
+                return code == SQLITE_OK && extends != 0 && mapped?.pointee == nil ? under.disk.noRoomToShare : code
             }
             own.pointee.xClose = { file in
                 let under = TestDisk.file(file)

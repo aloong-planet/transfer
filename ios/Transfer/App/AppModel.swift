@@ -17,7 +17,7 @@ final class AppModel: PeerServerDelegate {
 
     private(set) var devices: [Device] = []
     private var list: MessageList
-    /// Changes whenever a file has arrived, or its sender was removed
+    /// Changes whenever a file has arrived, its sender was removed, or the messages come from another database
     private(set) var arrivals = 0
     /// Message id -> fraction, for the transfers in progress
     private(set) var progress: [UUID: Double] = [:]
@@ -174,20 +174,24 @@ final class AppModel: PeerServerDelegate {
             }
         }
         if keptCancels.count != cancels.count { saveCancels() }
-        // A file that arrived whole stays confirmable to its sender across the restart for its 24 hours; one whose
-        // transfer had not ended counts from this start (transfer-chat::REQ-012/AC-08)
-        let receipts = messages.receipts
-        let restored = KeptReceipt.restored(receipts, at: now)
-        restored.forEach(peerServer.rememberReceipt)
-        if restored != receipts {
-            receipts.forEach(messages.drop)
-            restored.forEach(messages.keep)
-        }
+        takeUpReceipts()
         commit()
         peerServer.delegate = self
         activity.onExpired = { [weak self] in self?.backgroundTimeEnded() }
         notifier.onOpen = { [weak self] in self?.requestedPeer = $0 }
         notifier.start()
+    }
+
+    /// A file that arrived whole stays confirmable to its sender across a restart for its 24 hours; one whose transfer had
+    /// not ended counts from this start (transfer-chat::REQ-012/AC-08). Of those of this run, what is in memory counts.
+    private func takeUpReceipts() {
+        let stored = list.store.receipts, known = peerServer.receipts
+        let restored = KeptReceipt.restored(stored.filter { known[$0.key] == nil }, at: Date())
+        restored.forEach(peerServer.rememberReceipt)
+        let all = restored + known.values
+        guard Set(all) != Set(stored) else { return }
+        stored.forEach(list.store.drop)
+        all.forEach(list.store.keep)
     }
 
     /// Deletes the kept bytes of failed received files that stopped more than 24 hours ago (transfer-chat::REQ-013/AC-01):
@@ -239,9 +243,13 @@ final class AppModel: PeerServerDelegate {
     func receivedFiles(from peer: String?) async -> [ReceivedFile] {
         commit()
         let messages = list.store.snapshot()
-        let files = await Task.detached {
-            messages?.open().map { store in ReceivedFile.list(in: AppFolders.received, arrival: store.arrival) }
-        }.value ?? ReceivedFile.list(in: AppFolders.received, arrival: list.store.arrival)
+        let (found, isDamaged) = await Task.detached { () -> ([ReceivedFile]?, Bool) in
+            guard let store = messages?.open() else { return (nil, false) }
+            return (ReceivedFile.list(in: AppFolders.received, arrival: store.arrival), store.isDamaged)
+        }.value
+        // Once it is repaired, `arrivals` has them read again
+        if isDamaged, let messages { list.store.foundDamage(in: messages) }
+        let files = found ?? ReceivedFile.list(in: AppFolders.received, arrival: list.store.arrival)
         return files.filter { peer == nil || $0.peer == peer }
     }
 
@@ -1148,7 +1156,7 @@ final class AppModel: PeerServerDelegate {
     // MARK: Messages
 
     private func append(_ message: Message) {
-        // One a damaged database could not take in shows once it is repaired
+        // A damaged database cannot take it in before it is repaired
         if !list.append(message) { commit() }
         if openPeer == message.peer { markRead(message.peer) }
         scheduleSave()
@@ -1232,6 +1240,8 @@ final class AppModel: PeerServerDelegate {
         let isKept = list.store.commit()
         guard list.isOutdated else { return isKept }
         list.readAgain()
+        takeUpReceipts()
+        arrivals += 1
         return list.store.commit()
     }
 }
