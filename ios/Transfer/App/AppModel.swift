@@ -834,10 +834,13 @@ final class AppModel: PeerServerDelegate {
         let byPeer = Dictionary(grouping: waitingSends.filter { !flowing.contains($0.key) }, by: \.value.peer)
         for (peer, files) in byPeer where !resumingPeers.contains(peer) && device(peer)?.isOnline == true {
             resumingPeers.insert(peer)
-            let resumed = lanes.resume(to: peer) { [weak self] address in
-                let round = ResumeRound()
-                _ = await results(of: files.map { ($0.key, $0.value) }, atATime: PeerClient.filesAtATime) { id, waiting in
-                    await self?.resumeOne(id, waiting, at: address, round)
+            // They share a link: once the device is found out of reach, each of those left would otherwise try for
+            // `connectTimeout` in its turn
+            let resumed = lanes.resume(to: peer) { [weak self, client] address in
+                await client.linked(to: address, peer) { link in
+                    _ = await results(of: files.map { ($0.key, $0.value) }, atATime: PeerClient.filesAtATime) { id, waiting in
+                        await self?.resumeOne(id, waiting, over: link)
+                    }
                 }
             }
             Task {
@@ -847,16 +850,15 @@ final class AppModel: PeerServerDelegate {
         }
     }
 
-    private func resumeOne(_ id: UUID, _ waiting: WaitingSend, at address: PeerAddress, _ round: ResumeRound) async {
-        guard waitingSends[id] == waiting, !round.isOver, httpServer != nil else { return }
+    private func resumeOne(_ id: UUID, _ waiting: WaitingSend, over link: PeerLink) async {
+        guard waitingSends[id] == waiting, httpServer != nil else { return }
         // A file that can no longer be read fails here, before its receiver is taken back for it
         guard FileManager.default.fileExists(atPath: waiting.url.path) else {
             waitingSends[id] = nil
             return finish(id, .failed(.fileMissing))
         }
-        let target = PeerClient.Target(address: address, fingerprint: waiting.peer, session: waiting.session)
+        let target = PeerClient.Target(link: link, session: waiting.session)
         let held = await client.heldBytes(target, fileId: waiting.fileId, token: waiting.token)
-        if held == .unreachable { round.isOver = true }
         guard waitingSends[id] == waiting else { return }
         let offset: Int64
         switch held.step {
@@ -931,11 +933,10 @@ final class AppModel: PeerServerDelegate {
         for (key, cancel) in keptCancels where cancel.direction == .sent && !telling.contains(key) {
             guard let device = device(cancel.peer), device.isOnline else { continue }
             telling.insert(key)
-            let target = PeerClient.Target(
-                address: PeerAddress(host: device.address, port: device.port), fingerprint: cancel.peer, session: cancel.sessionId
-            )
             Task {
-                let answer = await client.cancel(target, fileId: cancel.fileId, token: cancel.token)
+                let answer = await client.linked(to: PeerAddress(host: device.address, port: device.port), cancel.peer) { link in
+                    await client.cancel(.init(link: link, session: cancel.sessionId), fileId: cancel.fileId, token: cancel.token)
+                }
                 telling.remove(key)
                 if answer.isTold, keptCancels[key] == cancel {
                     keptCancels[key] = nil
@@ -1199,14 +1200,6 @@ final class Slots {
         // The place goes to the next in line
         if !first.isEmpty { first.removeFirst().resume() } else if !rest.isEmpty { rest.removeFirst().resume() } else { free += 1 }
     }
-}
-
-/// One look at the waiting files of a device. It is over once the device is found out of reach: each of the files left
-/// would otherwise try for `connectTimeout` in its turn.
-@MainActor
-private final class ResumeRound {
-    nonisolated init() {}
-    var isOver = false
 }
 
 /// Where a waiting sent file goes on: its receiver's transfer, its file and its token there

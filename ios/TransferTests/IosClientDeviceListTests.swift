@@ -104,24 +104,57 @@ extension WholeApp {
             let identity = try Identity.loadOrCreate(
                 tag: Data("com.aloongplanet.transfer.ios.tests.stub-receiver".utf8), label: "Transfer test stub receiver"
             )
-            let gate = Gate()
-            let server = HTTPServer(identity: identity.secIdentity) { _ in
-                await gate.pass()
+            var (came, now, most) = (0, 0, 0)
+            let server = HTTPServer(identity: identity.secIdentity) { @MainActor _ in
+                came += 1
+                now += 1
+                most = max(most, now)
+                try? await Task.sleep(for: .milliseconds(100))
+                now -= 1
                 return HTTPResponse(status: 200)
             }
             let port = try await server.start(port: 54_617)
             defer { server.stop() }
             // One certificate goes by many spellings of its fingerprint
             let plain = Fingerprint.normalized(identity.fingerprint)
-            let saved = (0..<40).map { Device(fingerprint: plain + String(repeating: ":", count: $0), name: "\($0)", address: "127.0.0.1", port: port) }
+            let saved = [plain.lowercased(), plain.uppercased()].flatMap { spelling in
+                (0..<60).map { spelling + String(repeating: ":", count: $0) }
+            }.map { Device(fingerprint: $0, name: $0, address: "127.0.0.1", port: port) }
             try await withSaved(saved) { model in
-                try await until("the first ones") { gate.came >= 32 }
-                try await Task.sleep(for: .milliseconds(300))
-                #expect(gate.came == 32)
+                try await until("the first ones") { came >= 20 }
                 model.enterBackground()
-                try await Task.sleep(for: .milliseconds(500))
-                #expect(gate.came == 32)
-                gate.open()
+                let before = came
+                try await Task.sleep(for: .milliseconds(800))
+                #expect(most <= 32)
+                // Those on their way at the time can still come; the others would all have by now
+                #expect(came <= before + 32)
+                #expect(came < saved.count)
+            }
+        }
+
+        // ios-client::REQ-001/AC-04: a device that is there is asked again while the many that do not answer still take
+        // their turns
+        @Test func aDeviceThatIsThereDoesNotWaitForThoseThatAreNot() async throws {
+            let identity = try Identity.loadOrCreate(tag: Data("com.aloongplanet.transfer.ios.tests.other".utf8), label: "Transfer test other")
+            var asked = 0
+            let silent = HTTPServer(identity: identity.secIdentity) { @MainActor _ in
+                asked += 1
+                try? await Task.sleep(for: .seconds(30))
+                return HTTPResponse(status: 200)
+            }
+            let port = try await silent.start(port: 54_617)
+            defer { silent.stop() }
+            let stub = try StubReceiver(statesMarker: true)
+            var there = device(stub.selfInfo.fingerprint, ago: 1)
+            there.port = try await stub.start()
+            defer { stub.stop() }
+            // One certificate goes by many spellings of its fingerprint
+            let others = (0..<200).map { identity.fingerprint + String(repeating: ":", count: $0) }
+                .map { Device(fingerprint: $0, name: $0, address: "127.0.0.1", port: port) }
+            try await withSaved([there] + others) { _ in
+                try await until("the first time") { stub.registrations == 1 }
+                try await until("the second time") { stub.registrations == 2 }
+                #expect(asked < others.count)
             }
         }
 

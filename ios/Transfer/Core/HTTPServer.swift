@@ -274,6 +274,8 @@ final class HTTPStream: @unchecked Sendable {
     fileprivate var deadline: DispatchTime?
     /// Called whenever bytes arrive
     var onBytes: (() -> Void)?
+    /// What was waited for before the next answer was
+    private var ahead: Task<Bool, Error>?
     private static let maxHead = 16 * 1024
 
     init(_ connection: NWConnection, _ bodies: BodyReading) {
@@ -281,9 +283,22 @@ final class HTTPStream: @unchecked Sendable {
         self.bodies = bodies
     }
 
+    /// Begins to wait for the next answer before there is a request for it, which shows when the peer closes the connection
+    /// meanwhile: `came` is called once anything has come, or nothing will. All that came before has to be read.
+    func readAhead(_ came: @escaping @Sendable () -> Void) {
+        ahead = Task {
+            defer { came() }
+            return try await fill(idle: nil, upTo: Self.maxHead)
+        }
+    }
+
     /// The next head, its first line apart from its fields, whose names are in lower case; nil when the peer has closed the
     /// connection
     private func nextHead() async throws -> (start: String, headers: [String: String])? {
+        if let ahead {
+            self.ahead = nil
+            guard try await ahead.value else { return nil }
+        }
         var head: Data?
         while head == nil {
             if let end = buffer.range(of: Data("\r\n\r\n".utf8), in: used..<buffer.count) {
@@ -503,7 +518,7 @@ final class HTTPBody: @unchecked Sendable {
             guard needed <= limit else { throw HTTPError.tooLarge }
             if needed > room {
                 // No more than a small body may have, until it is larger: a small one is always read
-                let most = needed > LocalSend.maxSmallBody ? limit : min(limit, LocalSend.maxSmallBody)
+                let most = min(declaredLength.map(Int.init) ?? limit, needed > LocalSend.maxSmallBody ? limit : LocalSend.maxSmallBody)
                 room = min(most, max(needed, 2 * room))
                 if room > LocalSend.maxSmallBody {
                     try stream.bodies.take(room - taken)

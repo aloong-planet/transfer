@@ -8,7 +8,8 @@ import Testing
 ///
 /// Not covered: the limit on the announcements answered at the same time, which nothing shows from outside, and that the
 /// app goes on answering the user while a request of 30,000 files comes in or ends: a time that depends on the machine.
-/// Measure that again when the way messages are held changes.
+/// Measure that again when the way messages are held changes. How many files iOS lets the app have open on a phone, which
+/// starts it with fewer than the simulator does.
 struct PeerReadingTests {
     private func device(_ fields: String) throws -> DeviceInfo {
         try JSONDecoder().decode(DeviceInfo.self, from: Data(#"{"alias":"A","fingerprint":"F",\#(fields)}"#.utf8))
@@ -92,8 +93,12 @@ struct PeerReadingTests {
 
     // discovery::REQ-005/AC-05: with their connections, the app has room for the files it writes
     @Test func theAppCanHaveAsManyFilesOpenAsItsConnectionsNeed() {
-        #expect(OpenFiles.connections(upTo: LocalSend.maxConnections) == LocalSend.maxConnections)
+        // As iOS starts an app
         var limit = rlimit()
+        getrlimit(RLIMIT_NOFILE, &limit)
+        limit.rlim_cur = 256
+        setrlimit(RLIMIT_NOFILE, &limit)
+        #expect(OpenFiles.connections(upTo: LocalSend.maxConnections) == LocalSend.maxConnections)
         getrlimit(RLIMIT_NOFILE, &limit)
         #expect(limit.rlim_cur > LocalSend.maxConnections + 256)
     }
@@ -213,8 +218,9 @@ struct PeerConnectionLimitTests {
         let stub = try StubReceiver(statesMarker: true)
         let routes = PeerServer(receiveDirectory: FileManager.default.temporaryDirectory)
         routes.delegate = stub
-        let together = 200_000
-        try await withServer(bodies: BodyReading(time: 1, together: together), answer: { await routes.handle($0) }) { address, _ in
+        // Room for one of the requests below and not for two
+        let bodies = BodyReading(time: 3, together: 200_000)
+        try await withServer(bodies: bodies, answer: { await routes.handle($0) }) { address, _ in
             func post(_ path: String, _ length: Int, _ sent: Int) -> (NWConnection, String) {
                 let head = "POST \(path) HTTP/1.1\r\nContent-Length: \(length)\r\n\r\n"
                 return (rawConnection(to: address.port), head + String(repeating: " ", count: sent))
@@ -227,12 +233,22 @@ struct PeerConnectionLimitTests {
             // The first takes most of the memory there is for all of them, and never ends
             let slow = post(LocalSend.prepareUpload, 150_000, 140_000)
             async let late = status(slow)
-            try await Task.sleep(for: .milliseconds(300))
+            try await until("the slow one") {
+                let isFree = (try? bodies.take(100_000)) != nil
+                if isFree { bodies.give(100_000) }
+                return !isFree
+            }
             #expect(await status(post(LocalSend.prepareUpload, 150_000, 150_000)) == "503")
             #expect(await status(post(LocalSend.register, LocalSend.maxSmallBody, LocalSend.maxSmallBody)) == "400")
             #expect(await late == "408")
-            // What it took is there again: the list is read, and is none
-            #expect(await status(post(LocalSend.prepareUpload, 150_000, 150_000)) == "400")
+            // What it took is there again: the list is read, and is none. It takes no more than its length, also when it
+            // comes in pieces.
+            let (connection, start) = post(LocalSend.prepareUpload, 150_000, 70_000)
+            for piece in [start, String(repeating: " ", count: 65_000)] {
+                try await connection.write(Data(piece.utf8))
+                try await Task.sleep(for: .milliseconds(100))
+            }
+            #expect(await status((connection, String(repeating: " ", count: 15_000))) == "400")
         }
     }
 
@@ -262,24 +278,6 @@ struct PeerConnectionLimitTests {
     }
 
     private let own = DeviceInfo(alias: "Client", fingerprint: "AA:BB", port: 2, protocol: "https")
-
-    /// A peer that answers every connection with what a test writes on it, as no server of this app would
-    private func withRawPeer(
-        _ answer: @escaping @Sendable (NWConnection) async throws -> Void, _ body: (PeerAddress, String) async throws -> Void
-    ) async throws {
-        let identity = try Identity.loadOrCreate()
-        let tls = NWProtocolTLS.Options()
-        sec_protocol_options_set_local_identity(tls.securityProtocolOptions, try #require(sec_identity_create(identity.secIdentity)))
-        let listener = try NWListener(using: NWParameters(tls: tls, tcp: .init()), on: 54_717)
-        listener.newConnectionHandler = { connection in
-            connection.start(queue: .global())
-            Task { try? await answer(connection) }
-        }
-        listener.start(queue: .global())
-        defer { listener.cancel() }
-        try await until("the listener") { listener.state == .ready }
-        try await body(PeerAddress(host: "127.0.0.1", port: 54_717), identity.fingerprint)
-    }
 
     private nonisolated static let described = Data(#"{"alias":"A","fingerprint":"AA"}"#.utf8)
 
@@ -311,10 +309,13 @@ struct PeerConnectionLimitTests {
     func anAnswerIsReadHoweverItsEndIsTold(_ answer: String) async throws {
         let text = answer.replacingOccurrences(of: "BODY", with: String(decoding: Self.described, as: UTF8.self))
         try await withRawPeer({ connection in
+            // Closed with something unread, the connection would break
+            try await HTTPStream(connection, BodyReading()).nextRequest(remoteIP: "")?.body.drain()
             // In two pieces, the first ending within the head
             try await connection.write(Data(text.utf8.prefix(20)))
             try await Task.sleep(for: .milliseconds(30))
-            connection.send(content: Data(text.utf8.dropFirst(20)), contentContext: .finalMessage, completion: .idempotent)
+            try await connection.write(Data(text.utf8.dropFirst(20)))
+            connection.cancel()
         }) { address, fingerprint in
             let info = try await PeerClient().register(at: address, fingerprint: fingerprint, as: own)
             #expect(info.alias == "A")
@@ -342,6 +343,34 @@ struct PeerConnectionLimitTests {
         }
     }
 
+    /// A peer may close a connection between two requests without having said so; one that refuses a file may do so even as
+    /// the next one goes out
+    @Test(arguments: [LocalSend.prepareUpload, LocalSend.upload])
+    func aConnectionThePeerClosesTakesNoOtherFileWithIt(after last: String) async throws {
+        let isUpload = last == LocalSend.upload
+        let answer = PrepareUploadResponse(sessionId: "s", files: Dictionary(uniqueKeysWithValues: (0..<12).map { ("\($0)", "token") }))
+        try await withRawPeer({ connection in
+            let stream = HTTPStream(connection, BodyReading())
+            while let request = try await stream.nextRequest(remoteIP: "") {
+                try await request.body.drain()
+                let refuses = isUpload && request.query["fileId"] == "0"
+                try await stream.send(
+                    request.path == LocalSend.prepareUpload ? .json(answer) : HTTPResponse(status: refuses ? 500 : 200)
+                )
+                if refuses { _ = try await stream.nextRequest(remoteIP: "") }
+                if refuses || !isUpload && request.path == last { return connection.cancel() }
+            }
+        }) { address, fingerprint in
+            let files = try (0..<12).map { OutgoingFile(id: "\($0)", url: try OutgoingFiles.create(named: "f", Data(count: 1000))) }
+            let result = try await PeerClient().sendFiles(
+                files, to: address, fingerprint: fingerprint, as: own, accepted: { _ in try? await Task.sleep(for: .milliseconds(200)) }
+            ) { _, _ in }
+            var failed: [String: FileOutcome] = [:]
+            if case .stopped(_, let ends) = result { failed = ends.mapValues(\.outcome).filter { $0.value != .done } }
+            #expect(failed == (isUpload ? ["0": .failed(.peerError)] : [:]))
+        }
+    }
+
     /// The certificate is looked at on every connection, also on one to a peer that was the right one before
     @Test func anotherPeerAtTheSameAddressIsRefused() async throws {
         for expected in [true, false] {
@@ -359,10 +388,12 @@ struct PeerConnectionLimitTests {
         }
     }
 
-    // ios-client::REQ-001/AC-04: a device whose answer never ends keeps the phone no longer than one that does not answer
-    @Test func aDeviceThatAnswersBitByBitCountsAsNotThere() async throws {
+    // ios-client::REQ-001/AC-04: a device whose answer never ends keeps the phone no longer than one that does not answer,
+    // also when it leaves open where that end is
+    @Test(arguments: ["Content-Length: 60000\r\n", ""])
+    func aDeviceThatAnswersBitByBitCountsAsNotThere(_ length: String) async throws {
         try await withRawPeer({ connection in
-            try await connection.write(Data("HTTP/1.1 200 OK\r\nContent-Length: 60000\r\n\r\n".utf8))
+            try await connection.write(Data("HTTP/1.1 200 OK\r\n\(length)\r\n".utf8) + Self.described)
             for _ in 0..<50 {
                 try await connection.write(Data(" ".utf8))
                 try await Task.sleep(for: .milliseconds(200))
@@ -381,6 +412,34 @@ struct PeerConnectionLimitTests {
             let connection = HTTPConnection(to: address, expecting: fingerprint)
             let answer = try await connection.run("POST", "/", .file(url, from: 0, count: 60_000_000), within: .silence(5))
             #expect(answer.status == 403)
+        }
+    }
+
+    // ADR-0020: the limit is on the time without a byte, however long the whole file takes
+    @Test func aFileThePeerTakesInPartsArrives() async throws {
+        // More than the 15 MB or so that are on their way on this machine while the peer takes none
+        let part = 1 << 24, count = Int64(4 * part - 1)
+        let url = try OutgoingFiles.create(named: "large") {
+            try Data().write(to: $0)
+            let file = try FileHandle(forWritingTo: $0)
+            try file.truncate(atOffset: UInt64(count))
+            try file.close()
+        }
+        try await withRawPeer({ connection in
+            let stream = HTTPStream(connection, BodyReading())
+            let body = try await stream.nextRequest(remoteIP: "")?.body
+            var taken = 0
+            while let piece = try await body?.next() {
+                taken += piece.count
+                if taken / part > (taken - piece.count) / part { try await Task.sleep(for: .seconds(1)) }
+            }
+            try await stream.send(HTTPResponse(status: 200))
+        }) { address, fingerprint in
+            let connection = HTTPConnection(to: address, expecting: fingerprint), start = ContinuousClock.now
+            let answer = try await connection.run("POST", "/", .file(url, from: 0, count: count), within: .silence(2))
+            #expect(answer.status == 200)
+            #expect(start.duration(to: .now) > .seconds(3))
+            connection.close()
         }
     }
 
@@ -476,8 +535,10 @@ struct PeerConnectionLimitTests {
             await #expect(throws: SendFailure.network) {
                 try await client.sendFiles([file], to: address, fingerprint: fingerprint, as: own) { _, _ in }
             }
-            let target = PeerClient.Target(address: address, fingerprint: fingerprint, session: "s")
-            #expect(await client.sendRest(of: file.url, target, fileId: "f", token: "t", from: 0) { _ in } == .waiting)
+            let outcome = await client.linked(to: address, fingerprint) {
+                await client.sendRest(of: file.url, .init(link: $0, session: "s"), fileId: "f", token: "t", from: 0) { _ in }
+            }
+            #expect(outcome == .waiting)
         }
     }
 }

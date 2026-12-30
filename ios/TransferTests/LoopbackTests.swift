@@ -680,8 +680,9 @@ final class LoopbackTests: PeerServerDelegate {
             // end of it
             try await until("the receiver's end of the cut upload") { uploadsAnswered == 1 }
             idleOut()
-            let target = PeerClient.Target(address: address, fingerprint: fingerprint, session: session)
-            let held = await client.heldBytes(target, fileId: "waits.bin", token: stopped.token)
+            let held = await client.linked(to: address, fingerprint) {
+                await client.heldBytes(.init(link: $0, session: session), fileId: "waits.bin", token: stopped.token)
+            }
             guard case .held(let offset) = held else {
                 Issue.record("not held: \(held)")
                 return
@@ -689,8 +690,10 @@ final class LoopbackTests: PeerServerDelegate {
             try #require(offset > 0)
             progress = []
             let fractions = Fractions()
-            let outcome = await client.sendRest(of: outgoing.url, target, fileId: "waits.bin", token: stopped.token, from: offset) {
-                fractions.add($0)
+            let outcome = await client.linked(to: address, fingerprint) {
+                await client.sendRest(
+                    of: outgoing.url, .init(link: $0, session: session), fileId: "waits.bin", token: stopped.token, from: offset
+                ) { fractions.add($0) }
             }
             #expect(outcome == .done)
             #expect(try Data(contentsOf: #require(received["waits.bin"])) == data)
@@ -705,10 +708,12 @@ final class LoopbackTests: PeerServerDelegate {
     // transfer-chat::REQ-012/AC-06, AC-07 on the phone as sender: the receiver's answers end a waiting file
     @Test func theReceiversAnswerAboutAWaitingFile() async throws {
         try await withServer { address, fingerprint in
-            let target = PeerClient.Target(address: address, fingerprint: fingerprint, session: "unknown")
-            #expect(await client.heldBytes(target, fileId: "f", token: "t") == .status(404))
-            let away = PeerClient.Target(address: PeerAddress(host: "127.0.0.1", port: 1), fingerprint: fingerprint, session: "s")
-            #expect(await client.heldBytes(away, fileId: "f", token: "t") == .unreachable)
+            for (place, answer) in [(address, HeldAnswer.status(404)), (PeerAddress(host: "127.0.0.1", port: 1), .unreachable)] {
+                let held = await client.linked(to: place, fingerprint) {
+                    await client.heldBytes(.init(link: $0, session: "unknown"), fileId: "f", token: "t")
+                }
+                #expect(held == answer)
+            }
         }
     }
 

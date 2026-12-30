@@ -90,7 +90,7 @@ enum CancelAnswer: Equatable, Sendable {
 
 /// The connections to a peer for one piece of work, such as a send of files. A request goes out on one an earlier request
 /// is done with, or on a new one.
-private final class PeerLink: @unchecked Sendable {
+final class PeerLink: @unchecked Sendable {
     private let address: PeerAddress
     private let fingerprint: String?
     private var free: [HTTPConnection] = []
@@ -102,7 +102,7 @@ private final class PeerLink: @unchecked Sendable {
     private let lock = NSLock()
     private let isOnLAN: @Sendable () -> Bool
 
-    init(to address: PeerAddress, expecting fingerprint: String?, isOnLAN: @escaping @Sendable () -> Bool) {
+    fileprivate init(to address: PeerAddress, expecting fingerprint: String?, isOnLAN: @escaping @Sendable () -> Bool) {
         self.address = address
         self.fingerprint = fingerprint
         self.isOnLAN = isOnLAN
@@ -110,10 +110,10 @@ private final class PeerLink: @unchecked Sendable {
 
     /// Throws a SendFailure. After as many broken connections in a row as files go at a time, the requests that have not
     /// begun fail like them, without a try of their own (transfer-chat::REQ-018/AC-05).
-    func run(_ request: (HTTPConnection) async throws -> HTTPAnswer) async throws -> HTTPAnswer {
+    fileprivate func run(_ request: (HTTPConnection) async throws -> HTTPAnswer) async throws -> HTTPAnswer {
         let connection = try lock.withLock {
             if let failure { throw failure }
-            let connection = free.popLast() ?? HTTPConnection(to: address, expecting: fingerprint)
+            let connection = resting() ?? HTTPConnection(to: address, expecting: fingerprint)
             busy[ObjectIdentifier(connection)] = connection
             return connection
         }
@@ -144,8 +144,17 @@ private final class PeerLink: @unchecked Sendable {
         }
     }
 
+    /// One an earlier request is done with, and the peer has not closed since
+    private func resting() -> HTTPConnection? {
+        while let connection = free.popLast() {
+            if connection.isFree { return connection }
+            connection.close()
+        }
+        return nil
+    }
+
     /// Ends the requests under way, and makes no more
-    func end(_ cause: SendFailure) {
+    fileprivate func end(_ cause: SendFailure) {
         let open = lock.withLock {
             failure = failure ?? cause
             defer { free = [] }
@@ -175,9 +184,9 @@ final class PeerClient: @unchecked Sendable {
     }
 
     /// Gives `work` a link of its own, which ends with it
-    private func linked<T>(
+    func linked<T>(
         to address: PeerAddress, _ fingerprint: String?, _ work: (PeerLink) async throws -> T
-    ) async throws -> T {
+    ) async rethrows -> T {
         let link = PeerLink(to: address, expecting: fingerprint, isOnLAN: isOnLAN)
         lock.withLock { links[ObjectIdentifier(link)] = link }
         defer {
@@ -288,8 +297,7 @@ final class PeerClient: @unchecked Sendable {
 
     /// Where a file of an accepted send goes
     struct Target: Sendable {
-        let address: PeerAddress
-        let fingerprint: String
+        let link: PeerLink
         let session: String
     }
 
@@ -309,10 +317,8 @@ final class PeerClient: @unchecked Sendable {
 
     /// Nil when the receiver could not be reached
     private func ask(_ method: String, _ target: Target, _ fileId: String, _ token: String) async -> HTTPAnswer? {
-        try? await linked(to: target.address, target.fingerprint) { link in
-            try await link.run {
-                try await $0.run(method, Self.path(session: target.session, fileId, token), within: .total(LocalSend.connectTimeout))
-            }
+        try? await target.link.run {
+            try await $0.run(method, Self.path(session: target.session, fileId, token), within: .total(LocalSend.connectTimeout))
         }
     }
 
@@ -330,11 +336,7 @@ final class PeerClient: @unchecked Sendable {
         of url: URL, _ target: Target, fileId: String, token: String, from offset: Int64,
         progress: @escaping @Sendable (Double) -> Void
     ) async -> FileOutcome {
-        let path = Self.path(session: target.session, fileId, token)
-        let outcome = try? await linked(to: target.address, target.fingerprint) {
-            await outcome(url, path, $0, offset: offset, progress)
-        }
-        return outcome ?? .waiting
+        await outcome(url, Self.path(session: target.session, fileId, token), target.link, offset: offset, progress)
     }
 
     /// How a file sent to a receiver that does not resume ended: a broken upload fails it (transfer-chat::REQ-015)

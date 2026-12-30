@@ -46,7 +46,7 @@ final class HTTPConnection: @unchecked Sendable {
 
     /// The fingerprint of the certificate the peer presented
     var fingerprint: String? { certificate.seen }
-    /// Whether another request can be made. A connection of which this is not so any more is closed.
+    /// Whether another request can be made
     var isFree: Bool { lock.withLock { free && cause == nil } }
 
     /// With no fingerprint expected, any certificate is taken
@@ -96,7 +96,14 @@ final class HTTPConnection: @unchecked Sendable {
                 defer { sending.cancel() }
                 // Read while the body still goes out: a peer that refuses it can answer before its end
                 let answer = try await stream.answer(toHead: method == "HEAD", upTo: maxAnswer)
-                lock.withLock { free = sent && answer.keepsConnection }
+                let (stays, cause) = lock.withLock {
+                    // A peer that refused the request can close the connection without having said so
+                    free = sent && answer.keepsConnection && (200..<300).contains(answer.status)
+                    return (free, self.cause)
+                }
+                // One whose end is that of the connection looks whole also when it was ended from here
+                if let cause, !answer.keepsConnection { throw cause }
+                if stays { stream.readAhead { [weak self] in self?.lock.withLock { self?.free = false } } }
                 return answer
             } catch { throw failure(error) }
         } onCancel: { end(.network) }

@@ -38,6 +38,8 @@ final class StubReceiver: PeerServerDelegate {
     private(set) var events: [String] = []
     /// How the files that failed here failed, in order
     private(set) var failures: [ReceiveFailure] = []
+    /// The times a device registered with it
+    private(set) var registrations = 0
     /// The cancels of waiting files that reached it (DELETE upload)
     private(set) var deletes = 0
     private var textWaiters: [() -> Void] = []
@@ -145,7 +147,7 @@ final class StubReceiver: PeerServerDelegate {
         events.append("upload")
     }
 
-    func peerRegistered(_ info: DeviceInfo, address: String) {}
+    func peerRegistered(_ info: DeviceInfo, address: String) { registrations += 1 }
     func textReceived(_ text: String, from info: DeviceInfo) {
         texts.append(text)
         events.append("text")
@@ -216,6 +218,29 @@ func withApp(
     let peer = try await model.addDevice(#require(HostInput("127.0.0.1:\(port)")))
     defer { if let device = model.device(peer) { model.removeDevice(device) } }
     try await body(model, stub, peer)
+}
+
+/// A peer that answers every connection with what a test writes on it, as no server of this app would. Its certificate is
+/// that of the stand-in receiver, not the app's own.
+@MainActor
+func withRawPeer(
+    _ answer: @escaping @Sendable (NWConnection) async throws -> Void, _ body: (PeerAddress, String) async throws -> Void
+) async throws {
+    let identity = try Identity.loadOrCreate(
+        tag: Data("com.aloongplanet.transfer.ios.tests.stub-receiver".utf8), label: "Transfer test stub receiver"
+    )
+    let tls = NWProtocolTLS.Options()
+    sec_protocol_options_set_local_identity(tls.securityProtocolOptions, try #require(sec_identity_create(identity.secIdentity)))
+    // Any port: that of the test before can still be taken
+    let listener = try NWListener(using: NWParameters(tls: tls, tcp: .init()), on: .any)
+    listener.newConnectionHandler = { connection in
+        connection.start(queue: .global())
+        Task { try? await answer(connection) }
+    }
+    listener.start(queue: .global())
+    defer { listener.cancel() }
+    try await until("the listener") { listener.state == .ready }
+    try await body(PeerAddress(host: "127.0.0.1", port: Int(try #require(listener.port).rawValue)), identity.fingerprint)
 }
 
 /// Accepts any certificate, for requests a test makes by hand
