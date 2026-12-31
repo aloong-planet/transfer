@@ -38,7 +38,7 @@ The thresholds are unchanged. With the sender's or the receiver's activity mark 
 
 ## Later still: the resume tests
 
-`src/main/transfer/resume.integration.test.ts` stayed red now and then, a different case each time. Four causes, all in the test:
+`src/main/transfer/resume.integration.test.ts` stayed red now and then, a different case each time. Four causes, all in the test (the first one led to a fault in the app that shows the same way, see [idle-timeout-kills-long-transfer.md](idle-timeout-kills-long-transfer.md)):
 
 | Symptom | What happened | What was done |
 |---|---|---|

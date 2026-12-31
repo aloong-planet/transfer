@@ -47,3 +47,25 @@
 `src/main/transfer/session-idle.test.ts` 三条:传输体长于阈值仍要收完、幂等重传丢弃期间不连坐、**以及反向那条**——真的没有字节流动时会话仍必须被清理(少了它,"修好误判"很容易滑成"把闸拆了",而两者在正向用例上表现完全一样)。
 
 配套的还有 `protocol.test.ts` 里两端阈值的序关系护栏。三条都做过变异检验。
+
+## Later: the time after the last byte
+
+The bytes refresh the timer while they flow. After the last one has come the receiver still writes what it has in memory, closes the file, quarantines it and gives it its name, and that time counted as idle too. It is milliseconds on a local disk; in a receive folder on a slow network drive it can pass 30 seconds (reasoned, not measured on one).
+
+| Transfer | What happened then |
+|---|---|
+| Desktop, the sender resumes | The transfer went waiting, the file landed all the same and the upload answered 200: the sender showed it as delivered, the receiver as waiting. A day later the receiver showed it as interrupted **and deleted the whole file**. |
+| Desktop, the sender does not resume | The file was deleted while it was being put in place, or right after: in the second case the sender had its 200. |
+| Desktop, the sender asks how much is held meanwhile | The answer was 0 bytes, so it sent everything again beside the file being put in place. |
+| iPhone | Everything is local there, but the app can leave the network in that moment. The whole file was deleted while the transfer waited with the count of bytes of an earlier stop. The sender went on from that count, and the file came out **with zeros up to there, its checksum fulfilled**, since the checksum goes on in memory from the bytes that had once been written. |
+
+It came to light while the flaky resume tests were taken apart ([test-timing-under-load.md](test-timing-under-load.md)): a red case showed `waiting` for a file that had been sent whole. That red was the test's own clock; the question whether it could happen with the real one was worth asking separately.
+
+What was done: on the desktop a file whose request has come whole keeps its transfer from going idle until it is in place, and its sender asking meanwhile is told to ask again. On the iPhone such a file is received although its transfer waits. A file that cannot be stored while its transfer waits starts from zero, on both: the desktop still remembered the name it had let go, and could later replace or delete another file that had it by then.
+
+Two traps in the first attempt, both found by an independent review:
+
+- **A stream's `'end'` is not when the last byte came.** It fires once the reader has taken everything, so a disk that stands still while opening the file or writing its tail was not covered. `IncomingMessage.complete` says that the request has come whole, as far as it has been taken off the connection: with nothing being written, that is some 130 KB. A larger file, or one whose sender closes the connection (Transfer's does after 45 s), is given up at those two steps as one whose connection breaks, and both sides say so.
+- **Destroying such a request without an error leaves `pipeline()` waiting for ever** (seen on Node 22.16 and 26.13): complete but not read to its end, it counts neither as ended nor as broken. The bytes held were then never given up, and every question about the file, its cancel included, went unanswered. The request is now destroyed with an error.
+
+Not caught before, because the tests here move only the time *between* bytes. `resume.integration.test.ts` now lets the disk stand still at each step from opening the file to renaming it, with the reverse beside it: a sender that has sent every byte but keeps its request open still goes idle.

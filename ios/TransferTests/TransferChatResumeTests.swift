@@ -138,6 +138,19 @@ extension WholeApp {
             }
         }
 
+        // ios-client::REQ-011/AC-03: a file that proves whole after its transfer went waiting shows as received
+        @Test func aWaitingReceiveThatProvesWholeIsReceived() async throws {
+            try await withWaitingReceive { model, _, answer, data, received in
+                let url = AppFolders.received.appendingPathComponent("\(UUID().uuidString).bin")
+                try data.write(to: url)
+                model.fileReceived(session: answer.sessionId, fileId: "f", at: url)
+                #expect(received()?.status == .done)
+                #expect(received()?.fileURL?.lastPathComponent == url.lastPathComponent)
+                #expect(received()?.partialPath == nil)
+                #expect(received()?.stoppedAt == nil)
+            }
+        }
+
         // transfer-chat::REQ-008/AC-05 on the phone as receiver: the waiting file grew at its sender; it shows that its
         // check failed
         @Test func aWaitingReceiveThatGrewFailsItsCheck() async throws {

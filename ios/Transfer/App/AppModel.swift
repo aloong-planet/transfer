@@ -1055,9 +1055,12 @@ final class AppModel: PeerServerDelegate {
     }
 
     func fileReceived(session: String, fileId: String, at url: URL) {
-        guard let id = receiving.removeValue(forKey: "\(session)/\(fileId)") else { return }
+        let key = "\(session)/\(fileId)"
+        // One whose transfer went waiting while it was being completed waits here
+        guard let id = receiving.removeValue(forKey: key) ?? waitingReceives.removeValue(forKey: key) else { return }
         update(id) { message in
             message.partialPath = nil
+            message.stoppedAt = nil
             guard case .file(_, let size, _) = message.content else { return }
             // The name on disk can differ, when the sender's was taken
             message.content = .file(name: url.lastPathComponent, size: size, path: url.lastPathComponent)

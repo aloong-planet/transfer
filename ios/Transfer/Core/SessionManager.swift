@@ -213,9 +213,11 @@ struct SessionManager {
         if waiting[id]?.partials[fileId]?.url == held.url { waiting[id]?.partials[fileId] = held }
     }
 
-    /// Forgets the bytes held for a file of the current transfer; the caller deletes them
+    /// Forgets the bytes held for a file of a transfer that is current or waits; the caller deletes them. Remembered still,
+    /// the file would go on from them with nothing in their place, and its checksum, which goes on too, would not tell.
     mutating func dropPartial(_ id: String, fileId: String) {
         if active(id) != nil { session?.partials[fileId] = nil }
+        waiting[id]?.partials[fileId] = nil
     }
 
     /// Whether the bytes held for a file outlive a broken request: its transfer resumes and is current or waiting. A
@@ -225,13 +227,23 @@ struct SessionManager {
         return current.resumable && current.partials[fileId] != nil
     }
 
-    /// Records a file that is in place. False when the session ended while the file was being written.
+    /// Records a file that is in place, also when its transfer went waiting after the file's last bytes had come (the
+    /// app left the network): the other files of that transfer wait on. False when the transfer ended meanwhile, or the
+    /// file was cancelled.
     mutating func markReceived(_ id: String, fileId: String, now: Date) -> Bool {
+        if let token = waiting[id]?.tokens[fileId], waiting[id]?.missing.contains(fileId) == true {
+            change(KeptReceipt(
+                sessionId: id, fileId: fileId, token: token, size: waiting[id]?.requested[fileId]?.size ?? 0,
+                endedAt: waiting[id]?.stoppedAt
+            ))
+            waiting[id]?.missing.remove(fileId)
+            waiting[id]?.partials[fileId] = nil
+            return true
+        }
         // Not bound to a name: what `missing` lost below would then be copied for it, at every file
-        guard session?.id == id else { return false }
-        if session?.resumable == true, session?.missing.contains(fileId) == true, let token = session?.tokens[fileId] {
-            let receipt = KeptReceipt(sessionId: id, fileId: fileId, token: token, size: session?.requested[fileId]?.size ?? 0)
-            change(receipt)
+        guard session?.id == id, let token = session?.tokens[fileId] else { return false }
+        if session?.resumable == true, session?.missing.contains(fileId) == true {
+            change(KeptReceipt(sessionId: id, fileId: fileId, token: token, size: session?.requested[fileId]?.size ?? 0))
         }
         session?.missing.remove(fileId)
         session?.partials[fileId] = nil

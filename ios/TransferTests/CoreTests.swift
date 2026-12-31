@@ -226,6 +226,39 @@ struct SessionTests {
         #expect(manager.session == nil)
     }
 
+    /// A file whose last bytes had come when its transfer went waiting is received (ios-client::REQ-011/AC-03): only the
+    /// others wait on, and its sender asking about it learns that it arrived
+    @Test(arguments: [true, false]) func aFileCompletedAfterItsTransferWentWaitingIsReceived(isLast: Bool) {
+        var manager = SessionManager()
+        let id = manager.open(remoteIP: "1", fingerprint: "f", files: resumable, now: start) ?? ""
+        let tokens = manager.accept(id, now: start) ?? [:]
+        if isLast { _ = manager.markReceived(id, fileId: "b", now: start + 1) }
+        manager.holdPartial(id, fileId: "a", URL(fileURLWithPath: "/tmp/kept"))
+        _ = manager.stop(now: start + 5)
+        let received = manager.markReceived(id, fileId: "a", now: start + 6)
+        let asked = manager.resumeQuery(sessionId: id, fileId: "a", token: tokens["a"]!, remoteIP: "1", now: start + 7)
+        _ = manager.stop(now: start + 8)
+        let over = manager.sweep(now: start + 5 + LocalSend.waitLimit)
+        #expect(received)
+        #expect(asked == .received(size: 1, resumed: isLast ? nil : ["b"]))
+        #expect(over.expired.map(\.fileIds) == [isLast ? [] : ["b"]])
+        #expect(over.expired.flatMap(\.partials).isEmpty)
+    }
+
+    /// A file its sender cancels while it is completed is not received (transfer-chat section B), whether its transfer
+    /// goes on or waits
+    @Test(arguments: [true, false]) func aFileCancelledWhileItIsCompletedIsNotReceived(waits: Bool) {
+        var manager = SessionManager()
+        let id = manager.open(remoteIP: "1", fingerprint: "f", files: resumable, now: start) ?? ""
+        let tokens = manager.accept(id, now: start) ?? [:]
+        if waits { _ = manager.stop(now: start + 5) }
+        let cancelled = manager.cancelFile(sessionId: id, fileId: "a", token: tokens["a"]!, now: start + 6)
+        let received = manager.markReceived(id, fileId: "a", now: start + 7)
+        #expect(cancelled != nil)
+        #expect(!received)
+        #expect(manager.receipts.isEmpty)
+    }
+
     /// The sender cancels a waiting file: it ends, and its kept bytes go to the caller (transfer-chat::REQ-012/AC-06)
     @Test func theSenderCancelsAWaitingFile() {
         var manager = SessionManager()

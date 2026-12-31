@@ -78,7 +78,12 @@ final class LoopbackTests: PeerServerDelegate {
         await withCheckedContinuation { uploading.append($0) }
     }
     private func uploadAnswered() { uploadsAnswered += 1 }
-    func fileProgress(session: String, fileId: String, received: Int64, total: Int64) { progress.append(received) }
+    /// What happens once the last bytes of a file have come, before the server has completed it
+    var whenWhole: (() -> Void)?
+    func fileProgress(session: String, fileId: String, received: Int64, total: Int64) {
+        progress.append(received)
+        if received == total { whenWhole?() }
+    }
     func fileReceived(session: String, fileId: String, at url: URL) { received[fileId] = url }
     func filesFailed(session: String, fileIds: [String], _ failure: ReceiveFailure) { fileIds.forEach { failures[$0] = failure } }
     func partialKept(session: String, fileId: String, at url: URL) { partials[fileId] = url }
@@ -597,6 +602,57 @@ final class LoopbackTests: PeerServerDelegate {
             #expect(try Data(contentsOf: #require(received["f"])) == data)
             #expect(!FileManager.default.fileExists(atPath: kept.path))
             #expect(failures.isEmpty)
+        }
+    }
+
+    // ios-client::REQ-011/AC-03: the app leaves the network when the last bytes of a file that
+    // had been cut have come, and its sender's connection breaks before the answer. The file is received, and its sender,
+    // going on as with any file that waits, learns so.
+    @Test func aFileThatIsWholeWhenTheAppLeavesTheNetworkIsReceived() async throws {
+        try await withServer { address, _ in
+            let data = Data((0..<300_000).map { UInt8(truncatingIfNeeded: $0 &* 17 &+ 1) })
+            let answer = try await prepare(address, data)
+            _ = try await cutUpload(address, answer, data, at: 100_000)
+            idleOut()
+            #expect(try await send(uploadRequest(address, answer, "HEAD")).value(forHTTPHeaderField: "Upload-Offset") == "100000")
+            whenWhole = { [weak self] in self?.routes?.stop() }
+            _ = try? await send(uploadRequest(address, answer, "POST", offset: 100_000), data.suffix(from: 100_000))
+            // After the cut one and the one refused beside it
+            try await until("the upload's end") { uploadsAnswered == 3 }
+            whenWhole = nil
+            let held = try await send(uploadRequest(address, answer, "HEAD")).value(forHTTPHeaderField: "Upload-Offset")
+            let offset = try #require(held.flatMap { Int($0) })
+            let rest = try await send(uploadRequest(address, answer, "POST", offset: Int64(offset)), data.suffix(from: offset))
+            #expect(rest.statusCode == 200)
+            #expect(try Data(contentsOf: #require(received["f"])) == data)
+            #expect(offset == 300_000)
+            #expect(failures.isEmpty)
+            #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).count == 1)
+        }
+    }
+
+    // ios-client::REQ-011/AC-02: the same moment, but the storage does not take the file. Its bytes are gone, and its sender
+    // sends it from the beginning: gone on from the bytes once held, it would come out with nothing in their place.
+    @Test func aFileThatCannotBeStoredWhenTheAppLeavesTheNetworkStartsFromZero() async throws {
+        try await withServer { address, _ in
+            let data = Data((0..<300_000).map { UInt8(truncatingIfNeeded: $0 &* 17 &+ 1) })
+            let answer = try await prepare(address, data)
+            _ = try await cutUpload(address, answer, data, at: 100_000)
+            idleOut()
+            #expect(try await send(uploadRequest(address, answer, "HEAD")).value(forHTTPHeaderField: "Upload-Offset") == "100000")
+            let files = FileManager.default
+            whenWhole = { [weak self] in
+                self?.routes?.stop()
+                try? files.setAttributes([.posixPermissions: 0o500], ofItemAtPath: self?.folder.path ?? "")
+            }
+            _ = try? await send(uploadRequest(address, answer, "POST", offset: 100_000), data.suffix(from: 100_000))
+            try await until("the upload's end") { uploadsAnswered == 3 }
+            whenWhole = nil
+            try files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path)
+            #expect(received.isEmpty)
+            #expect(try await send(uploadRequest(address, answer, "HEAD")).value(forHTTPHeaderField: "Upload-Offset") == "0")
+            #expect(try await send(uploadRequest(address, answer, "POST", offset: 0), data).statusCode == 200)
+            #expect(try Data(contentsOf: #require(received["f"])) == data)
         }
     }
 

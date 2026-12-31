@@ -106,6 +106,7 @@ A Transfer app for the iPhone that talks to Transfer on Windows and macOS over t
 
 - ios-client::REQ-011/AC-01: Sending and receiving, the phone waits for a broken connection, keeps the bytes of a file that stopped, and resumes, as [transfer-chat::REQ-012](transfer-chat.md), [transfer-chat::REQ-013](transfer-chat.md), [transfer-chat::REQ-014/AC-04](transfer-chat.md) to [transfer-chat::REQ-014/AC-06](transfer-chat.md) and [transfer-chat::REQ-015](transfer-chat.md) say.
 - ios-client::REQ-011/AC-02: A transfer under way when iOS suspends the app, or ends its background transfer, waits for the connection and continues once the app is in front again; it does not count as the app being closed.
+- ios-client::REQ-011/AC-03: A file whose last bytes the phone has written when its transfer stops as ios-client::REQ-011/AC-02 says is received; only the other files of that transfer wait.
 
 ## Failure Modes and Boundaries
 

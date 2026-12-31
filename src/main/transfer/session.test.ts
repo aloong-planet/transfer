@@ -10,6 +10,10 @@ function filesOf(...ids: string[]): Record<string, FileMeta> {
   return Object.fromEntries(ids.map((id) => [id, meta(id)]))
 }
 
+/** An upload request in flight whose sender still has to send some of it, and one that has come whole */
+const coming = (abort: () => void = () => {}) => ({ abort, hasAllCome: () => false })
+const allCome = (abort: () => void = () => {}) => ({ abort, hasAllCome: () => true })
+
 describe('SessionManager', () => {
   let clock: number
   let sm: SessionManager
@@ -444,9 +448,9 @@ describe('SessionManager — waiting transfers', () => {
   test('an upload of a file already in flight is refused, and going waiting aborts the uploads in flight', () => {
     const r = accept('1.1.1.1', 'A', resumableFiles('f1'))
     const aborted: string[] = []
-    const done = sm.registerUpload(r.sessionId, 'f1', () => aborted.push('f1'))
+    const done = sm.registerUpload(r.sessionId, 'f1', coming(() => aborted.push('f1')))
     expect(done).not.toBeNull()
-    expect(sm.registerUpload(r.sessionId, 'f1', () => aborted.push('again'))).toBeNull()
+    expect(sm.registerUpload(r.sessionId, 'f1', coming(() => aborted.push('again')))).toBeNull()
     clock += IDLE
     sm.sweep()
     expect(aborted).toEqual(['f1'])
@@ -455,9 +459,47 @@ describe('SessionManager — waiting transfers', () => {
   test('asking about a file whose upload is still in flight aborts that upload and answers 409', () => {
     const r = accept('1.1.1.1', 'A', resumableFiles('f1'))
     const aborted: string[] = []
-    sm.registerUpload(r.sessionId, 'f1', () => aborted.push('f1'))
+    sm.registerUpload(r.sessionId, 'f1', coming(() => aborted.push('f1')))
     expect(sm.resumeQuery(r.sessionId, 'f1', r.files.f1, '1.1.1.1')).toEqual({ kind: 'reject', status: 409 })
     expect(aborted).toEqual(['f1'])
+  })
+
+  test.each([
+    { sender: 'that resumes', files: () => resumableFiles('f1', 'f2') },
+    { sender: 'that does not resume', files: () => filesOf('f1', 'f2') }
+  ])('the time a file whose upload has come whole takes to be put in place is not idle, with a sender $sender', ({ files }) => {
+    const r = accept('1.1.1.1', 'A', files())
+    const over = sm.registerUpload(r.sessionId, 'f1', allCome())
+    clock += 3 * IDLE
+    expect(sm.sweep()).toEqual({ expired: null, waitExpired: [] })
+    // Failed, or done: from here on bytes of the other file are awaited again
+    over?.()
+    clock += IDLE - 1
+    sm.sweep()
+    expect(sm.current).toEqual({ phase: 'active', sessionId: r.sessionId })
+    clock += 1
+    sm.sweep()
+    expect(sm.current).toBeNull()
+  })
+
+  test('asking about a file whose upload has come whole answers 409 without aborting it, until it is received', () => {
+    const r = accept('1.1.1.1', 'A', resumableFiles('f1', 'f2'))
+    const aborted: string[] = []
+    sm.registerUpload(r.sessionId, 'f1', allCome(() => aborted.push('f1')))
+    for (let i = 0; i < 2; i++) {
+      expect(sm.resumeQuery(r.sessionId, 'f1', r.files.f1, '1.1.1.1')).toEqual({ kind: 'reject', status: 409 })
+    }
+    expect(aborted).toEqual([])
+    sm.markReceived(r.sessionId, 'f1')
+    expect(sm.resumeQuery(r.sessionId, 'f1', r.files.f1, '1.1.1.1')).toEqual({ kind: 'received', size: 100 })
+  })
+
+  test('a file its sender cancels while it is put in place is not received, while the other files go on', () => {
+    const r = accept('1.1.1.1', 'A', resumableFiles('f1', 'f2'))
+    sm.registerUpload(r.sessionId, 'f1', allCome())
+    expect(sm.cancelFile(r.sessionId, 'f1', r.files.f1).kind).toBe('cancelled')
+    expect(sm.markReceived(r.sessionId, 'f1')).toEqual({ done: false, stillActive: false })
+    expect(sm.current).toEqual({ phase: 'active', sessionId: r.sessionId })
   })
 
   test('a file already received answers that it is held whole', () => {

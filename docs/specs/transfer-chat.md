@@ -238,9 +238,8 @@ On the desktop:
 | 多个文件同时传 | 各传各的,互不干扰;**全部收完**才算这次传输完成 | 〔测〕 |
 | 重复传一个**已经收到**的文件 | 幂等:丢弃重复内容,不重复落盘,仍回成功 | 〔测〕 |
 | 单个文件传输耗时超过空闲阈值 | **不算空闲**:收到的每个字节都算有字节在动,包括上面那条被丢弃的重复内容 | 〔测〕 |
-| 真的没有字节在动 | 按空闲处理,见「传输中途连接断开」 | 〔测〕 |
-| 发送方那侧长时间没有字节被传输层接受 | 按空闲处理,见「传输中途连接断开」 | 〔测〕 |
-| 对端收完了却迟不回应 | 按空闲处理,见「传输中途连接断开」 | 〔测〕 |
+| The desktop puts a wholly written file in place | Not idle, however long it takes: the file is received | 〔测〕 |
+| 除上一行外,真的没有字节在动;发送方那侧长时间没有字节被传输层接受;对端收完了却迟不回应 | 按空闲处理,见「传输中途连接断开」 | 〔测〕 |
 | 两端同时判定超时 | 接收方先放手,两端阈值的序关系见 ADR-0020 | 〔门〕 |
 | The sender cancels the whole transfer midway | The receiver stops receiving, deletes the temporary files, bytes it held for a resume included, and ends the session. On the desktop and on the iPhone alike, each file of it not yet received shows 已取消 / Cancelled | 〔测〕 |
 | 取消时某个文件**已经落盘完成** | 该文件留下;取消之后才落盘完成的文件不报告为已接收 | 〔测〕 |
@@ -248,8 +247,7 @@ On the desktop:
 | A waiting file whose original the sender deleted or moved meanwhile | It fails on the sender's side as section D's local-file row says, and the receiver goes on waiting as transfer-chat::REQ-012/AC-07 says for a transfer it finds gone | 〔测〕 |
 | A received file with kept bytes whose name another file in that folder took meanwhile | The other file is untouched, also when the kept bytes are deleted; the resumed file is completed under the next free name in that folder | 〔测〕 |
 | A waiting file whose original the sender changed meanwhile | It continues, and fails its SHA-256 check once complete (transfer-chat::REQ-013/AC-02), or by transfer-chat::REQ-008/AC-05 when it grew; a resend then starts from zero | 〔测〕 |
-| Either side cancels the last waiting file of a transfer (transfer-chat::REQ-012/AC-06) in which a file arrived whole but its answer did not reach the sender | transfer-chat::REQ-012/AC-08 | 〔测〕 |
-| The last file of a transfer arrives, or fails, while the answer for an earlier file that arrived whole has not reached the sender | transfer-chat::REQ-012/AC-08 | 〔测〕 |
+| The last file of a transfer arrives, fails, or is cancelled by either side (transfer-chat::REQ-012/AC-06), while the answer for an earlier file that arrived whole has not reached the sender | transfer-chat::REQ-012/AC-08 | 〔测〕 |
 | The app that cancelled a waiting file (transfer-chat::REQ-012/AC-06) is closed before the other side learns of it | After it starts again, a sender tells the receiver and a receiver answers the sender 410, until the file's 24 hours from its stop (transfer-chat::REQ-012/AC-05) are over | 〔测〕 |
 
 ### C. 落盘
@@ -260,6 +258,7 @@ On the desktop:
 | 接收目录已有同名文件 | 自动加后缀,**绝不覆盖**。判重必须是原子占位,不能"先查再写"——并发同名会在查与写之间互相覆盖 | 〔测〕 |
 | 磁盘写满 | 该文件转失败并给出"磁盘空间不足",删除残留;**同批其他文件不受影响** | 〔测〕 |
 | 内容校验不通过 | 该文件转失败并给出"校验失败",不留下"已接收"的假象 | 〔测〕 |
+| Storing fails in a waiting transfer | The file waits on, and resumes from zero | 〔测〕 |
 | 临时文件与最终文件跨盘 | 不允许——必须同目录,否则改名不是原子操作 | 〔缺〕 |
 | 接收目录不存在或不可写 | 自动接收要退回询问,不能默默失败 | 〔测〕 |
 | 超大文件 | 全程流式,内存占用与文件大小无关(ADR-0020) | 〔测〕 |
@@ -385,7 +384,7 @@ Resuming an interrupted transfer (transfer-chat::REQ-012 to transfer-chat::REQ-0
 | `POST /api/localsend/v2/upload?…` with the header `Upload-Offset: <bytes>` | The body is the file from that byte on. 409 with `Upload-Offset` set to the bytes held when it differs from them. A request without the header is a plain upload from the first byte, and the receiver drops any bytes it held for the file. |
 | `DELETE /api/localsend/v2/upload?sessionId=…&fileId=…&token=…` | The sender cancelled that waiting file (transfer-chat::REQ-012/AC-06); sent once the receiver is reachable again. 204, and 404 when the receiver no longer knows it. |
 
-While a request to upload a file is still in flight, the receiver answers 409 to another request for that file: to `HEAD`, ending the request in flight; to `POST`, with no `Upload-Offset` in the answer.
+While a request to upload a file is still in flight, the receiver answers 409 to another request for that file: to `HEAD`, ending the request in flight (on the desktop not one that has come whole); to `POST`, with no `Upload-Offset` in the answer.
 
 Two lanes (transfer-chat::REQ-016). Every device info Transfer sends, the announcement and the body and answer of `POST /api/localsend/v2/register`, carries `textsAlongsideFiles: true` ([discovery::REQ-001/AC-02](discovery.md)). A device info without that field, or with any other value, does not state it.
 
