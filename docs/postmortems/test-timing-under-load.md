@@ -36,10 +36,29 @@ Also found: two negative checks slept a fixed 200 ms and then asserted that noth
 
 The thresholds are unchanged. With the sender's or the receiver's activity mark removed from the code, the test for it still fails.
 
+## Later still: the resume tests
+
+`src/main/transfer/resume.integration.test.ts` stayed red now and then, a different case each time. Four causes, all in the test:
+
+| Symptom | What happened | What was done |
+|---|---|---|
+| A file that should arrive ends as `failed` or `waiting` | The receiver judged idleness by the wall clock with a 300 ms threshold. One stall of 400 ms, put in on purpose, turns 11 or 12 of the 34 cases red, one of them with the message seen on GitHub. | The receiver's clock stands still unless a test moves it, and the thresholds are production's. |
+| `small: 'waiting'` instead of `'done'` | The connection was cut once the *receiver* had the small file, while its answer was still on the way to the sender: 27 of 240 runs with six processes at a time. | The cut waits until the *sender* has the answer. |
+| `expected stopped, got done`, or `waitUntil timeout` while waiting for the break | The small file was slow, and the large one had arrived whole before the cut. | The proxy lets no more than 1 MB of the large file through before the cut. |
+| `write EPROTO … wrong version number` (macOS) | For a listener on `::` with port 0, macOS also hands out a port that another program holds on 127.0.0.1, and what is sent to 127.0.0.1 reaches that program: in one lap through the port range, each of 1,500 held ports was handed out. On `127.0.0.1` or `0.0.0.0`, none was. | The receiver listens on 127.0.0.1; the one case that needs a second address opens an entrance at `::1`. |
+
+On GitHub's runners the whole suite then ran 294 times without a red test; the old version of the file was red once in 260. The stall behind the red run on master was not caught in the act: over 2,080 runs of that case the longest gap between bytes was 43 ms.
+
+Two traps on the way:
+
+- **The first port experiments found no collision.** macOS hands ports out in order, so a few thousand listeners never came round to the ports already held. The experiment has to go through the whole range.
+- **A test that waits for time to pass cannot tell a stall from a silence.** Moving the clock from the test makes the difference, and took the file from 18.5 s to 7.4 s.
+
 ## How to measure it next time
 
 - Repeat the full suite (`vitest run --reporter=json --outputFile=…`) ten times and compare per-test durations with the budgets; one green run says nothing.
 - Widen the test timeout temporarily to see true durations instead of the cut-off.
 - Inside a wait, record both the elapsed time and `perf_hooks.monitorEventLoopDelay().max`: a long wait with a small loop delay means the event is late, not the process.
 - For multicast, compare a long-lived socket with freshly created ones on the same machine at the same time.
+- Put the suspected fault in on purpose (stop the process with `Atomics.wait`, answer late, hold one file back) and compare the message with the one seen: that takes minutes where waiting for chance takes hundreds of runs.
 - Two suites on one machine collide on the fixed test ports (multicast 25317; app-core 26000, 26317–26342 and 27317); exclude those files from the second suite when generating load.
