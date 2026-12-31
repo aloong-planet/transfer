@@ -12,7 +12,6 @@ import {
   appendToPartial,
   completePartial,
   discardPartial,
-  dropWaiting,
   heldBytes,
   larger,
   ReceiveError,
@@ -136,7 +135,7 @@ async function takeUpKept(
     if (partial && meta) {
       bytes = await heldBytes(partial)
       if (bytes === 0 || bytes > meta.size) {
-        await dropWaiting(partial)
+        await discardPartial(partial)
         partial = null
         bytes = 0
       }
@@ -384,7 +383,7 @@ export function createHttpServer(deps: HttpServerDeps): FastifyInstance {
         deps.sessions.dropPartial(sessionId, fileId)
         const gone = partial
         partial = undefined
-        await dropWaiting(gone)
+        await discardPartial(gone)
       }
       // What it announces is judged before any of it is taken; one that announces nothing, as its bytes arrive
       const size = decision.fileMeta.size
