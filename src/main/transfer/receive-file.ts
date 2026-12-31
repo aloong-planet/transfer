@@ -107,18 +107,31 @@ export async function adoptPartial(partPath: string): Promise<PartialFile> {
 export async function dropKept(partPath: string): Promise<void> {
   await safeUnlink(partPath)
   const reserved = PART_NAME.exec(basename(partPath))?.[1]
-  if (!reserved) return
-  const at = join(dirname(partPath), reserved)
-  const placeholder = await stat(at).catch(() => null)
-  if (placeholder?.isFile() && placeholder.size === 0) await safeUnlink(at)
+  if (reserved) await dropPlaceholder(join(dirname(partPath), reserved))
 }
 
-/** How many bytes of the file are held, once the request writing to it (if any) has settled */
+/** Deletes the file at a reserved name only while it is the empty placeholder: another file may have the name by now */
+async function dropPlaceholder(at: string): Promise<void> {
+  const there = await stat(at).catch(() => null)
+  if (there?.isFile() && there.size === 0) await safeUnlink(at)
+}
+
+/**
+ * How many bytes of the file are held, once the request writing to it (if any) has settled. None when the `.part`
+ * file is gone or of another length: while a transfer waits, up to a day, something else may delete it (the user, a
+ * cleaner, a virus scanner). The hash would not tell, since it goes on in memory from the bytes once written.
+ */
 export async function heldBytes(p: PartialFile): Promise<number> {
   const w = written.get(p)
   if (!w) return 0
   await w.busy.catch(() => {})
-  return w.bytes
+  return (await isOnDisk(p, w.bytes)) ? w.bytes : 0
+}
+
+/** Whether the `.part` file is there and has the length of the bytes written to it */
+async function isOnDisk(p: PartialFile, bytes: number): Promise<boolean> {
+  const there = await stat(p.partPath).catch(() => null)
+  return there?.size === bytes
 }
 
 /**
@@ -221,7 +234,7 @@ function diskError(err: unknown): ReceiveError {
 /**
  * Completes a partial file: checks the hash of every byte held against the sender's, quarantines it and
  * gives it its final name. A hash that differs fails the file and deletes what was held
- * (transfer-chat::REQ-013/AC-02).
+ * (transfer-chat::REQ-013/AC-02); so does a `.part` file without the bytes the hash was made of.
  */
 export async function completePartial(
   p: PartialFile,
@@ -229,14 +242,20 @@ export async function completePartial(
   /** Quarantines the complete partial file before it gets its final name (electron-security::REQ-001) */
   quarantine: (path: string) => Promise<void> = quarantineReceivedFile
 ): Promise<ReceiveResult> {
-  const size = await heldBytes(p)
   const w = written.get(p)
+  await w?.busy.catch(() => {})
+  const size = w?.bytes ?? 0
   if (!w) {
     // nothing was written: an empty body still makes an empty file
     await writeFile(p.partPath, '')
   }
   const sha256 = (w?.hash ?? createHash('sha256')).digest('hex')
   written.delete(p)
+
+  if (!(await isOnDisk(p, size))) {
+    await discardPartial(p)
+    throw new ReceiveError('sha256', `the partial file is gone or no longer has its ${size} bytes`)
+  }
 
   if (expectedSha256 && expectedSha256.toLowerCase() !== sha256.toLowerCase()) {
     await discardPartial(p)
@@ -254,6 +273,16 @@ export async function completePartial(
   }
 
   return { fileName: p.finalName, path: p.finalPath, size, sha256 }
+}
+
+/**
+ * Lets go of a waiting file's bytes, for the file to start from zero under a name reserved anew. What deleted the
+ * bytes may have deleted the empty file beside them too, so whatever else has that name by now is left alone.
+ */
+export async function dropWaiting(p: PartialFile): Promise<void> {
+  written.delete(p)
+  await safeUnlink(p.partPath)
+  await dropPlaceholder(p.finalPath)
 }
 
 /** Deletes the bytes held for a file and its reserved name */

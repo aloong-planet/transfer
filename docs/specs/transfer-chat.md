@@ -144,7 +144,7 @@ Between two Transfer apps that both resume transfers (transfer-chat::REQ-015), o
 
 - transfer-chat::REQ-013/AC-01: The bytes of a file that stopped before it was complete, whether waiting or failed, are kept for 24 hours from when the transfer stopped, then deleted, also when the app was not running at that moment (at its next start). On the desktop they stay in the folder the file was being received into, under a temporary name ending in `.part`; on the iPhone they are in the app's own data and not in the app's folder in the Files app.
 - transfer-chat::REQ-013/AC-02: The kept bytes are deleted at once when the file is cancelled (transfer-chat::REQ-012/AC-06), and when the completed file's SHA-256 differs from the sender's, which fails it as in section C.
-- transfer-chat::REQ-013/AC-03: A resumed file is completed in the folder its kept bytes are in, even when the receive folder was changed meanwhile; later files go to the receive folder in force. When that folder is no longer available, the file starts from zero in the receive folder in force.
+- transfer-chat::REQ-013/AC-03: A resumed file is completed in the folder its kept bytes are in, even when the receive folder was changed meanwhile; later files go to the receive folder in force. So does the file itself, from zero, when those bytes are gone or cut short.
 
 ### transfer-chat::REQ-014 Resending a failed message
 
@@ -257,7 +257,7 @@ On the desktop:
 | 文件名含路径穿越(`../`、绝对路径) | 只取文件名本身,不允许写出接收目录 | 〔测〕 |
 | 接收目录已有同名文件 | 自动加后缀,**绝不覆盖**。判重必须是原子占位,不能"先查再写"——并发同名会在查与写之间互相覆盖 | 〔测〕 |
 | 磁盘写满 | 该文件转失败并给出"磁盘空间不足",删除残留;**同批其他文件不受影响** | 〔测〕 |
-| 内容校验不通过 | 该文件转失败并给出"校验失败",不留下"已接收"的假象 | 〔测〕 |
+| 内容校验不通过,或临时文件在接收途中被删、被截短 | 该文件转失败并给出"校验失败",不留下"已接收"的假象 | 〔测〕 |
 | Storing fails in a waiting transfer | The file waits on, and resumes from zero | 〔测〕 |
 | 临时文件与最终文件跨盘 | 不允许——必须同目录,否则改名不是原子操作 | 〔缺〕 |
 | 接收目录不存在或不可写 | 自动接收要退回询问,不能默默失败 | 〔测〕 |
