@@ -460,6 +460,47 @@ describe('SessionManager — waiting transfers', () => {
     expect(aborted).toEqual(['f1'])
   })
 
+  test.each([
+    { sender: 'that resumes', files: () => resumableFiles('f1', 'f2') },
+    { sender: 'that does not resume', files: () => filesOf('f1', 'f2') }
+  ])('the time a file takes to be completed after its body has ended is not idle, with a sender $sender', ({ files }) => {
+    const r = accept('1.1.1.1', 'A', files())
+    const over = sm.registerUpload(r.sessionId, 'f1', () => {})
+    sm.bodyEnded(r.sessionId, 'f1')
+    clock += 3 * IDLE
+    expect(sm.sweep()).toEqual({ expired: null, waitExpired: [] })
+    // Failed, or done: from here on bytes of the other file are awaited again
+    over?.()
+    clock += IDLE - 1
+    sm.sweep()
+    expect(sm.current).toEqual({ phase: 'active', sessionId: r.sessionId })
+    clock += 1
+    sm.sweep()
+    expect(sm.current).toBeNull()
+  })
+
+  test('asking about a file whose body has ended answers 409 without aborting it, until it is received', () => {
+    const r = accept('1.1.1.1', 'A', resumableFiles('f1', 'f2'))
+    const aborted: string[] = []
+    sm.registerUpload(r.sessionId, 'f1', () => aborted.push('f1'))
+    sm.bodyEnded(r.sessionId, 'f1')
+    for (let i = 0; i < 2; i++) {
+      expect(sm.resumeQuery(r.sessionId, 'f1', r.files.f1, '1.1.1.1')).toEqual({ kind: 'reject', status: 409 })
+    }
+    expect(aborted).toEqual([])
+    sm.markReceived(r.sessionId, 'f1')
+    expect(sm.resumeQuery(r.sessionId, 'f1', r.files.f1, '1.1.1.1')).toEqual({ kind: 'received', size: 100 })
+  })
+
+  test('a file its sender cancels while it is completed is not received, while the other files go on', () => {
+    const r = accept('1.1.1.1', 'A', resumableFiles('f1', 'f2'))
+    sm.registerUpload(r.sessionId, 'f1', () => {})
+    sm.bodyEnded(r.sessionId, 'f1')
+    expect(sm.cancelFile(r.sessionId, 'f1', r.files.f1).kind).toBe('cancelled')
+    expect(sm.markReceived(r.sessionId, 'f1')).toEqual({ done: false, stillActive: false })
+    expect(sm.current).toEqual({ phase: 'active', sessionId: r.sessionId })
+  })
+
   test('a file already received answers that it is held whole', () => {
     const r = accept('1.1.1.1', 'A', resumableFiles('f1', 'f2'))
     sm.markReceived(r.sessionId, 'f1')

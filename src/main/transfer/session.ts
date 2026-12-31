@@ -39,12 +39,18 @@ interface Session {
   resumable: boolean
   /** fileId → the bytes held for it so far */
   partials: Map<string, PartialFile>
-  /** fileId → aborts that file's upload request while it is in flight */
-  uploads: Map<string, () => void>
+  /** fileId → that file's upload request while it is in flight */
+  uploads: Map<string, UploadInFlight>
   /** When the transfer stopped and no byte has flowed since; its 24 hours count from here (transfer-chat::REQ-012/AC-05) */
   stoppedAt: number | null
   /** `resendKey` → the requested files it stands for; made when a resend first looks for one (takeOverWaiting) */
   byResendKey?: Map<string, string[]>
+}
+
+interface UploadInFlight {
+  abort: () => void
+  /** The sender has sent all of it: what is left is for this device to complete the file (`bodyEnded`) */
+  ended: boolean
 }
 
 /** The files of a transfer that stopped before all of them arrived */
@@ -342,11 +348,14 @@ export class SessionManager {
     if (!active && s.pending.size === 0) return { kind: 'received', size, resumed: [] }
     if (active) {
       // The sender asks again: the request it had in flight for this file is gone on its side. Drop
-      // it here too, so that no late byte lands after the answer; it asks again shortly.
+      // it here too, so that no late byte lands after the answer; it asks again shortly. One whose body
+      // has ended has no late bytes: the file is being completed, and an answer to go on would begin it again.
       const inFlight = active.uploads.get(fileId)
       if (inFlight) {
-        active.uploads.delete(fileId)
-        inFlight()
+        if (!inFlight.ended) {
+          active.uploads.delete(fileId)
+          inFlight.abort()
+        }
         return { kind: 'reject', status: 409 }
       }
       return { kind: 'held' }
@@ -388,10 +397,22 @@ export class SessionManager {
   registerUpload(sessionId: string, fileId: string, abort: () => void): (() => void) | null {
     const s = this.activeSession(sessionId)
     if (!s || s.uploads.has(fileId)) return null
-    s.uploads.set(fileId, abort)
+    const upload: UploadInFlight = { abort, ended: false }
+    s.uploads.set(fileId, upload)
     return () => {
-      if (s.uploads.get(fileId) === abort) s.uploads.delete(fileId)
+      if (s.uploads.get(fileId) === upload) s.uploads.delete(fileId)
     }
+  }
+
+  /**
+   * The body of a file's upload request has come to its end. Until the request is over this device completes the
+   * file: closes it, quarantines it and gives it its name, which a slow folder (a network drive) can draw out past
+   * the idle timeout. The sender has nothing left to send then, so that time is not idle (`sweep`): judged idle, a
+   * file that arrived whole would wait and later be deleted, while its sender is told that it arrived.
+   */
+  bodyEnded(sessionId: string, fileId: string): void {
+    const upload = this.activeSession(sessionId)?.uploads.get(fileId)
+    if (upload) upload.ended = true
   }
 
   /**
@@ -407,9 +428,9 @@ export class SessionManager {
     s.pending.delete(fileId)
     s.accepted.delete(fileId)
     s.partials.delete(fileId)
-    const abort = s.uploads.get(fileId)
+    const upload = s.uploads.get(fileId)
     s.uploads.delete(fileId)
-    abort?.()
+    upload?.abort()
     this.afterCancel(s)
     return { kind: 'cancelled', partial }
   }
@@ -537,15 +558,15 @@ export class SessionManager {
 
   /**
    * 标记某文件已成功落盘。
-   * - stillActive:该 sessionId 是否仍是当前会话(S3:落盘期间被 cancel 则 false)
+   * - stillActive:该 sessionId 是否仍是当前会话(S3:落盘期间被 cancel 则 false,只取消了这一个文件也是)
    * - done:该会话是否已全部收完(收完即清理)
    * 幂等:重复标记同一 fileId 不影响。
    */
   markReceived(sessionId: string, fileId: string): { done: boolean; stillActive: boolean } {
     const s = this.session
-    if (!s || s.sessionId !== sessionId) return { done: false, stillActive: false }
-    const token = s.accepted.get(fileId)
-    if (s.resumable && s.pending.has(fileId) && token !== undefined) {
+    const token = s?.sessionId === sessionId ? s.accepted.get(fileId) : undefined
+    if (!s || token === undefined) return { done: false, stillActive: false }
+    if (s.resumable && s.pending.has(fileId)) {
       const receipt: KeptReceipt = { sessionId, fileId, token, size: s.requested.get(fileId)?.size ?? 0, endedAt: null }
       this.receipts.set(uploadKey(sessionId, fileId), receipt)
       this.receiptListener?.kept({ ...receipt })
@@ -600,6 +621,7 @@ export class SessionManager {
     const now = this.now()
     const s = this.session
     if (s) {
+      if ([...s.uploads.values()].some((u) => u.ended)) s.lastActivity = now
       const elapsed = now - s.lastActivity
       if (s.phase === 'pending' && elapsed >= this.dialogTimeoutMs) {
         this.clear()
@@ -650,9 +672,9 @@ export class SessionManager {
   }
 
   private abortUploads(s: Session): void {
-    const aborts = [...s.uploads.values()]
+    const uploads = [...s.uploads.values()]
     s.uploads.clear()
-    for (const abort of aborts) abort()
+    for (const { abort } of uploads) abort()
   }
 
   private clear(): void {

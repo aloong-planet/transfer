@@ -331,7 +331,7 @@ final class PeerServer {
             if sessions.markReceived(id, fileId: fileId, now: now()) {
                 delegate.fileReceived(session: id, fileId: fileId, at: url)
             } else {
-                // The session ended while the last bytes came in, and the file is already shown as failed
+                // The transfer ended while the last bytes came in, or the file was cancelled: it is already shown as failed
                 try? FileManager.default.removeItem(at: url)
             }
             return HTTPResponse(status: 200)

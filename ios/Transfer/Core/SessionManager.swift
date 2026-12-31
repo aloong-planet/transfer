@@ -225,13 +225,23 @@ struct SessionManager {
         return current.resumable && current.partials[fileId] != nil
     }
 
-    /// Records a file that is in place. False when the session ended while the file was being written.
+    /// Records a file that is in place, also when its transfer went waiting after the file's last bytes had come (the
+    /// app left the network): the other files of that transfer wait on. False when the transfer ended meanwhile, or the
+    /// file was cancelled.
     mutating func markReceived(_ id: String, fileId: String, now: Date) -> Bool {
+        if let token = waiting[id]?.tokens[fileId], waiting[id]?.missing.contains(fileId) == true {
+            change(KeptReceipt(
+                sessionId: id, fileId: fileId, token: token, size: waiting[id]?.requested[fileId]?.size ?? 0,
+                endedAt: waiting[id]?.stoppedAt
+            ))
+            waiting[id]?.missing.remove(fileId)
+            waiting[id]?.partials[fileId] = nil
+            return true
+        }
         // Not bound to a name: what `missing` lost below would then be copied for it, at every file
-        guard session?.id == id else { return false }
-        if session?.resumable == true, session?.missing.contains(fileId) == true, let token = session?.tokens[fileId] {
-            let receipt = KeptReceipt(sessionId: id, fileId: fileId, token: token, size: session?.requested[fileId]?.size ?? 0)
-            change(receipt)
+        guard session?.id == id, let token = session?.tokens[fileId] else { return false }
+        if session?.resumable == true, session?.missing.contains(fileId) == true {
+            change(KeptReceipt(sessionId: id, fileId: fileId, token: token, size: session?.requested[fileId]?.size ?? 0))
         }
         session?.missing.remove(fileId)
         session?.partials[fileId] = nil

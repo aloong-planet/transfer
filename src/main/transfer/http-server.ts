@@ -385,6 +385,7 @@ export function createHttpServer(deps: HttpServerDeps): FastifyInstance {
         deps.sessions.holdPartial(sessionId, fileId, partial)
         if (deps.sessions.keeps(sessionId, fileId)) deps.onPartialReserved?.(fileId, partial.partPath)
       }
+      req.raw.once('end', () => deps.sessions.bodyEnded(sessionId, fileId))
       await appendToPartial(
         req.raw,
         partial,
