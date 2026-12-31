@@ -244,6 +244,22 @@ describe('a partial file kept across a restart', () => {
     expect(readFileSync(join(dir, 'doc (1).txt')).toString()).toBe(whole.toString())
   })
 
+  // JavaScript counts these two as line ends, and a sender's file may have them in its name
+  it.each(['Q3\u2028report.pdf', 'Q3\u2029report.pdf'])('takes no other name than its own, called %j', async (name) => {
+    dir = mkdtempSync(join(tmpdir(), 'transfer-kept-'))
+    const whole = Buffer.from('bytes')
+    const received = await receiveFileToDir(Readable.from([whole]), name, dir, whole.length, sha(whole), async () => {})
+    expect(received.fileName).toBe(name)
+    expect(readdirSync(dir)).toEqual([name])
+    unlinkSync(join(dir, name))
+    await discardPartial(await reservePartial(name, dir))
+    expect(readdirSync(dir)).toEqual([])
+    writeFileSync(join(dir, name), '')
+    writeFileSync(join(dir, `${name}.${randomUUID()}.part`), 'kept')
+    const kept = readdirSync(dir).find((n) => n.endsWith('.part'))!
+    expect((await adoptPartial(join(dir, kept))).finalName).toBe(name)
+  })
+
   it('leaves the name to a file being received that has reserved it since', async () => {
     dir = mkdtempSync(join(tmpdir(), 'transfer-kept-'))
     const [first, second] = ['.part', '.part'].map((end) => join(dir, `doc.txt.${randomUUID()}${end}`))

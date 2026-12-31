@@ -120,7 +120,7 @@ export async function reservePartial(rawFileName: string, receiveDir: string): P
 
 /** The name reserved for a `.part` file when it was made, and its id: `<final name>.<uuid>.part` */
 function partOf(partPath: string): { reserved: string | undefined; id: string } {
-  const [, reserved, id] = /^(.+)\.([0-9a-f-]{36})\.part$/.exec(basename(partPath)) ?? []
+  const [, reserved, id] = /^(.+)\.([0-9a-f-]{36})\.part$/s.exec(basename(partPath)) ?? []
   return { reserved, id: id ?? partPath }
 }
 
