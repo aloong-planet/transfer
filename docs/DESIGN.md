@@ -322,11 +322,11 @@ export const T_RESUME_RETRY_MS = 5_000             // 发送方隔多久再看�
 | 重复 upload 同一已收 fileId | 幂等忽略,不重复落盘 |
 | 发送方中途 `POST cancel` | 停止接收、删除该会话 .part、清 session、通知本地 UI(H2)。**已 `rename` 落盘的文件删不掉**(S3 已知限制,留后续) |
 | upload 中途连接断开 | 会话空闲超时 `T_idle` 清理;部分文件写 `.part` 临时名,完成才 rename |
-| **磁盘写满 / 写入 ENOSPC**(H2) | 落盘失败 → `cleanup` 删 .part+占位、upload 返回 500、`onUploadFailed` 结束该文件(没有别的待收文件时才清会话);**聊天层(③-C)`onFilesFailed(fileIds, reason)` 把对应 recv 消息按 fileId 精确转 `failed`**(sha256 不符、收到的比声明的多归 sha256,其余归 enospc),不留"已接收"假象。其他文件不受影响。**已实现** |
+| **磁盘写满 / 写入 ENOSPC**(H2) | 落盘失败 → `cleanup` 删 .part+占位、upload 返回 500、`onUploadFailed` 结束该文件(没有别的待收文件时才清会话);**聊天层(③-C)`onFilesFailed(fileIds, reason)` 把对应 recv 消息按 fileId 精确转 `failed`**(sha256 不符、收到的比声明的多、落名前 `.part` 已被删或长度不对归 sha256,写盘失败归 enospc,连接断开归 interrupted),不留"已接收"假象。其他文件不受影响。**已实现** |
 | **接收目录不存在/无写权限**(H2) | 设计意图:prepare-upload 阶段预检目录可写。**⚠️ MVP 未实现**——接收目录固定为 Downloads(几乎总可写),且落盘失败有 500+cleanup 兜底。预检留待后续(接收目录可配后再做) |
 | 大文件内存 | pipe `request.raw` 流式落盘(不用 multipart、不整块读入内存) |
 | 文件名注入(../、绝对路径) | 接收时 sanitize fileName,只取 basename,落到指定接收目录内 |
-| 重名文件 | **`O_EXCL(wx)` 原子占位**去重(name (1).png…);**不可用 existsSync 判重**——并发同名会 TOCTOU 覆盖丢数据(S2) |
+| 重名文件 | **`O_EXCL(wx)` 原子占位**去重(name (1).png…);**不可用 existsSync 判重**——并发同名会 TOCTOU 覆盖丢数据(S2)。占位可能被外部删掉或换成别的文件,所以在用的名字另记在内存里,不分给第二个文件;落名前占位已不在或已有内容的,重新取一个空名 |
 | 发送方对端拒绝(403) | 客户端向用户报告"对方拒绝" |
 | macOS 首次多播 | 可能触发 Local Network 权限弹窗(需真机验证) |
 | 应用退出 | 关闭 dgram socket、HTTP server,清理所有会话与临时 .part 文件;**遍历挂起 resolver Map 全部 reject(→403)+ 清 timer,DB 里 pending 消息标 expired**(否则发送方等 30 天超时,§11.2.2);关闭 SQLite。**④-C:Electron 不 await `before-quit` 的 async 回调,故 `preventDefault()`+ 完成清理后手动 `app.quit()`,保证清理真执行** |

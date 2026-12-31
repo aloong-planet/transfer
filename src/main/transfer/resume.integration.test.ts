@@ -15,7 +15,7 @@
 import { test, expect, describe, afterEach, vi } from 'vitest'
 import net from 'node:net'
 import https from 'node:https'
-import { chmodSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, chmodSync, mkdtempSync, readdirSync, readFileSync, rmSync, truncateSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { randomBytes } from 'node:crypto'
@@ -601,14 +601,14 @@ describe('a resend continues from the bytes the receiver holds (transfer-chat::R
 })
 
 /** Starts an upload of `size` bytes that the test writes into and ends itself; `result` is its status or error code */
-function streamUpload(port: number, path: string, size: number): { req: ReturnType<typeof https.request>; result: Promise<string> } {
+function streamUpload(port: number, path: string, size: number, headers: Record<string, string> = {}): { req: ReturnType<typeof https.request>; result: Promise<string> } {
   const req = https.request({
     host: '127.0.0.1',
     port,
     path,
     method: 'POST',
     rejectUnauthorized: false,
-    headers: { 'content-type': 'application/octet-stream', 'content-length': String(size) }
+    headers: { 'content-type': 'application/octet-stream', 'content-length': String(size), ...headers }
   })
   const result = new Promise<string>((resolve) => {
     req.on('response', (res) => {
@@ -1017,6 +1017,209 @@ describe('a waiting file that could not be stored (spec transfer-chat, section B
       expect(r.failed.get('f')).toBe('interrupted')
     }
     expect(readFileSync(join(r.dir, 'photo.png'))).toEqual(others)
+  })
+})
+
+describe('kept bytes that are no longer there as they were received (transfer-chat::REQ-013/AC-03)', () => {
+  const others = Buffer.from('a file of somebody else')
+  /** What else goes on in the receive folder while `big` waits there */
+  const changes: Array<{ change: string; make: (r: Receiver) => void; left?: Buffer }> = [
+    { change: 'were deleted', make: (r) => rmSync(r.reserved.get('big')!) },
+    { change: 'were cut short', make: (r) => truncateSync(r.reserved.get('big')!, 100_000) },
+    { change: 'were added to', make: (r) => appendFileSync(r.reserved.get('big')!, 'x') },
+    {
+      change: 'were deleted with the empty file beside them, whose name another file has taken',
+      make: (r) => {
+        rmSync(r.reserved.get('big')!)
+        writeFileSync(join(r.dir, 'big.bin'), others)
+      },
+      left: others
+    }
+  ]
+
+  test.each(changes)('the file starts from zero when they $change and its sender comes back', async ({ make, left }) => {
+    const { r, big, bigPath, sessionId, token } = await sendAndBreak()
+    make(r)
+    const to = target('127.0.0.1', r.port, r.fingerprint)
+    expect(await queryOffset(to, sessionId, 'big', token)).toEqual({ kind: 'held', offset: 0 })
+    expect(await uploadFrom(to, sessionId, 'big', token, bigPath, 0)).toEqual({ kind: 'done' })
+    expect(r.done.get('big')).toBe(join(r.dir, left ? 'big (1).bin' : 'big.bin'))
+    expect(readFileSync(r.done.get('big')!).equals(big)).toBe(true)
+    if (left) expect(readFileSync(join(r.dir, 'big.bin'))).toEqual(left)
+    expect(readdirSync(r.dir)).toHaveLength(left ? 2 : 1)
+  })
+
+  test.each(changes)('the file starts from zero when they $change and it is sent again', async ({ make, left }) => {
+    const { r, big, bigPath } = await sendAndBreak()
+    make(r)
+    const files = [{ id: 'again', path: bigPath, resumeKey: 'key-big' }]
+    expect(await sendFiles(target('127.0.0.1', r.port, r.fingerprint), SENDER, files)).toMatchObject({ kind: 'done' })
+    expect(r.done.get('again')).toBe(join(r.dir, left ? 'big (1).bin' : 'big.bin'))
+    expect(readFileSync(r.done.get('again')!).equals(big)).toBe(true)
+    if (left) expect(readFileSync(join(r.dir, 'big.bin'))).toEqual(left)
+    expect(readdirSync(r.dir)).toHaveLength(left ? 2 : 1)
+  })
+
+  test('the file that has their name by now is left alone when the sender asks to send again and then does not', async () => {
+    const { r, big } = await sendAndBreak()
+    rmSync(r.reserved.get('big')!)
+    writeFileSync(join(r.dir, 'big.bin'), others)
+    const file = { id: 'again', fileName: 'big.bin', size: big.length, fileType: 'application/octet-stream', sha256: sha256(big), resumeKey: 'key-big' }
+    const res = await httpsPostJson(`https://127.0.0.1:${r.port}${EP.prepareUpload}`, { info: SENDER, files: { again: file } })
+    expect((await res.json()).resume).toEqual({ again: 0 })
+    await r.pass(T_IDLE_MS)
+    await r.pass(T_WAIT_MAX_MS)
+    expect(r.failed.get('again')).toBe('interrupted')
+    expect(readFileSync(join(r.dir, 'big.bin'))).toEqual(others)
+  })
+
+  test('the file starts from zero in the receive folder in force when their folder is gone and its sender comes back', async () => {
+    const { r, big, bigPath, sessionId, token } = await sendAndBreak()
+    const elsewhere = mkdtempSync(join(tmpdir(), 'transfer-resume-new-'))
+    cleanups.push(() => rmSync(elsewhere, { recursive: true, force: true }))
+    r.setReceiveDir(elsewhere)
+    rmSync(r.dir, { recursive: true })
+    const to = target('127.0.0.1', r.port, r.fingerprint)
+    expect(await queryOffset(to, sessionId, 'big', token)).toEqual({ kind: 'held', offset: 0 })
+    expect(await uploadFrom(to, sessionId, 'big', token, bigPath, 0)).toEqual({ kind: 'done' })
+    expect(r.done.get('big')).toBe(join(elsewhere, 'big.bin'))
+    expect(readFileSync(r.done.get('big')!).equals(big)).toBe(true)
+    expect(r.reserved.get('big')!.startsWith(elsewhere)).toBe(true)
+  })
+
+  test('deleted once the sender was told how many there are, they are not gone on from: it is told to ask again', async () => {
+    const { r, big, bigPath, sessionId, token } = await sendAndBreak()
+    const to = target('127.0.0.1', r.port, r.fingerprint)
+    const told = await queryOffset(to, sessionId, 'big', token)
+    if (told.kind !== 'held') throw new Error(`expected held, got ${told.kind}`)
+    expect(told.offset).toBeGreaterThan(0)
+    rmSync(r.reserved.get('big')!)
+    expect(await uploadFrom(to, sessionId, 'big', token, bigPath, told.offset)).toEqual({ kind: 'waiting' })
+    expect(await queryOffset(to, sessionId, 'big', token)).toEqual({ kind: 'held', offset: 0 })
+    expect(await uploadFrom(to, sessionId, 'big', token, bigPath, 0)).toEqual({ kind: 'done' })
+    expect(readFileSync(r.done.get('big')!).equals(big)).toBe(true)
+  })
+
+  test.each([
+    { at: 'open', change: 'deleted', make: (part: string) => rmSync(part) },
+    { at: 'open', change: 'cut short', make: (part: string) => truncateSync(part, 100_000) },
+    { at: 'close', change: 'deleted', make: (part: string) => rmSync(part) },
+    { at: 'close', change: 'cut short', make: (part: string) => truncateSync(part, 100_000) }
+  ].flatMap((c) => [{ ...c, name: 'free', taken: false }, { ...c, name: "another file's by now", taken: true }]))('$change while the rest arrives, at $at, they fail the file on both sides and nothing of it is left, its name being $name', async ({ at, make, taken }) => {
+    const { r, bigPath, sessionId, token } = await sendAndBreak()
+    const to = target('127.0.0.1', r.port, r.fingerprint)
+    const told = await queryOffset(to, sessionId, 'big', token)
+    if (told.kind !== 'held') throw new Error(`expected held, got ${told.kind}`)
+    disk.at = at
+    disk.meanwhile = async () => {
+      make(r.reserved.get('big')!)
+      if (taken) writeFileSync(join(r.dir, 'big.bin'), others)
+    }
+    expect(await uploadFrom(to, sessionId, 'big', token, bigPath, told.offset)).toMatchObject({ kind: 'failed', status: 500 })
+    expect({ done: [...r.done], failed: [...r.failed] }).toEqual({ done: [], failed: [['big', 'sha256']] })
+    expect(readdirSync(r.dir)).toEqual(taken ? ['big.bin'] : [])
+    if (taken) expect(readFileSync(join(r.dir, 'big.bin'))).toEqual(others)
+  })
+
+  /** One file of each sender, all called photo.jpg, whose first half has arrived; each sender then went away */
+  async function halves(r: Receiver, senders: Array<{ from: typeof SENDER; ids: string[] }>) {
+    const files = new Map<string, { content: Buffer; path: string }>()
+    for (const { from, ids } of senders) {
+      const contents = ids.map(() => randomBytes(200_000))
+      const res = await httpsPostJson(`https://127.0.0.1:${r.port}${EP.prepareUpload}`, {
+        info: from,
+        files: Object.fromEntries(
+          ids.map((id, i) => [id, { id, fileName: 'photo.jpg', size: 200_000, fileType: 'image/jpeg', sha256: sha256(contents[i]), resumeKey: `key-${id}` }])
+        )
+      })
+      const body = (await res.json()) as { sessionId: string; files: Record<string, string> }
+      for (const [i, id] of ids.entries()) {
+        const path = uploadPath(body.sessionId, id, body.files[id])
+        const { req, result } = streamUpload(r.port, path, 200_000)
+        req.write(contents[i].subarray(0, 100_000))
+        await waitUntil(() => r.progress.get(id)?.at(-1) === 100_000)
+        req.destroy()
+        await result
+        files.set(id, { content: contents[i], path })
+      }
+      await r.idle()
+    }
+    return {
+      content: (id: string): Buffer => files.get(id)!.content,
+      /** The sender asks how much is held and sends the rest, the last bytes once `meanwhile` is over */
+      goOn: async (id: string, meanwhile = async (): Promise<void> => undefined): Promise<void> => {
+        const { content, path } = files.get(id)!
+        const held = await rawRequest(r.port, 'HEAD', path)
+        expect(held.status).toBe(204)
+        const offset = Number(held.headers['upload-offset'])
+        const { req, result } = streamUpload(r.port, path, content.length - offset, { 'upload-offset': String(offset) })
+        req.write(content.subarray(offset, -1000))
+        await waitUntil(() => r.progress.get(id)?.at(-1) === content.length - 1000)
+        await meanwhile()
+        req.end(content.subarray(-1000))
+        expect(await result).toBe('status 200')
+      },
+      cancel: async (id: string): Promise<void> => expect((await rawRequest(r.port, 'DELETE', files.get(id)!.path)).status).toBe(204)
+    }
+  }
+  const empty = (dir: string): void => readdirSync(dir).forEach((n) => rmSync(join(dir, n)))
+
+  test('several files of one name that start from zero at once each arrive under a name of their own', async () => {
+    const r = await startReceiver()
+    const { content, goOn } = await halves(r, [{ from: SENDER, ids: ['a', 'b'] }])
+    empty(r.dir)
+    await goOn('b', () => goOn('a'))
+    for (const id of ['a', 'b']) expect(readFileSync(r.done.get(id)!).equals(content(id)), id).toBe(true)
+    expect(readdirSync(r.dir)).toHaveLength(2)
+  })
+
+  test.each([
+    { then: 'goes on and arrives', cancelled: false },
+    { then: 'is cancelled', cancelled: true }
+  ])('a file that starts from zero stays when one of its name from another device, begun meanwhile, $then', async ({ cancelled }) => {
+    const r = await startReceiver()
+    const first = await halves(r, [{ from: SENDER, ids: ['a'] }])
+    empty(r.dir)
+    const second = await halves(r, [{ from: selfInfo('Other', 'FP-OTHER'), ids: ['b'] }])
+    await first.goOn('a')
+    await (cancelled ? second.cancel('b') : second.goOn('b'))
+    expect(readFileSync(r.done.get('a')!).equals(first.content('a'))).toBe(true)
+    if (!cancelled) expect(readFileSync(r.done.get('b')!).equals(second.content('b'))).toBe(true)
+    expect(readdirSync(r.dir)).toHaveLength(cancelled ? 1 : 2)
+  })
+})
+
+describe('a waiting file whose name another file has taken (spec transfer-chat, section B)', () => {
+  const others = Buffer.from('a file of somebody else')
+
+  test('is completed under the next free name, and the other file is untouched', async () => {
+    const { r, big, bigPath, sessionId, token } = await sendAndBreak()
+    writeFileSync(join(r.dir, 'big.bin'), others)
+    const to = target('127.0.0.1', r.port, r.fingerprint)
+    const held = await queryOffset(to, sessionId, 'big', token)
+    if (held.kind !== 'held') throw new Error(`expected held, got ${held.kind}`)
+    expect(held.offset).toBeGreaterThan(0)
+    expect(await uploadFrom(to, sessionId, 'big', token, bigPath, held.offset)).toEqual({ kind: 'done' })
+    expect(r.done.get('big')).toBe(join(r.dir, 'big (1).bin'))
+    expect(readFileSync(r.done.get('big')!).equals(big)).toBe(true)
+    expect(readFileSync(join(r.dir, 'big.bin'))).toEqual(others)
+    expect(readdirSync(r.dir)).toHaveLength(2)
+  })
+
+  test.each(
+    ['its sender cancels it', 'its receiver cancels it', 'its 24 hours are over'].flatMap((end) => [
+      { end, bytes: 'there', deleted: false },
+      { end, bytes: 'deleted', deleted: true }
+    ])
+  )('leaves the other file alone when $end, its kept bytes being $bytes', async ({ end, deleted }) => {
+    const { r, sessionId, token } = await sendAndBreak()
+    if (deleted) rmSync(r.reserved.get('big')!)
+    writeFileSync(join(r.dir, 'big.bin'), others)
+    if (end === 'its sender cancels it') await cancelUpload(target('127.0.0.1', r.port, r.fingerprint), sessionId, 'big', token)
+    else if (end === 'its receiver cancels it') expect(await r.cancel('big')).toBe(true)
+    else await r.pass(T_WAIT_MAX_MS)
+    expect(readdirSync(r.dir)).toEqual(['big.bin'])
+    expect(readFileSync(join(r.dir, 'big.bin'))).toEqual(others)
   })
 })
 

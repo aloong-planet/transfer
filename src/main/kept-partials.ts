@@ -8,7 +8,7 @@ import { T_WAIT_MAX_MS } from '@shared/protocol'
 import type { FileMeta } from '@shared/types'
 import type { MessageStatus } from '@shared/message'
 import type { KeptRow, MessageStore } from './db/messages'
-import { adoptPartial, dropKept, heldBytes, type PartialFile } from './transfer/receive-file'
+import { adoptPartial, discardPartial, dropKept, heldBytes, type PartialFile } from './transfer/receive-file'
 
 /** Whether a transfer in memory holds a message's bytes: its file is waiting or being received */
 const HELD_BY_TRANSFER: Record<MessageStatus, boolean> = {
@@ -82,7 +82,7 @@ export class KeptPartials {
     const partial = await adoptPartial(row.partialPath).catch(() => null)
     if (!partial) return null
     if ((await heldBytes(partial)) > meta.size) {
-      await dropKept(row.partialPath)
+      await discardPartial(partial)
       return null
     }
     return partial

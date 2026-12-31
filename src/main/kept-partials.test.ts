@@ -143,6 +143,14 @@ describe('a resend claims kept bytes (transfer-chat::REQ-014/AC-04, REQ-013/AC-0
     expect(existsSync(k.partPath)).toBe(false)
   })
 
+  test('more bytes than the file has are not claimed and are deleted, and a file that has its name by now stays', async () => {
+    const s = setup()
+    const k = await keptFile(s, { held: 140, stoppedAt: T0 - H })
+    writeFileSync(join(s.receive, 'doc.bin'), 'someone else')
+    expect(await s.kept().claim('FP-A', k.meta)).toBeNull()
+    expect(readdirSync(s.receive)).toEqual(['doc.bin'])
+  })
+
   test('bytes whose folder is gone are not claimed: the file starts from zero', async () => {
     const s = setup()
     const folder = join(dir, 'old-inbox')

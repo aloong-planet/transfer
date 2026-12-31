@@ -19,7 +19,6 @@ import {
   type PartialFile
 } from './receive-file'
 import type { IncomingMessage } from 'node:http'
-import { stat } from 'node:fs/promises'
 import { setImmediate as nextTurn } from 'node:timers/promises'
 import { readFiles } from './request-files'
 import { extractText } from './text-message'
@@ -106,8 +105,8 @@ function uploadQuery(q: Record<string, string | undefined>): { sessionId: string
 /**
  * The bytes the receiver holds for each accepted file of a request that resumes (ADR-0028 `resume`): a resend
  * takes over a waiting file of the same sender (transfer-chat::REQ-014/AC-05), or else the kept bytes of a
- * failed one (transfer-chat::REQ-014/AC-04). Bytes no longer in their folder are dropped and the file starts
- * from zero in the receive folder in force (transfer-chat::REQ-013/AC-03).
+ * failed one (transfer-chat::REQ-014/AC-04). Without bytes to go on from, the file starts from zero in the
+ * receive folder in force (transfer-chat::REQ-013/AC-03).
  */
 async function takeUpKept(
   deps: HttpServerDeps,
@@ -135,8 +134,7 @@ async function takeUpKept(
     let bytes = 0
     if (partial && meta) {
       bytes = await heldBytes(partial)
-      const there = await stat(partial.partPath).catch(() => null)
-      if (!there || bytes > meta.size) {
+      if (bytes === 0 || bytes > meta.size) {
         await discardPartial(partial)
         partial = null
         bytes = 0
@@ -372,15 +370,20 @@ export function createHttpServer(deps: HttpServerDeps): FastifyInstance {
 
     let partial = deps.sessions.partialOf(sessionId, fileId)
     try {
-      if (rawOffset !== undefined) {
-        const held = partial ? await heldBytes(partial) : 0
-        if (held !== wanted) {
-          return reply
-            .code(409)
-            .header('upload-offset', String(held))
-            .header('connection', 'close')
-            .send({ message: 'Upload-Offset differs from the bytes held' })
-        }
+      const held = partial ? await heldBytes(partial) : 0
+      if (rawOffset !== undefined && held !== wanted) {
+        return reply
+          .code(409)
+          .header('upload-offset', String(held))
+          .header('connection', 'close')
+          .send({ message: 'Upload-Offset differs from the bytes held' })
+      }
+      if (partial && held === 0) {
+        // Nothing to go on from: it starts in the receive folder in force (transfer-chat::REQ-013/AC-03)
+        deps.sessions.dropPartial(sessionId, fileId)
+        const gone = partial
+        partial = undefined
+        await discardPartial(gone)
       }
       // What it announces is judged before any of it is taken; one that announces nothing, as its bytes arrive
       const size = decision.fileMeta.size

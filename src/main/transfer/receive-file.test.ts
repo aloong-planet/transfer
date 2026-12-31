@@ -4,8 +4,8 @@
 // before).
 //
 // Not driven: a rename that fails, which needs the receive folder to vanish during the transfer.
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
-import { createHash } from 'node:crypto'
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, truncateSync, unlinkSync, writeFileSync } from 'node:fs'
+import { createHash, randomUUID } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Readable } from 'node:stream'
@@ -136,6 +136,75 @@ describe('a partial file held while its transfer waits', () => {
     const err = await appendToPartial(Readable.from([Buffer.from('x')]), p, 0, 1).catch((e: unknown) => e)
     expect((err as ReceiveError).kind).toBe('disk')
   })
+
+  it('a partial cut short while it is quarantined does not get its name', async () => {
+    dir = mkdtempSync(join(tmpdir(), 'transfer-partial-'))
+    const whole = Buffer.from('0123456789')
+    const p = await reservePartial('doc.txt', dir)
+    await appendToPartial(Readable.from([whole]), p, 0, whole.length)
+    const err = await completePartial(p, sha(whole), async (part) => truncateSync(part, 4)).catch((e: unknown) => e)
+    expect((err as ReceiveError).kind).toBe('sha256')
+    expect(readdirSync(dir)).toEqual([])
+  })
+
+  it('a partial given up is not completed any more', async () => {
+    dir = mkdtempSync(join(tmpdir(), 'transfer-partial-'))
+    const p = await reservePartial('doc.txt', dir)
+    await appendToPartial(Readable.from([Buffer.from('bytes')]), p, 0, 5)
+    await discardPartial(p)
+    writeFileSync(join(dir, 'doc.txt'), 'someone else')
+    await expect(completePartial(p, undefined, async () => {})).rejects.toBeInstanceOf(ReceiveError)
+    expect(readdirSync(dir)).toEqual(['doc.txt'])
+    expect(readFileSync(join(dir, 'doc.txt'), 'utf8')).toBe('someone else')
+  })
+
+  it('nothing more is written to a partial given up', async () => {
+    dir = mkdtempSync(join(tmpdir(), 'transfer-partial-'))
+    const p = await reservePartial('doc.txt', dir)
+    await appendToPartial(Readable.from([Buffer.from('by')]), p, 0, 5)
+    await discardPartial(p)
+    await expect(appendToPartial(Readable.from([Buffer.from('tes')]), p, 2, 5)).rejects.toBeInstanceOf(ReceiveError)
+    expect(readdirSync(dir)).toEqual([])
+  })
+
+  it('one given up while it is being completed leaves nothing, and its name is free again', async () => {
+    dir = mkdtempSync(join(tmpdir(), 'transfer-partial-'))
+    const p = await reservePartial('doc.txt', dir)
+    await appendToPartial(Readable.from([Buffer.from('bytes')]), p, 0, 5)
+    let discarded: Promise<void> | undefined
+    await completePartial(p, undefined, async () => void (discarded = discardPartial(p)))
+    await discarded
+    expect(readdirSync(dir)).toEqual([])
+    expect((await reservePartial('doc.txt', dir)).finalName).toBe('doc.txt')
+  })
+
+  it('a name is free again once the file that had it is gone, received here or not', async () => {
+    dir = mkdtempSync(join(tmpdir(), 'transfer-partial-'))
+    writeFileSync(join(dir, 'doc.txt'), 'someone else')
+    const received = await receiveFileToDir(Readable.from([Buffer.from('bytes')]), 'doc.txt', dir, 5, undefined, async () => {})
+    expect(received.fileName).toBe('doc (1).txt')
+    for (const name of readdirSync(dir)) unlinkSync(join(dir, name))
+    expect((await reservePartial('doc.txt', dir)).finalName).toBe('doc.txt')
+    expect((await reservePartial('doc.txt', dir)).finalName).toBe('doc (1).txt')
+  })
+
+  it('discarding it again leaves the file alone that reserved its name since', async () => {
+    dir = mkdtempSync(join(tmpdir(), 'transfer-partial-'))
+    const p = await reservePartial('doc.txt', dir)
+    await discardPartial(p)
+    const next = await reservePartial('doc.txt', dir)
+    expect(next.finalName).toBe('doc.txt')
+    await discardPartial(p)
+    expect(readdirSync(dir)).toEqual(['doc.txt'])
+  })
+
+  it('a name stays reserved when the empty file at it is deleted, in any letter case', async () => {
+    dir = mkdtempSync(join(tmpdir(), 'transfer-partial-'))
+    await reservePartial('doc.txt', dir)
+    unlinkSync(join(dir, 'doc.txt'))
+    expect((await reservePartial('doc.txt', dir)).finalName).toBe('doc (1).txt')
+    expect((await reservePartial('DOC.txt', dir)).finalName).toBe('DOC (2).txt')
+  })
 })
 
 // ── Taking up bytes kept across a restart (transfer-chat::REQ-013/AC-01, REQ-014/AC-04) ──
@@ -173,6 +242,33 @@ describe('a partial file kept across a restart', () => {
     expect(res.fileName).toBe('doc (1).txt')
     expect(readFileSync(join(dir, 'doc.txt'), 'utf8')).toBe('someone else')
     expect(readFileSync(join(dir, 'doc (1).txt')).toString()).toBe(whole.toString())
+  })
+
+  // JavaScript counts these two as line ends, and a sender's file may have them in its name
+  it.each(['Q3\u2028report.pdf', 'Q3\u2029report.pdf'])('takes no other name than its own, called %j', async (name) => {
+    dir = mkdtempSync(join(tmpdir(), 'transfer-kept-'))
+    const whole = Buffer.from('bytes')
+    const received = await receiveFileToDir(Readable.from([whole]), name, dir, whole.length, sha(whole), async () => {})
+    expect(received.fileName).toBe(name)
+    expect(readdirSync(dir)).toEqual([name])
+    unlinkSync(join(dir, name))
+    await discardPartial(await reservePartial(name, dir))
+    expect(readdirSync(dir)).toEqual([])
+    writeFileSync(join(dir, name), '')
+    writeFileSync(join(dir, `${name}.${randomUUID()}.part`), 'kept')
+    const kept = readdirSync(dir).find((n) => n.endsWith('.part'))!
+    expect((await adoptPartial(join(dir, kept))).finalName).toBe(name)
+  })
+
+  it('leaves the name to a file being received that has reserved it since', async () => {
+    dir = mkdtempSync(join(tmpdir(), 'transfer-kept-'))
+    const [first, second] = ['.part', '.part'].map((end) => join(dir, `doc.txt.${randomUUID()}${end}`))
+    for (const part of [first, second]) writeFileSync(part, 'kept')
+    const live = await reservePartial('doc.txt', dir)
+    expect(live.finalName).toBe('doc.txt')
+    expect((await adoptPartial(first)).finalName).toBe('doc (1).txt')
+    await dropKept(second)
+    expect(readdirSync(dir).filter((n) => !n.endsWith('.part')).sort()).toEqual(['doc (1).txt', 'doc.txt'])
   })
 
   it.each([
