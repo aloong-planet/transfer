@@ -1,7 +1,10 @@
 // Resuming a broken transfer between two Transfer apps (transfer-chat::REQ-012, REQ-013, REQ-015, ADR-0028):
 // a real HTTPS receiver and the real sender client, joined through a TCP proxy that can cut the connection
-// and refuse new ones until it is restored. The receiver listens on `::`, so the sender can come back from
-// another source address (::1 instead of 127.0.0.1).
+// and refuse new ones until it is restored. The receiver can be given an entrance at ::1, by which the sender
+// comes back from another source address.
+//
+// The receiver's clock stands still unless a test moves it (`pass`, `idle`), and a transfer is cut at a point it is held at.
+// Judged by the time that really passes, a machine that stands still for a moment makes a flowing transfer look idle.
 //
 // Not driven here: the sender's own waiting and retrying (ChatService, chat-service.resume.test.ts) and
 // its 24 hours (the same file, with an injected clock).
@@ -20,10 +23,9 @@ import type { FastifyInstance } from 'fastify'
 import { cancelReceivedFile, createHttpServer, sweepReceiver, type HttpServerDeps, type ReceiveFailure } from './http-server'
 import { cancelUpload, queryOffset, sendFiles, uploadFrom, type SendTarget, type SentFile } from './http-client'
 import { SessionManager } from './session'
-import { EP } from '@shared/protocol'
+import { EP, T_IDLE_MS, T_WAIT_MAX_MS } from '@shared/protocol'
 import { httpsPostJson, makeReceiverTls, selfInfo, sha256, waitUntil } from './testing/peers'
 
-const IDLE_MS = 300
 const SENDER = selfInfo('Sender', 'FP-SENDER')
 
 interface Receiver {
@@ -49,7 +51,37 @@ interface Receiver {
   /** the senders of the requests the user was asked about, in order */
   asked: string[]
   setReceiveDir: (dir: string) => void
+  /** Opens another entrance to the receiver at `host`, and gives its port */
+  alsoAt: (host: string) => Promise<number>
+  /** Moves the receiver's clock on, which nothing else does, and has it judge its timeouts */
+  pass: (ms: number) => Promise<void>
+  /** Once the receiver is through with the uploads that reached it, it hears nothing for its idle timeout */
+  idle: () => Promise<void>
   close: () => Promise<void>
+}
+
+/** Knows how many uploads the receiver is busy with */
+class Sessions extends SessionManager {
+  uploading = 0
+
+  registerUpload(...args: Parameters<SessionManager['registerUpload']>): ReturnType<SessionManager['registerUpload']> {
+    const done = super.registerUpload(...args)
+    if (!done) return null
+    this.uploading++
+    return () => {
+      this.uploading--
+      done()
+    }
+  }
+}
+
+/** A receiver that answers without `resume`, as another LocalSend app does */
+class PlainSessions extends Sessions {
+  respond(...args: Parameters<SessionManager['respond']>): ReturnType<SessionManager['respond']> {
+    const res = super.respond(...args)
+    if (res.kind === 'accepted') delete res.resume
+    return res
+  }
 }
 
 const cleanups: Array<() => Promise<void> | void> = []
@@ -59,8 +91,8 @@ afterEach(async () => {
 
 async function startReceiver(
   opts: {
-    waitMaxMs?: number
-    sessions?: SessionManager
+    /** The receiver does not resume */
+    plain?: boolean
     onProgress?: (fileId: string, received: number) => void
     /** Requests are asked about (accepted) rather than accepted without asking */
     ask?: boolean
@@ -69,7 +101,8 @@ async function startReceiver(
   const { tls, fingerprint } = await makeReceiverTls()
   const dir = mkdtempSync(join(tmpdir(), 'transfer-resume-'))
   let receiveDir = dir
-  const sessions = opts.sessions ?? new SessionManager({ now: Date.now, idleTimeoutMs: IDLE_MS, waitMaxMs: opts.waitMaxMs ?? 60_000 })
+  let clock = 0
+  const sessions = new (opts.plain ? PlainSessions : Sessions)({ now: () => clock })
   const r = {
     dir,
     fingerprint,
@@ -115,30 +148,46 @@ async function startReceiver(
     }
   }
   const app: FastifyInstance = createHttpServer(deps)
-  await app.listen({ host: '::', port: 0 })
+  // Not on `::`: for that, macOS also gives a port another program has on 127.0.0.1, which then gets what is sent there
+  await app.listen({ host: '127.0.0.1', port: 0 })
   const port = (app.server.address() as net.AddressInfo).port
-  const sweeper = setInterval(() => void sweepReceiver(sessions, deps), 50)
+  const alsoAt = async (host: string): Promise<number> => {
+    const entrance = net.createServer((socket) => app.server.emit('connection', socket))
+    await new Promise<void>((res) => entrance.listen(0, host, res))
+    // Its connections end with the receiver's
+    cleanups.push(() => void entrance.close())
+    return (entrance.address() as net.AddressInfo).port
+  }
+  const pass = async (ms: number): Promise<void> => {
+    clock += ms
+    await sweepReceiver(sessions, deps)
+  }
+  const idle = async (): Promise<void> => {
+    await waitUntil(() => sessions.uploading === 0)
+    await pass(T_IDLE_MS)
+  }
   const close = async (): Promise<void> => {
-    clearInterval(sweeper)
     await app.close()
     rmSync(dir, { recursive: true, force: true })
   }
   cleanups.push(close)
-  return { ...r, port, close, cancel: async (fileId) => (await cancelReceivedFile(sessions, fileId)) !== null }
+  return { ...r, port, alsoAt, pass, idle, close, cancel: async (fileId) => (await cancelReceivedFile(sessions, fileId)) !== null }
 }
 
-/** A TCP proxy from 127.0.0.1 to the receiver that can cut every connection and refuse new ones */
+/** A TCP proxy from 127.0.0.1 to the receiver that can cut every connection and refuse new ones, and hold or slow what is sent */
 async function startProxy(toPort: number): Promise<{
   port: number
   cut: () => void
   restore: () => void
-  slow: (ms: number, onChunk?: () => void) => void
+  /** Lets no more than about `bytes` of each connection through, until it is cut */
+  hold: (bytes: number) => void
+  slow: (ms: number) => void
   refused: () => number
 }> {
   let refusing = false
   let refused = 0
   let delayMs = 0
-  let onSlowChunk = (): void => {}
+  let most = Infinity
   const sockets = new Set<net.Socket>()
   const server = net.createServer((client) => {
     if (refusing) {
@@ -155,11 +204,16 @@ async function startProxy(toPort: number): Promise<{
         upstream.destroy()
       })
     }
+    let through = 0
     client.on('data', (chunk) => {
-      if (delayMs === 0) return void upstream.write(chunk)
+      if (delayMs === 0) {
+        upstream.write(chunk)
+        through += chunk.length
+        if (through >= most) client.pause()
+        return
+      }
       client.pause()
       setTimeout(() => {
-        onSlowChunk()
         upstream.write(chunk)
         client.resume()
       }, delayMs)
@@ -175,14 +229,17 @@ async function startProxy(toPort: number): Promise<{
     port: (server.address() as net.AddressInfo).port,
     cut: () => {
       refusing = true
+      most = Infinity
       for (const s of sockets) s.destroy()
     },
     restore: () => {
       refusing = false
     },
-    slow: (ms, onChunk = () => {}) => {
+    hold: (bytes) => {
+      most = bytes
+    },
+    slow: (ms) => {
       delayMs = ms
-      onSlowChunk = onChunk
     },
     refused: () => refused
   }
@@ -235,31 +292,40 @@ function uploadPath(sessionId: string, fileId: string, token: string): string {
 }
 
 /**
- * Sends `big` (and `small`, when given, which arrives first) through a proxy that cuts once the receiver
- * holds 300 KB of `big`; resolves once the receiver shows `big` waiting.
+ * Sends `big` (and `small`, when given) through a proxy that lets no more than 1 MB of `big` through, and cuts once the
+ * receiver holds 300 KB of it and the sender knows that `small` arrived. Then the receiver hears nothing until `big` waits.
  */
-async function sendAndBreak(opts: { waitMaxMs?: number; small?: boolean; ask?: boolean; sessions?: SessionManager } = {}) {
+async function sendAndBreak(opts: { small?: boolean; ask?: boolean; onProgress?: (fileId: string) => void } = {}) {
   const big = randomBytes(8 * 1024 * 1024)
   const bigPath = writeTemp('big.bin', big)
   let proxy: Awaited<ReturnType<typeof startProxy>> | null = null
+  let started = false
+  let smallEnded = !opts.small
   let cut = false
+  const cutWhenDue = (): void => {
+    if (cut || !started || !smallEnded) return
+    cut = true
+    proxy!.cut()
+  }
   const r = await startReceiver({
-    waitMaxMs: opts.waitMaxMs,
-    sessions: opts.sessions,
     ask: opts.ask,
     onProgress: (id, received) => {
-      if (cut || id !== 'big' || received < 300_000 || (opts.small && !r.done.has('small'))) return
-      cut = true
-      proxy!.cut()
+      if (id === 'big' && received >= 300_000) started = true
+      cutWhenDue()
+      opts.onProgress?.(id)
     }
   })
   proxy = await startProxy(r.port)
+  proxy.hold(1024 * 1024)
   const files = [{ id: 'big', path: bigPath, resumeKey: 'key-big' }]
   const small = randomBytes(1024)
   if (opts.small) files.unshift({ id: 'small', path: writeTemp('small.bin', small), resumeKey: 'key-small' })
-  const res = await sendFiles(target('127.0.0.1', proxy.port, r.fingerprint), SENDER, files)
+  const res = await sendFiles(target('127.0.0.1', proxy.port, r.fingerprint), SENDER, files, undefined, undefined, undefined, (_s, f) => {
+    if (f.fileId === 'small') smallEnded = true
+    cutWhenDue()
+  })
   if (res.kind !== 'stopped') throw new Error(`expected stopped, got ${res.kind}`)
-  await waitUntil(() => r.waiting.includes('big'), 3000)
+  await r.idle()
   const bigFile = res.files.find((f) => f.fileId === 'big') as SentFile
   return { r, proxy, res, big, bigPath, small, token: bigFile.token, sessionId: res.sessionId }
 }
@@ -306,7 +372,7 @@ describe('a broken transfer waits and continues (transfer-chat::REQ-012)', () =>
 
   test('the sender may come back from another address with the token; a file in progress may not (AC-03)', async () => {
     const { r, big, bigPath, sessionId, token } = await sendAndBreak()
-    const elsewhere = target('::1', r.port, r.fingerprint)
+    const elsewhere = target('::1', await r.alsoAt('::1'), r.fingerprint)
     const held = await queryOffset(elsewhere, sessionId, 'big', token)
     if (held.kind !== 'held') throw new Error(`expected held, got ${JSON.stringify(held)}`)
     expect(await uploadFrom(elsewhere, sessionId, 'big', token, bigPath, held.offset)).toEqual({ kind: 'done' })
@@ -326,8 +392,9 @@ describe('a broken transfer waits and continues (transfer-chat::REQ-012)', () =>
   })
 
   test('a file waiting past its limit fails as interrupted and its bytes are deleted (AC-05)', async () => {
-    const { r } = await sendAndBreak({ waitMaxMs: 400 })
-    await waitUntil(() => r.failed.get('big') === 'interrupted', 3000)
+    const { r } = await sendAndBreak()
+    await r.pass(T_WAIT_MAX_MS)
+    expect(r.failed.get('big')).toBe('interrupted')
     expect(readdirSync(r.dir)).toEqual([])
   })
 
@@ -396,26 +463,25 @@ describe('a broken transfer waits and continues (transfer-chat::REQ-012)', () =>
   })
 
   test('a slow resumed upload longer than the idle timeout is not stopped (ADR-0020)', async () => {
-    // From the slow phase on, the receiver's clock moves only with the bytes: 50 ms for each chunk the proxy lets
-    // through. A machine that stalls for IDLE_MS cannot make a flowing upload look idle, and one whose bytes do not
-    // count as activity still passes IDLE_MS within a few chunks.
-    let slowClock: number | null = null
-    const sessions = new SessionManager({ now: () => slowClock ?? Date.now(), idleTimeoutMs: IDLE_MS, waitMaxMs: 60_000 })
-    const { r, proxy, big, bigPath, sessionId, token } = await sendAndBreak({ sessions })
+    // A sixth of the idle timeout goes by after each chunk: bytes that did not count as activity would reach it with the sixth
+    let took: number | null = null
+    const { r, proxy, big, bigPath, sessionId, token } = await sendAndBreak({
+      onProgress: () => {
+        if (took === null) return
+        took += T_IDLE_MS / 6
+        void r.pass(T_IDLE_MS / 6)
+      }
+    })
     proxy.restore()
-    slowClock = Date.now()
-    proxy.slow(10, () => (slowClock! += 50))
     const t = target('127.0.0.1', proxy.port, r.fingerprint)
     const held = await queryOffset(t, sessionId, 'big', token)
     if (held.kind !== 'held') throw new Error('expected held')
-    // the rest of the file through the slowed proxy, at least IDLE_MS several times over
-    writeFileSync(bigPath, big)
-    const started = slowClock
+    took = 0
     expect(await uploadFrom(t, sessionId, 'big', token, bigPath, held.offset)).toEqual({ kind: 'done' })
-    expect(slowClock - started).toBeGreaterThan(IDLE_MS * 3)
+    expect(took).toBeGreaterThan(T_IDLE_MS * 3)
     expect(r.waiting).toEqual(['big'])
     expect(sha256(readFileSync(r.done.get('big')!))).toBe(sha256(big))
-  }, 30_000)
+  })
 })
 
 describe('a resend continues from the bytes the receiver holds (transfer-chat::REQ-014)', () => {
@@ -622,8 +688,7 @@ describe('a file of more bytes than its sender stated ends there', () => {
   })
 
   test('a file stated as empty takes no byte, and one stated as large as it is arrives, with and without a length', async () => {
-    // Not so short an idle timeout that a slow machine reaches it between two uploads
-    const r = await startReceiver({ sessions: new SessionManager({ now: Date.now, idleTimeoutMs: 10_000 }) })
+    const r = await startReceiver()
     const whole = Buffer.alloc(100_000, 'x')
     const { sessionId, tokens } = await askResumable(r, { empty: { content: Buffer.alloc(0) }, nothing: { content: Buffer.alloc(0) }, a: { content: whole }, b: { content: whole } })
     expect((await rawRequest(r.port, 'POST', uploadPath(sessionId, 'empty', tokens.empty), {}, Buffer.from('x'))).status).toBe(500)
@@ -692,25 +757,14 @@ describe('the resume contract (ADR-0028)', () => {
   })
 })
 
-/** A receiver that answers without `resume`, as another LocalSend app does */
-class PlainReceiver extends SessionManager {
-  respond(...args: Parameters<SessionManager['respond']>): ReturnType<SessionManager['respond']> {
-    const res = super.respond(...args)
-    if (res.kind === 'accepted') delete res.resume
-    return res
-  }
-}
-
 describe('a receiver that goes away in the middle of many files (transfer-chat::REQ-018)', () => {
   test.each([
     { which: 'resumes', outcome: 'waiting', plain: false },
     { which: 'does not resume', outcome: 'failed', plain: true }
   ])('one that $which: the files not started end as those whose connection broke, without trying each (AC-05)', async ({ outcome, plain }) => {
     let proxy: Awaited<ReturnType<typeof startProxy>> | null = null
-    const Sessions = plain ? PlainReceiver : SessionManager
-    const r: Receiver = await startReceiver({
-      // Not so short that a slow machine reaches it before the files are on their way
-      sessions: new Sessions({ now: Date.now, idleTimeoutMs: 1500 }),
+    const r = await startReceiver({
+      plain,
       onProgress: (id) => {
         if (id === 'f20') proxy!.cut()
       }
@@ -731,8 +785,9 @@ describe('a receiver that goes away in the middle of many files (transfer-chat::
     // The ten on their way break and nine more try, or a few more where an answer still came through in between
     expect(proxy.refused()).toBeLessThan(30)
     // The receiver ends every file as well, and is through with its folder before that is deleted
-    // (what PlainReceiver leaves out is only in its answer, so its files wait too)
-    await waitUntil(() => r.done.size + new Set(r.waiting).size === files.length, 8000)
+    // (what PlainSessions leaves out is only in its answer, so its files wait too)
+    await r.idle()
+    expect(r.done.size + new Set(r.waiting).size).toBe(files.length)
     if (plain) return
     // Back again, every file continues
     proxy.restore()
@@ -746,16 +801,14 @@ describe('a receiver that goes away in the middle of many files (transfer-chat::
   }, 15_000)
 
   test('a file that starts when the receiver already waits is not refused for good: it waits and continues too (AC-06)', async () => {
-    let ahead = 0
-    const sessions = new SessionManager({ now: () => Date.now() + ahead, idleTimeoutMs: 10_000 })
+    let waits = false
     const arriving = new Set<string>()
-    const r = await startReceiver({
-      sessions,
+    const r: Receiver = await startReceiver({
       onProgress: (id) => {
-        if (arriving.add(id).size < 10 || ahead > 0) return
+        if (arriving.add(id).size < 10 || waits) return
+        waits = true
         // The receiver has heard nothing for its idle timeout; the connection is there again right away
-        ahead = 11_000
-        sessions.sweep()
+        void r.pass(T_IDLE_MS)
       }
     })
     const big = writeTemp('big.bin', randomBytes(16 * 1024 * 1024))
@@ -797,7 +850,7 @@ describe('with a peer that does not resume (transfer-chat::REQ-015)', () => {
   })
 
   test('a file that fails does not fail or stop the others: each ends by its own outcome (transfer-chat::REQ-018/AC-02)', async () => {
-    const r = await startReceiver({ sessions: new PlainReceiver({ now: Date.now, idleTimeoutMs: IDLE_MS }) })
+    const r = await startReceiver({ plain: true })
     const keep = randomBytes(2 * 1024 * 1024)
     const goneDir = mkdtempSync(join(tmpdir(), 'transfer-gone-'))
     cleanups.push(() => rmSync(goneDir, { recursive: true, force: true }))
@@ -832,7 +885,7 @@ describe('with a peer that does not resume (transfer-chat::REQ-015)', () => {
     let proxy: Awaited<ReturnType<typeof startProxy>> | null = null
     let cut = false
     const r = await startReceiver({
-      sessions: new PlainReceiver({ now: Date.now, idleTimeoutMs: IDLE_MS }),
+      plain: true,
       onProgress: (_id, received) => {
         if (!cut && received >= 300_000) {
           cut = true
