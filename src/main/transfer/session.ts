@@ -390,9 +390,13 @@ export class SessionManager {
     return this.activeSession(sessionId)?.partials.get(fileId)
   }
 
-  /** Forgets the bytes held for a file of the current transfer (the caller deletes them) */
+  /**
+   * Forgets the bytes held for a file of a transfer that is current or waits (the caller deletes them, and lets go of the
+   * name reserved for the file: remembered still, the file would later replace or delete whatever has that name by then)
+   */
   dropPartial(sessionId: string, fileId: string): void {
-    this.activeSession(sessionId)?.partials.delete(fileId)
+    const s = this.activeSession(sessionId) ?? this.waiting.get(sessionId)
+    s?.partials.delete(fileId)
   }
 
   /**

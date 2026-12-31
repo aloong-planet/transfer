@@ -868,14 +868,23 @@ describe('a receiver that goes away in the middle of many files (transfer-chat::
   })
 })
 
+/**
+ * From closing the file on, these hold for a file of any size, and also when its sender has given up waiting for the answer,
+ * as Transfer's own does after T_UPLOAD_IDLE_MS. Up to then only for one small enough to come whole while the disk stands
+ * still (some 130 KB), and while its connection lasts; another is given up on both sides, as one whose connection breaks.
+ */
 describe('a file whose last bytes have come, while the receiver puts it in place (transfer-chat section B)', () => {
   /** Small enough to come whole while none of it has been written */
   const content = randomBytes(30_000)
   const octets = { 'content-type': 'application/octet-stream' }
 
-  /** The receiver has accepted the files `ids`, each of `content`, and has no byte of them yet */
-  async function offer(r: Receiver, ids: string[], resumes = true): Promise<{ sessionId: string; tokenOf: (id: string) => string; path: (id: string) => string }> {
-    const one = { size: content.length, fileType: 'application/octet-stream', sha256: sha256(content) }
+  /** The receiver has accepted the files `ids`, each of `bytes`, and has no byte of them yet */
+  async function offer(
+    r: Receiver,
+    ids: string[],
+    { resumes = true, bytes = content } = {}
+  ): Promise<{ sessionId: string; tokenOf: (id: string) => string; path: (id: string) => string }> {
+    const one = { size: bytes.length, fileType: 'application/octet-stream', sha256: sha256(bytes) }
     const res = await httpsPostJson(`https://127.0.0.1:${r.port}${EP.prepareUpload}`, {
       info: SENDER,
       files: Object.fromEntries(ids.map((id) => [id, { ...one, id, fileName: `${id}.bin`, resumeKey: resumes ? `key-${id}` : undefined }]))
@@ -891,7 +900,7 @@ describe('a file whose last bytes have come, while the receiver puts it in place
     'is received however long the disk stands still at $at, when its sender $sender',
     async ({ at, resumes }) => {
       const r = await startReceiver()
-      const { path } = await offer(r, ['f'], resumes)
+      const { path } = await offer(r, ['f'], { resumes })
       disk.at = at
       disk.meanwhile = async () => {
         await r.allCome()
@@ -904,17 +913,27 @@ describe('a file whose last bytes have come, while the receiver puts it in place
     }
   )
 
-  test.each(steps)('is not begun again when its sender asks how much is held, the disk standing still at %s: the answer is 409 until it is received', async (at) => {
+  test.each([
+    { at: 'open', sender: 'still waiting for the answer', gone: false },
+    { at: 'write', sender: 'still waiting for the answer', gone: false },
+    { at: 'close', sender: 'its connection gone', gone: true },
+    { at: 'rename', sender: 'its connection gone', gone: true }
+  ])('is not begun again when its sender, $sender, asks how much is held, the disk standing still at $at: the answer is 409 until it is received', async ({ at, gone }) => {
     const r = await startReceiver()
     const { sessionId, tokenOf, path } = await offer(r, ['f'])
     const ask = (): ReturnType<typeof queryOffset> => queryOffset(target('127.0.0.1', r.port, r.fingerprint), sessionId, 'f', tokenOf('f'))
+    const upload = https.request({ host: '127.0.0.1', port: r.port, path: path('f'), method: 'POST', rejectUnauthorized: false, headers: { ...octets, 'content-length': String(content.length) } })
+    upload.on('error', () => {})
+    upload.on('response', (res) => res.resume())
     const meanwhile: unknown[] = []
     disk.at = at
     disk.meanwhile = async () => {
       await r.allCome()
+      if (gone) await new Promise((over) => upload.once('close', over).destroy())
       meanwhile.push(await ask(), await ask())
     }
-    expect((await rawRequest(r.port, 'POST', path('f'), octets, content)).status).toBe(200)
+    upload.end(content)
+    await waitUntil(() => r.done.has('f'))
     expect(meanwhile).toEqual([
       { kind: 'status', status: 409 },
       { kind: 'status', status: 409 }
@@ -957,6 +976,47 @@ describe('a file whose last bytes have come, while the receiver puts it in place
     await waitUntil(() => r.progress.get('f')?.at(-1) === content.length)
     await r.pass(T_IDLE_MS)
     expect(r.waiting).toEqual(['f'])
+  })
+})
+
+describe('a waiting file that could not be stored (spec transfer-chat, section B, another file taking its name)', () => {
+  test.each([
+    { sender: 'comes back', comesBack: true },
+    { sender: 'does not come back', comesBack: false }
+  ])('leaves the file alone that has its name by now, when its sender $sender', async ({ comesBack }) => {
+    const r = await startReceiver()
+    const [bytes, others] = [randomBytes(1024 * 1024), randomBytes(1000)]
+    const offer = async (content: Buffer, resumeKey: string): Promise<{ sessionId: string; token: string; path: string }> => {
+      const res = await httpsPostJson(`https://127.0.0.1:${r.port}${EP.prepareUpload}`, {
+        info: SENDER,
+        files: { f: { id: 'f', fileName: 'photo.png', size: content.length, fileType: 'image/png', sha256: sha256(content), resumeKey } }
+      })
+      const body = await res.json()
+      const token = (body.files as Record<string, string>).f
+      return { sessionId: body.sessionId as string, token, path: uploadPath(body.sessionId as string, 'f', token) }
+    }
+    const first = await offer(bytes, 'key-1')
+    disk.at = 'open'
+    disk.meanwhile = async () => {
+      await r.pass(T_IDLE_MS)
+      throw new Error('EIO')
+    }
+    await rawRequest(r.port, 'POST', first.path, {}, bytes).catch(() => {})
+    await waitUntil(() => readdirSync(r.dir).length === 0)
+    expect(r.waiting).toEqual(['f'])
+
+    const second = await offer(others, 'key-2')
+    expect((await rawRequest(r.port, 'POST', second.path, {}, others)).status).toBe(200)
+    if (comesBack) {
+      const to = target('127.0.0.1', r.port, r.fingerprint)
+      expect(await queryOffset(to, first.sessionId, 'f', first.token)).toEqual({ kind: 'held', offset: 0 })
+      expect((await rawRequest(r.port, 'POST', first.path, { 'upload-offset': '0' }, bytes)).status).toBe(200)
+      expect(readFileSync(join(r.dir, 'photo (1).png'))).toEqual(bytes)
+    } else {
+      await r.pass(T_WAIT_MAX_MS)
+      expect(r.failed.get('f')).toBe('interrupted')
+    }
+    expect(readFileSync(join(r.dir, 'photo.png'))).toEqual(others)
   })
 })
 
