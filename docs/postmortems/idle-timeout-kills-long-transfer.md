@@ -50,7 +50,7 @@
 
 ## Later: the time after the last byte
 
-The bytes refresh the timer while they flow. After the last one the receiver still closes the file, quarantines it and gives it its name, and that time counted as idle too. It is milliseconds on a local disk; in a receive folder on a slow network drive it can pass 30 seconds (reasoned, not measured on one).
+The bytes refresh the timer while they flow. After the last one has come the receiver still writes what it has in memory, closes the file, quarantines it and gives it its name, and that time counted as idle too. It is milliseconds on a local disk; in a receive folder on a slow network drive it can pass 30 seconds (reasoned, not measured on one).
 
 | Transfer | What happened then |
 |---|---|
@@ -61,6 +61,11 @@ The bytes refresh the timer while they flow. After the last one the receiver sti
 
 It came to light while the flaky resume tests were taken apart ([test-timing-under-load.md](test-timing-under-load.md)): a red case showed `waiting` for a file that had been sent whole. That red was the test's own clock; the question whether it could happen with the real one was worth asking separately.
 
-What was done: on the desktop a file whose request body has ended keeps its transfer from going idle until it is in place, and its sender asking meanwhile is told to ask again. On the iPhone such a file is received although its transfer waits.
+What was done: on the desktop a file whose request has come whole keeps its transfer from going idle until it is in place, and its sender asking meanwhile is told to ask again. On the iPhone such a file is received although its transfer waits, and one that cannot be stored then starts from zero.
 
-Not caught before, because the tests here move only the time *between* bytes. `resume.integration.test.ts` now lets time pass between the last byte and the final name, with the reverse beside it: a sender that has sent every byte but keeps its request open still goes idle.
+Two traps in the first attempt, both found by an independent review:
+
+- **A stream's `'end'` is not when the last byte came.** It fires once the reader has taken everything, so a disk that stands still while opening the file or writing its tail was not covered. `IncomingMessage.complete` says that the request has come whole.
+- **Destroying such a request without an error leaves `pipeline()` waiting for ever** (seen on Node 22.16 and 26.13): complete but not read to its end, it counts neither as ended nor as broken. The bytes held were then never given up, and every question about the file, its cancel included, went unanswered. The request is now destroyed with an error.
+
+Not caught before, because the tests here move only the time *between* bytes. `resume.integration.test.ts` now lets the disk stand still at each step from opening the file to renaming it, with the reverse beside it: a sender that has sent every byte but keeps its request open still goes idle.

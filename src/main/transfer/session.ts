@@ -47,10 +47,15 @@ interface Session {
   byResendKey?: Map<string, string[]>
 }
 
-interface UploadInFlight {
+export interface UploadInFlight {
   abort: () => void
-  /** The sender has sent all of it: what is left is for this device to complete the file (`bodyEnded`) */
-  ended: boolean
+  /**
+   * Whether the request has come whole. What is left then is for this device to put the file in place: to write what it
+   * has of it, close it, quarantine it and give it its name, which a slow folder (a network drive) can draw out past the
+   * idle timeout. Nothing more is awaited from the sender, so that time is not idle (`sweep`): judged idle, a file that
+   * arrived whole would wait and later be deleted, while its sender is told that it arrived.
+   */
+  hasAllCome: () => boolean
 }
 
 /** The files of a transfer that stopped before all of them arrived */
@@ -348,11 +353,11 @@ export class SessionManager {
     if (!active && s.pending.size === 0) return { kind: 'received', size, resumed: [] }
     if (active) {
       // The sender asks again: the request it had in flight for this file is gone on its side. Drop
-      // it here too, so that no late byte lands after the answer; it asks again shortly. One whose body
-      // has ended has no late bytes: the file is being completed, and an answer to go on would begin it again.
+      // it here too, so that no late byte lands after the answer; it asks again shortly. One that
+      // has come whole has no late bytes: the file is being put in place, and an answer to go on would begin it again.
       const inFlight = active.uploads.get(fileId)
       if (inFlight) {
-        if (!inFlight.ended) {
+        if (!inFlight.hasAllCome()) {
           active.uploads.delete(fileId)
           inFlight.abort()
         }
@@ -391,28 +396,16 @@ export class SessionManager {
   }
 
   /**
-   * Records a file's upload request as in flight, with how to abort it. Returns the call that ends the
+   * Records a file's upload request as in flight. Returns the call that ends the
    * record, or null when that file already has a request in flight (or the transfer is not current).
    */
-  registerUpload(sessionId: string, fileId: string, abort: () => void): (() => void) | null {
+  registerUpload(sessionId: string, fileId: string, upload: UploadInFlight): (() => void) | null {
     const s = this.activeSession(sessionId)
     if (!s || s.uploads.has(fileId)) return null
-    const upload: UploadInFlight = { abort, ended: false }
     s.uploads.set(fileId, upload)
     return () => {
       if (s.uploads.get(fileId) === upload) s.uploads.delete(fileId)
     }
-  }
-
-  /**
-   * The body of a file's upload request has come to its end. Until the request is over this device completes the
-   * file: closes it, quarantines it and gives it its name, which a slow folder (a network drive) can draw out past
-   * the idle timeout. The sender has nothing left to send then, so that time is not idle (`sweep`): judged idle, a
-   * file that arrived whole would wait and later be deleted, while its sender is told that it arrived.
-   */
-  bodyEnded(sessionId: string, fileId: string): void {
-    const upload = this.activeSession(sessionId)?.uploads.get(fileId)
-    if (upload) upload.ended = true
   }
 
   /**
@@ -621,7 +614,7 @@ export class SessionManager {
     const now = this.now()
     const s = this.session
     if (s) {
-      if ([...s.uploads.values()].some((u) => u.ended)) s.lastActivity = now
+      if ([...s.uploads.values()].some((u) => u.hasAllCome())) s.lastActivity = now
       const elapsed = now - s.lastActivity
       if (s.phase === 'pending' && elapsed >= this.dialogTimeoutMs) {
         this.clear()

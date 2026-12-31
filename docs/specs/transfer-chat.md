@@ -238,7 +238,7 @@ On the desktop:
 | 多个文件同时传 | 各传各的,互不干扰;**全部收完**才算这次传输完成 | 〔测〕 |
 | 重复传一个**已经收到**的文件 | 幂等:丢弃重复内容,不重复落盘,仍回成功 | 〔测〕 |
 | 单个文件传输耗时超过空闲阈值 | **不算空闲**:收到的每个字节都算有字节在动,包括上面那条被丢弃的重复内容 | 〔测〕 |
-| The last bytes of a file have come, and the receiver is still putting it in place | Not idle on the receiver's side, however long that takes: the file is received | 〔测〕 |
+| The last bytes of a file have come, and the receiver is still putting it in place | Not idle for the receiver, however long that takes: it stays busy and receives the file | 〔测〕 |
 | 真的没有字节在动;发送方那侧长时间没有字节被传输层接受;对端收完了却迟不回应 | 按空闲处理,见「传输中途连接断开」 | 〔测〕 |
 | 两端同时判定超时 | 接收方先放手,两端阈值的序关系见 ADR-0020 | 〔门〕 |
 | The sender cancels the whole transfer midway | The receiver stops receiving, deletes the temporary files, bytes it held for a resume included, and ends the session. On the desktop and on the iPhone alike, each file of it not yet received shows 已取消 / Cancelled | 〔测〕 |
@@ -383,7 +383,7 @@ Resuming an interrupted transfer (transfer-chat::REQ-012 to transfer-chat::REQ-0
 | `POST /api/localsend/v2/upload?…` with the header `Upload-Offset: <bytes>` | The body is the file from that byte on. 409 with `Upload-Offset` set to the bytes held when it differs from them. A request without the header is a plain upload from the first byte, and the receiver drops any bytes it held for the file. |
 | `DELETE /api/localsend/v2/upload?sessionId=…&fileId=…&token=…` | The sender cancelled that waiting file (transfer-chat::REQ-012/AC-06); sent once the receiver is reachable again. 204, and 404 when the receiver no longer knows it. |
 
-While a request to upload a file is still in flight, the receiver answers 409 to another request for that file: to `HEAD`, ending the request in flight unless its body has ended; to `POST`, with no `Upload-Offset` in the answer.
+While a request to upload a file is still in flight, the receiver answers 409 to another request for that file: to `HEAD`, ending the request in flight (on the desktop not one that has come whole); to `POST`, with no `Upload-Offset` in the answer.
 
 Two lanes (transfer-chat::REQ-016). Every device info Transfer sends, the announcement and the body and answer of `POST /api/localsend/v2/register`, carries `textsAlongsideFiles: true` ([discovery::REQ-001/AC-02](discovery.md)). A device info without that field, or with any other value, does not state it.
 

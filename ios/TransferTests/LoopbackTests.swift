@@ -631,6 +631,31 @@ final class LoopbackTests: PeerServerDelegate {
         }
     }
 
+    // ios-client::REQ-011/AC-02: the same moment, but the storage does not take the file. Its bytes are gone, and its sender
+    // sends it from the beginning: gone on from the bytes once held, it would come out with nothing in their place.
+    @Test func aFileThatCannotBeStoredWhenTheAppLeavesTheNetworkStartsFromZero() async throws {
+        try await withServer { address, _ in
+            let data = Data((0..<300_000).map { UInt8(truncatingIfNeeded: $0 &* 17 &+ 1) })
+            let answer = try await prepare(address, data)
+            _ = try await cutUpload(address, answer, data, at: 100_000)
+            idleOut()
+            #expect(try await send(uploadRequest(address, answer, "HEAD")).value(forHTTPHeaderField: "Upload-Offset") == "100000")
+            let files = FileManager.default
+            whenWhole = { [weak self] in
+                self?.routes?.stop()
+                try? files.setAttributes([.posixPermissions: 0o500], ofItemAtPath: self?.folder.path ?? "")
+            }
+            _ = try? await send(uploadRequest(address, answer, "POST", offset: 100_000), data.suffix(from: 100_000))
+            try await until("the upload's end") { uploadsAnswered == 3 }
+            whenWhole = nil
+            try files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path)
+            #expect(received.isEmpty)
+            #expect(try await send(uploadRequest(address, answer, "HEAD")).value(forHTTPHeaderField: "Upload-Offset") == "0")
+            #expect(try await send(uploadRequest(address, answer, "POST", offset: 0), data).statusCode == 200)
+            #expect(try Data(contentsOf: #require(received["f"])) == data)
+        }
+    }
+
     // transfer-chat::REQ-012/AC-05, REQ-013/AC-01: a waiting file past its 24 hours fails as interrupted while the app
     // runs, and its kept bytes go
     @Test func aWaitingFilePastItsWaitLimitFailsAndItsBytesGo() async throws {

@@ -360,7 +360,12 @@ export function createHttpServer(deps: HttpServerDeps): FastifyInstance {
       return reply.code(400).send({ message: 'Invalid Upload-Offset' })
     }
     // One request per file at a time: a second one would write into the same bytes
-    const done = deps.sessions.registerUpload(sessionId, fileId, () => req.raw.destroy())
+    const done = deps.sessions.registerUpload(sessionId, fileId, {
+      // With an error: destroyed without one, a request that has come whole but is not yet read to its end leaves the
+      // pipeline that reads it waiting for ever, and with it whoever asks for the bytes held or deletes them
+      abort: () => req.raw.destroy(new Error('The upload was given up')),
+      hasAllCome: () => req.raw.complete
+    })
     if (!done) {
       return reply.code(409).header('connection', 'close').send({ message: 'Upload in progress' })
     }
@@ -385,7 +390,6 @@ export function createHttpServer(deps: HttpServerDeps): FastifyInstance {
         deps.sessions.holdPartial(sessionId, fileId, partial)
         if (deps.sessions.keeps(sessionId, fileId)) deps.onPartialReserved?.(fileId, partial.partPath)
       }
-      req.raw.once('end', () => deps.sessions.bodyEnded(sessionId, fileId))
       await appendToPartial(
         req.raw,
         partial,

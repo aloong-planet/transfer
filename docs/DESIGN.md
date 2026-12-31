@@ -282,7 +282,7 @@ export const T_RESUME_RETRY_MS = 5_000             // 发送方隔多久再看�
 - **状态门控**(H1):合法 upload 只在 **ACTIVE** 状态被接受;PENDING(尚未生成 token)期间到达的任何 upload → 403。
 - upload 必须校验 `sessionId + fileId + token + 来源IP` 全部匹配,且 fileId ∈ 本会话**接受集合**,否则 403;重复 upload 同一已收 fileId → 幂等忽略或 409(MVP:忽略,不重复落盘)。
 - 所有会话均有超时(确认窗口 `T_ACCEPT_MS`、传输空闲 `T_IDLE_MS`),到期清理并删除 `.part`,防泄漏。
-  **空闲的判据是"有没有字节在动"**——凡消费请求体的路径都要刷新计时器,漏一条,该路径上的长传输会被静默清掉(ADR-0020)。From the end of a file's body until the file is in place nothing is awaited from the sender, so that time is not idle (`SessionManager.bodyEnded`).
+  **空闲的判据是"有没有字节在动"**——凡消费请求体的路径都要刷新计时器,漏一条,该路径上的长传输会被静默清掉(ADR-0020)。Once the request for a file has come whole, nothing is awaited from the sender until the file is in place, so that time is not idle (`UploadInFlight.hasAllCome`). A disk operation that never returns, as on a dead network share, therefore keeps the receiver busy until the sender cancels or the app is restarted.
 
 ---
 

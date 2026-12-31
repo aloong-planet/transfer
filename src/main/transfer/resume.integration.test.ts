@@ -28,17 +28,34 @@ import { httpsPostJson, makeReceiverTls, selfInfo, sha256, waitUntil } from './t
 
 const SENDER = selfInfo('Sender', 'FP-SENDER')
 
-/** What happens while the receiver completes a file: its body has ended, and it has not yet got its final name */
-const completing = vi.hoisted(() => ({ meanwhile: undefined as (() => Promise<unknown>) | undefined }))
-vi.mock('./quarantine', async (original) => {
-  const real = await original<typeof import('./quarantine')>()
-  return {
-    ...real,
-    quarantineReceivedFile: async (path: string) => {
-      await completing.meanwhile?.()
-      await real.quarantineReceivedFile(path)
+/** The first time the receiver's disk opens a `.part` file, writes to it, closes it or has just renamed it (`at`), it stands still until `meanwhile` is over */
+const disk = vi.hoisted(() => ({ at: '', meanwhile: async (): Promise<unknown> => undefined }))
+vi.mock('node:fs/promises', async (original) => {
+  const real = await original<typeof import('node:fs/promises')>()
+  const reach = async (step: string, path: string): Promise<void> => {
+    if (disk.at !== step || !path.endsWith('.part')) return
+    disk.at = ''
+    await disk.meanwhile()
+  }
+  const open = async (path: string, flags: string): Promise<unknown> => {
+    await reach('open', path)
+    const file = await real.open(path, flags)
+    return {
+      write: async (bytes: Buffer, from: number, length: number) => {
+        await reach('write', path)
+        return file.write(bytes, from, length)
+      },
+      close: async () => {
+        await reach('close', path)
+        await file.close()
+      }
     }
   }
+  const rename = async (from: string, to: string): Promise<void> => {
+    await real.rename(from, to)
+    await reach('rename', from)
+  }
+  return { ...real, default: { ...real, open, rename }, open, rename }
 })
 
 interface Receiver {
@@ -70,16 +87,27 @@ interface Receiver {
   pass: (ms: number) => Promise<void>
   /** Once the receiver is through with the uploads that reached it, it hears nothing for its idle timeout */
   idle: () => Promise<void>
+  /** The last upload that began has come whole */
+  allCome: () => Promise<void>
+  /** The receiver has given the last upload that began up */
+  gaveUp: () => Promise<void>
   close: () => Promise<void>
 }
 
-/** Knows how many uploads the receiver is busy with */
+/** Knows how many uploads the receiver is busy with, and the last one that began */
 class Sessions extends SessionManager {
   uploading = 0
+  last = { hasAllCome: () => false, isGivenUp: false }
 
-  registerUpload(...args: Parameters<SessionManager['registerUpload']>): ReturnType<SessionManager['registerUpload']> {
-    const done = super.registerUpload(...args)
+  registerUpload(...[sessionId, fileId, upload]: Parameters<SessionManager['registerUpload']>): ReturnType<SessionManager['registerUpload']> {
+    const last = { hasAllCome: upload.hasAllCome, isGivenUp: false }
+    const abort = (): void => {
+      last.isGivenUp = true
+      upload.abort()
+    }
+    const done = super.registerUpload(sessionId, fileId, { ...upload, abort })
     if (!done) return null
+    this.last = last
     this.uploading++
     return () => {
       this.uploading--
@@ -99,7 +127,7 @@ class PlainSessions extends Sessions {
 
 const cleanups: Array<() => Promise<void> | void> = []
 afterEach(async () => {
-  completing.meanwhile = undefined
+  disk.at = ''
   for (const c of cleanups.splice(0).reverse()) await c()
 })
 
@@ -185,7 +213,9 @@ async function startReceiver(
     rmSync(dir, { recursive: true, force: true })
   }
   cleanups.push(close)
-  return { ...r, port, alsoAt, pass, idle, close, cancel: async (fileId) => (await cancelReceivedFile(sessions, fileId)) !== null }
+  const allCome = (): Promise<void> => waitUntil(() => sessions.last.hasAllCome())
+  const gaveUp = (): Promise<void> => waitUntil(() => sessions.last.isGivenUp)
+  return { ...r, port, alsoAt, pass, idle, allCome, gaveUp, close, cancel: async (fileId) => (await cancelReceivedFile(sessions, fileId)) !== null }
 }
 
 /** A TCP proxy from 127.0.0.1 to the receiver that can cut every connection and refuse new ones, and hold or slow what is sent */
@@ -838,42 +868,53 @@ describe('a receiver that goes away in the middle of many files (transfer-chat::
   })
 })
 
-describe('a file whose bytes have all come, while the receiver completes it (transfer-chat section B)', () => {
-  /** The receiver has accepted `f`, of `content`, and knows of no byte of it yet */
-  async function offer(r: Receiver, content: Buffer, resumeKey: string | undefined): Promise<{ sessionId: string; token: string; path: string }> {
+describe('a file whose last bytes have come, while the receiver puts it in place (transfer-chat section B)', () => {
+  /** Small enough to come whole while none of it has been written */
+  const content = randomBytes(30_000)
+  const octets = { 'content-type': 'application/octet-stream' }
+
+  /** The receiver has accepted the files `ids`, each of `content`, and has no byte of them yet */
+  async function offer(r: Receiver, ids: string[], resumes = true): Promise<{ sessionId: string; tokenOf: (id: string) => string; path: (id: string) => string }> {
+    const one = { size: content.length, fileType: 'application/octet-stream', sha256: sha256(content) }
     const res = await httpsPostJson(`https://127.0.0.1:${r.port}${EP.prepareUpload}`, {
       info: SENDER,
-      files: { f: { id: 'f', fileName: 'f.bin', size: content.length, fileType: 'application/octet-stream', sha256: sha256(content), resumeKey } }
+      files: Object.fromEntries(ids.map((id) => [id, { ...one, id, fileName: `${id}.bin`, resumeKey: resumes ? `key-${id}` : undefined }]))
     })
     const body = await res.json()
     const sessionId = body.sessionId as string
-    const token = (body.files as Record<string, string>).f
-    return { sessionId, token, path: uploadPath(sessionId, 'f', token) }
+    const tokenOf = (id: string): string => (body.files as Record<string, string>)[id]
+    return { sessionId, tokenOf, path: (id) => uploadPath(sessionId, id, tokenOf(id)) }
   }
-  const octets = { 'content-type': 'application/octet-stream' }
 
-  test.each([
-    { sender: 'resumes', resumeKey: 'key-f' },
-    { sender: 'does not resume', resumeKey: undefined }
-  ])('is received however long that takes, when its sender $sender', async ({ resumeKey }) => {
-    const r = await startReceiver()
-    const content = randomBytes(100_000)
-    const { path } = await offer(r, content, resumeKey)
-    completing.meanwhile = () => r.pass(10 * T_IDLE_MS)
-    expect((await rawRequest(r.port, 'POST', path, octets, content)).status).toBe(200)
-    expect({ waiting: r.waiting, failed: [...r.failed], done: [...r.done.keys()] }).toEqual({ waiting: [], failed: [], done: ['f'] })
-    await r.pass(T_WAIT_MAX_MS)
-    expect(readFileSync(r.done.get('f')!)).toEqual(content)
-  })
+  const steps = ['open', 'write', 'close', 'rename']
+  test.each(steps.flatMap((at) => [{ at, sender: 'resumes', resumes: true }, { at, sender: 'does not resume', resumes: false }]))(
+    'is received however long the disk stands still at $at, when its sender $sender',
+    async ({ at, resumes }) => {
+      const r = await startReceiver()
+      const { path } = await offer(r, ['f'], resumes)
+      disk.at = at
+      disk.meanwhile = async () => {
+        await r.allCome()
+        await r.pass(10 * T_IDLE_MS)
+      }
+      expect((await rawRequest(r.port, 'POST', path('f'), octets, content)).status).toBe(200)
+      expect({ waiting: r.waiting, failed: [...r.failed], done: [...r.done.keys()] }).toEqual({ waiting: [], failed: [], done: ['f'] })
+      await r.pass(T_WAIT_MAX_MS)
+      expect(readFileSync(r.done.get('f')!)).toEqual(content)
+    }
+  )
 
-  test('is not begun again by its sender asking how much is held: the answer is 409 until the file is received', async () => {
+  test.each(steps)('is not begun again when its sender asks how much is held, the disk standing still at %s: the answer is 409 until it is received', async (at) => {
     const r = await startReceiver()
-    const content = randomBytes(100_000)
-    const { sessionId, token, path } = await offer(r, content, 'key-f')
-    const ask = (): ReturnType<typeof queryOffset> => queryOffset(target('127.0.0.1', r.port, r.fingerprint), sessionId, 'f', token)
+    const { sessionId, tokenOf, path } = await offer(r, ['f'])
+    const ask = (): ReturnType<typeof queryOffset> => queryOffset(target('127.0.0.1', r.port, r.fingerprint), sessionId, 'f', tokenOf('f'))
     const meanwhile: unknown[] = []
-    completing.meanwhile = async () => meanwhile.push(await ask(), await ask())
-    expect((await rawRequest(r.port, 'POST', path, octets, content)).status).toBe(200)
+    disk.at = at
+    disk.meanwhile = async () => {
+      await r.allCome()
+      meanwhile.push(await ask(), await ask())
+    }
+    expect((await rawRequest(r.port, 'POST', path('f'), octets, content)).status).toBe(200)
     expect(meanwhile).toEqual([
       { kind: 'status', status: 409 },
       { kind: 'status', status: 409 }
@@ -882,14 +923,30 @@ describe('a file whose bytes have all come, while the receiver completes it (tra
     expect(readFileSync(r.done.get('f')!)).toEqual(content)
   })
 
+  test.each(steps)('is cancelled when its sender cancels it, the disk standing still at %s, and the other file goes on', async (at) => {
+    const r = await startReceiver()
+    const { path } = await offer(r, ['f', 'g'])
+    let cancelling: ReturnType<typeof rawRequest> | undefined
+    disk.at = at
+    disk.meanwhile = async () => {
+      await r.allCome()
+      cancelling = rawRequest(r.port, 'DELETE', path('f'))
+      await r.gaveUp()
+    }
+    await rawRequest(r.port, 'POST', path('f'), octets, content).catch(() => {})
+    expect((await cancelling)?.status).toBe(204)
+    expect({ failed: [...r.failed], done: [...r.done.keys()] }).toEqual({ failed: [['f', 'cancelled']], done: [] })
+    expect((await rawRequest(r.port, 'POST', path('g'), octets, content)).status).toBe(200)
+    expect(readdirSync(r.dir)).toEqual(['g.bin'])
+  })
+
   test('is one only once its request has ended: while the sender keeps that open, the transfer goes idle', async () => {
     const r = await startReceiver()
-    const content = randomBytes(100_000)
-    const { path } = await offer(r, content, 'key-f')
+    const { path } = await offer(r, ['f'])
     const req = https.request({
       host: '127.0.0.1',
       port: r.port,
-      path,
+      path: path('f'),
       method: 'POST',
       rejectUnauthorized: false,
       headers: { ...octets, 'transfer-encoding': 'chunked' }

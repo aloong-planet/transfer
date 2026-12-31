@@ -213,9 +213,11 @@ struct SessionManager {
         if waiting[id]?.partials[fileId]?.url == held.url { waiting[id]?.partials[fileId] = held }
     }
 
-    /// Forgets the bytes held for a file of the current transfer; the caller deletes them
+    /// Forgets the bytes held for a file of a transfer that is current or waits; the caller deletes them. Remembered still,
+    /// the file would go on from them with nothing in their place, and its checksum, which goes on too, would not tell.
     mutating func dropPartial(_ id: String, fileId: String) {
         if active(id) != nil { session?.partials[fileId] = nil }
+        waiting[id]?.partials[fileId] = nil
     }
 
     /// Whether the bytes held for a file outlive a broken request: its transfer resumes and is current or waiting. A
