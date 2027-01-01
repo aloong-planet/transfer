@@ -36,11 +36,11 @@ struct SessionManager {
         /// The bytes the digest covers, which are the bytes held
         var count: Int64 = 0
 
-        /// The bytes kept at `url` from before, read through once for their checksum, calling `eachPart` after each
-        /// megabyte. Nil when they are gone or are more than `size`, the size of the file they begin: a resend of it then
-        /// starts from zero. Each part is let go before the next is read, so the memory used does not grow with the
-        /// bytes (transfer-chat section C).
-        nonisolated static func reading(_ url: URL, upTo size: Int64, eachPart: @Sendable () async -> Void) async -> Held? {
+        /// The bytes kept at `url` from before, read through once for their checksum, asking `goesOn` after each
+        /// megabyte. Nil when it does not, and when they are gone or are more than `size`, the size of the file they
+        /// begin: a resend of it then starts from zero. Each part is let go before the next is read, so the memory used
+        /// does not grow with the bytes (transfer-chat section C).
+        nonisolated static func reading(_ url: URL, upTo size: Int64, goesOn: @Sendable () async -> Bool) async -> Held? {
             guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
             defer { try? handle.close() }
             var held = Held(url: url)
@@ -53,7 +53,7 @@ struct SessionManager {
                 }
                 guard let more else { return nil }
                 guard more else { return held }
-                await eachPart()
+                guard await goesOn() else { return nil }
             }
         }
     }
@@ -196,13 +196,21 @@ struct SessionManager {
 
     /// Keeps the bytes received so far for a file of the current transfer
     mutating func holdPartial(_ id: String, fileId: String, _ url: URL) {
-        holdPartial(id, fileId: fileId, Held(url: url))
+        if active(id) != nil { session?.partials[fileId] = Held(url: url) }
     }
 
-    /// Keeps bytes held already, a resend's of a file it continues, for a file of the current transfer
-    mutating func holdPartial(_ id: String, fileId: String, _ held: Held) {
-        if active(id) != nil { session?.partials[fileId] = held }
+    /// Keeps bytes held already, a resend's of a file it continues, for a file of a transfer that is current, or went
+    /// waiting while they were read. False when the file is not awaited any more: nobody else knows of the bytes then, so
+    /// the caller deletes them.
+    mutating func holdPartial(_ id: String, fileId: String, _ held: Held) -> Bool {
+        guard awaits(id, fileId: fileId) else { return false }
+        if active(id) != nil { session?.partials[fileId] = held } else { waiting[id]?.partials[fileId] = held }
+        return true
     }
+
+    /// Whether a file has still to arrive: its transfer is current or waits, and it was not cancelled or taken over by a
+    /// resend
+    func awaits(_ id: String, fileId: String) -> Bool { (active(id) ?? waiting[id])?.missing.contains(fileId) == true }
 
     /// The bytes held for a file of the current transfer
     func partial(_ id: String, fileId: String) -> Held? { active(id)?.partials[fileId] }

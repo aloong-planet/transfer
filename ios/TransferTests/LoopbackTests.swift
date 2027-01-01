@@ -69,6 +69,7 @@ final class LoopbackTests: PeerServerDelegate {
         if losesFiles { return .noRoom }
         askedAnyway.append(asks)
         offered = files
+        self.session = session
         let isAccepted = answersLater ? await withCheckedContinuation { asking.append($0) } : accepts
         return isAccepted ? .accepted : .declined
     }
@@ -93,6 +94,12 @@ final class LoopbackTests: PeerServerDelegate {
     func receiptsChanged(_ kept: [KeptReceipt], gone: [KeptReceipt]) {}
     /// Kept bytes the next resend claims, and the time the server reads them until, as a long read of them takes
     var claim: (url: URL, readUntil: Date)?
+    /// What happens once the first part of them has been read
+    var whileReading: (() -> Void)?
+    /// The parts of them that have been read
+    var partsRead = 0
+    /// The session of the last request accepted
+    var session = ""
 
     func keptFiles(fingerprint: String, _ files: [String: FileMeta]) -> [String: Message.ID] {
         claim == nil ? [:] : files.mapValues { _ in UUID() }
@@ -101,8 +108,22 @@ final class LoopbackTests: PeerServerDelegate {
     func claimKept(_ file: Message.ID) -> URL? {
         guard let claim else { return nil }
         self.claim = nil
-        routes?.now = { claim.readUntil }
+        // The server asks for the time at each part it has read
+        routes?.now = { [self] in
+            partRead()
+            return claim.readUntil
+        }
         return claim.url
+    }
+
+    private func partRead() {
+        partsRead += 1
+        guard let happens = whileReading else { return }
+        whileReading = nil
+        // What happens may ask for the time as well
+        let parts = partsRead
+        happens()
+        partsRead = parts
     }
 
     private func withServer(_ body: (PeerAddress, String) async throws -> Void) async throws {
@@ -529,6 +550,58 @@ final class LoopbackTests: PeerServerDelegate {
             let rest = try await sender(address).send(uploadRequest(address, answer, "POST", offset: 2_000_000), data.suffix(from: 2_000_000))
             #expect(rest.statusCode == 200)
             #expect(try Data(contentsOf: #require(received["f"])) == data)
+        }
+    }
+
+    /// Asks the server to take `data`, of which it kept the first 2 000 000 bytes, two parts to read; `happens` once the
+    /// first has been read
+    private func resend(
+        _ address: PeerAddress, _ data: Data, whileReading happens: @escaping () -> Void
+    ) async throws -> (answer: PrepareUploadResponse, kept: URL) {
+        let kept = partialFolder.appendingPathComponent("kept")
+        try data.prefix(2_000_000).write(to: kept)
+        claim = (kept, Date())
+        whileReading = happens
+        defer { routes?.now = Date.init }
+        return (try await prepare(address, data), kept)
+    }
+
+    // ios-client::REQ-011/AC-02, transfer-chat::REQ-013/AC-01: the app leaves the network while it reads the bytes kept
+    // for a resend. The transfer waits with them, and goes on from them.
+    @Test func keptBytesBeingReadWhenTheAppLeavesTheNetworkAreKept() async throws {
+        try await withServer { address, _ in
+            let data = Data((0..<3_000_000).map { UInt8(truncatingIfNeeded: $0 &* 13) })
+            let (answer, kept) = try await resend(address, data) { [self] in routes?.stop() }
+            #expect(waiting == ["f"])
+            #expect(FileManager.default.fileExists(atPath: kept.path))
+            let held = try await send(uploadRequest(address, answer, "HEAD"))
+            #expect(held.value(forHTTPHeaderField: "Upload-Offset") == "2000000")
+            let rest = try await send(uploadRequest(address, answer, "POST", offset: 2_000_000), data.suffix(from: 2_000_000))
+            #expect(rest.statusCode == 200)
+            #expect(try Data(contentsOf: #require(received["f"])) == data)
+        }
+    }
+
+    // transfer-chat::REQ-013/AC-01: where the kept bytes are is told before they are read, so that an app closed meanwhile
+    // finds them at its next start
+    @Test func whereKeptBytesAreIsToldBeforeTheyAreRead() async throws {
+        try await withServer { address, _ in
+            var told: URL?
+            let (_, kept) = try await resend(address, Data(count: 3_000_000)) { [self] in told = partials["f"] }
+            #expect(told == kept)
+        }
+    }
+
+    // transfer-chat::REQ-013/AC-02: the file is cancelled while the bytes kept for it are read
+    @Test func keptBytesOfAFileCancelledMeanwhileAreReadNoFurtherAndGo() async throws {
+        try await withServer { address, _ in
+            let (answer, kept) = try await resend(address, Data(count: 3_000_000)) { [self] in
+                routes?.stop()
+                _ = routes?.cancelWaiting(session: session, fileId: "f")
+            }
+            #expect(partsRead == 1)
+            #expect(answer.resume?["f"] == 0)
+            #expect(!FileManager.default.fileExists(atPath: kept.path))
         }
     }
 

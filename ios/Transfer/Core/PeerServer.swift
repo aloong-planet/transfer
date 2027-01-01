@@ -34,7 +34,7 @@ protocol PeerServerDelegate: AnyObject {
     /// Its sender is told after this that the file arrived
     func fileReceived(session: String, fileId: String, at url: URL)
     func filesFailed(session: String, fileIds: [String], _ failure: ReceiveFailure)
-    /// The bytes of a file from a sender that resumes are being kept at `url`, in the app's own data
+    /// The bytes of a file from a sender that resumes are being kept at `url`, in the app's own data. The file may wait.
     func partialKept(session: String, fileId: String, at url: URL)
     /// The files stopped and wait for their connection (transfer-chat::REQ-012/AC-01)
     func filesWaiting(session: String, fileIds: [String], since: Date)
@@ -235,10 +235,11 @@ final class PeerServer {
         }
         for (fileId, kept) in delegate.keptFiles(fingerprint: fingerprint, files.filter { taken[$0.key] == nil }) {
             guard let size = files[fileId]?.size, let url = delegate.claimKept(kept) else { continue }
-            // Read off the main actor. A large file takes a while, which keeps the transfer from going idle as bytes
-            // arriving do (ADR-0020).
+            // Before they are read, so that an app closed meanwhile finds them at its next start (transfer-chat::REQ-013/AC-01)
+            delegate.partialKept(session: id, fileId: fileId, at: url)
+            // Read off the main actor: a large file takes a while
             let held = await Task.detached {
-                await SessionManager.Held.reading(url, upTo: size) { [weak self] in await self?.stillReading(id) }
+                await SessionManager.Held.reading(url, upTo: size) { [weak self] in await self?.partRead(id, fileId) == true }
             }.value
             if let held { bytes[fileId] = goOn(id, fileId: fileId, from: held, delegate) } else { try? FileManager.default.removeItem(at: url) }
         }
@@ -247,9 +248,7 @@ final class PeerServer {
 
     /// Lets a file of the transfer go on from bytes held already, and returns how many they are
     private func goOn(_ id: String, fileId: String, from held: SessionManager.Held, _ delegate: PeerServerDelegate) -> Int64 {
-        sessions.holdPartial(id, fileId: fileId, held)
-        // The transfer is no longer under way: it ended, or the app left the network, while the bytes were read
-        guard sessions.partial(id, fileId: fileId)?.url == held.url else {
+        guard sessions.holdPartial(id, fileId: fileId, held) else {
             try? FileManager.default.removeItem(at: held.url)
             return 0
         }
@@ -416,8 +415,12 @@ final class PeerServer {
         sessions.rememberCancel(sessionId: session, fileId: fileId, token: token, stoppedAt: stoppedAt)
     }
 
-    private func stillReading(_ session: String) {
+    /// A part of the bytes kept for a file has been read. Whether to go on: cancelled or taken over while its transfer
+    /// waited, the file is given up at once, not when all of them are read.
+    private func partRead(_ session: String, _ fileId: String) -> Bool {
+        // Reading them keeps the transfer from going idle as bytes arriving do (ADR-0020)
         sessions.touch(session, now: now())
+        return sessions.awaits(session, fileId: fileId)
     }
 
     private func bytesArrived(session: String, fileId: String, received: Int64, total: Int64, report: Bool) {
