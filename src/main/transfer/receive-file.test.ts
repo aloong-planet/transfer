@@ -4,6 +4,9 @@
 // before).
 //
 // Not driven: a rename that fails, which needs the receive folder to vanish during the transfer.
+//
+// Gap: the memory used while the hash of kept bytes is computed again from the disk is not measured here; they are read
+// chunk by chunk as fileSha256 reads, whose peak memory file-hash.test.ts measures.
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, truncateSync, unlinkSync, writeFileSync } from 'node:fs'
 import { createHash, randomUUID } from 'node:crypto'
 import { tmpdir } from 'node:os'

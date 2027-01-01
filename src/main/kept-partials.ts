@@ -8,7 +8,7 @@ import { T_WAIT_MAX_MS } from '@shared/protocol'
 import type { FileMeta } from '@shared/types'
 import type { MessageStatus } from '@shared/message'
 import type { KeptRow, MessageStore } from './db/messages'
-import { adoptPartial, discardPartial, dropKept, heldBytes, type PartialFile } from './transfer/receive-file'
+import { dropKept } from './transfer/receive-file'
 
 /** Whether a transfer in memory holds a message's bytes: its file is waiting or being received */
 const HELD_BY_TRANSFER: Record<MessageStatus, boolean> = {
@@ -66,11 +66,11 @@ export class KeptPartials {
   }
 
   /**
-   * The kept bytes of a failed file that a resend of it continues from: same sender, `resumeKey`, size and
-   * SHA-256, within their 24 hours, and still in their folder (transfer-chat::REQ-013/AC-03). They leave the
-   * failed message, so they are claimed once. Null when there are none: the resend starts from zero.
+   * The `.part` file with the kept bytes of a failed file that a resend of it continues from: same sender,
+   * `resumeKey`, size and SHA-256, and within their 24 hours. It leaves the failed message, so it is claimed
+   * once. Null when there is none: the resend starts from zero.
    */
-  async claim(peerFp: string, meta: FileMeta): Promise<PartialFile | null> {
+  async claim(peerFp: string, meta: FileMeta): Promise<string | null> {
     if (typeof meta.resumeKey !== 'string' || typeof meta.sha256 !== 'string') return null
     const row = this.store.findKept(peerFp, meta.resumeKey, meta.sha256, meta.size)
     if (!row) return null
@@ -79,13 +79,7 @@ export class KeptPartials {
       return null
     }
     this.store.setPartialPath(row.id, null)
-    const partial = await adoptPartial(row.partialPath).catch(() => null)
-    if (!partial) return null
-    if ((await heldBytes(partial)) > meta.size) {
-      await discardPartial(partial)
-      return null
-    }
-    return partial
+    return row.partialPath
   }
 
   private overdue(row: KeptRow): boolean {

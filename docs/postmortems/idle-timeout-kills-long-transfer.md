@@ -69,3 +69,11 @@ Two traps in the first attempt, both found by an independent review:
 - **Destroying such a request without an error leaves `pipeline()` waiting for ever** (seen on Node 22.16 and 26.13): complete but not read to its end, it counts neither as ended nor as broken. The bytes held were then never given up, and every question about the file, its cancel included, went unanswered. The request is now destroyed with an error.
 
 Not caught before, because the tests here move only the time *between* bytes. `resume.integration.test.ts` now lets the disk stand still at each step from opening the file to renaming it, with the reverse beside it: a sender that has sent every byte but keeps its request open still goes idle.
+
+## Later still: the time before the first byte
+
+A resend that goes on from bytes kept across a restart waits while the desktop reads those bytes again to hash them. The transfer is already under way then, and nothing refreshed its timer: on a slow disk a few GB take more than 30 seconds (computed from the reading speed, not measured on such a disk). The transfer went waiting, the bytes just read were dropped without being deleted, and the sender sent the whole file again under a second name, with the old `.part` file and the empty file of its name staying for good. Closing the app during the reading lost them the same way, since nothing recorded where they were until they had been read.
+
+It was found by asking the question of this page about every step between accepting a transfer and its end, not by a report. The iPhone refreshed the timer there from the start; the desktop did not, and the rule both follow speaks of bytes received and sent, which these are not.
+
+What was done: each chunk read refreshes the timer, where the bytes are is recorded before they are read, and bytes read for a transfer that went waiting meanwhile are its own, while those of a file that was cancelled are deleted. `resume.integration.test.ts` moves the receiver's clock between the chunks it reads, and lets the disk stand still there as well.

@@ -379,10 +379,16 @@ export class SessionManager {
     return received ? { kind: 'received', size, resumed } : { kind: 'held', resumed }
   }
 
-  /** Keeps the bytes received so far for a file of the current transfer */
-  holdPartial(sessionId: string, fileId: string, partial: PartialFile): void {
-    const s = this.activeSession(sessionId)
-    if (s) s.partials.set(fileId, partial)
+  /**
+   * Keeps the bytes received so far for a file of a transfer that is current, or went waiting while the disk was slow to
+   * give them. False when the file is not awaited any more, as one cancelled meanwhile: nobody else knows of the bytes
+   * then, so the caller deletes them.
+   */
+  holdPartial(sessionId: string, fileId: string, partial: PartialFile): boolean {
+    const s = this.activeSession(sessionId) ?? this.waiting.get(sessionId)
+    if (!s?.pending.has(fileId)) return false
+    s.partials.set(fileId, partial)
+    return true
   }
 
   /** The bytes held for a file of the current transfer */

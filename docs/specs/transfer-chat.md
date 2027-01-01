@@ -20,7 +20,7 @@
 
 1. **接收要用户确认**,而确认是异步的(用户可能几分钟后才点)。于是协商请求要在服务端**挂起**等确认,两端超时必须满足序关系,否则发送方会在用户点之前就断开。
 2. **同一时刻只接受一个传输会话**。并发会话会让"谁的 token、谁的进度"变得难以推理,而局域网场景里并发传输的收益很低。
-3. **超时一律是空闲语义,不是总时长**(ADR-0020)。判据是"还有没有字节在动",不是"传了多久"——否则文件一大就必然超时。
+3. **超时一律是空闲语义,不是总时长**(ADR-0020)。判据是"还有没有字节在动",不是"传了多久"。
 
 ## User stories
 
@@ -223,7 +223,7 @@ On the desktop:
 | 用户**部分**接受 | 只为被接受的文件发 token;待收集合 = 拿到 token 的那批,**不是**请求列表全集 | 〔测〕 |
 | 用户拒绝 | 403,立即清理会话 | 〔测〕 |
 | 用户始终不点 | 确认窗口到期自动拒绝并清理 | 〔测〕 |
-| 用户点了接受,但发送方**此前已超时断开** | 推进会话之前先预检连接是否已断;已断则回滚会话、不占用单会话锁。**不能靠"往断开的连接写会失败"来发现**——那是个 no-op,不抛错 | 〔测〕 |
+| 用户点了接受,但发送方**此前已超时断开** | 推进会话之前先预检连接是否已断;已断则回滚会话、不占用单会话锁 | 〔测〕 |
 | A transfer rolled back because its sender had disconnected before the user accepted | Each file the user accepted fails at once with 传输中断 / Transfer interrupted; a file the user declined stays declined | 〔测〕 |
 | 收到的是文本消息 | 不占用单会话锁:直接入流显示,回 204,不进入传输态;会话占用期间同样如此(transfer-chat::REQ-016/AC-03) | 〔测〕 |
 | 对同一条请求重复回应 | 静默忽略,不二次改状态 | 〔测〕 |
@@ -238,8 +238,9 @@ On the desktop:
 | 多个文件同时传 | 各传各的,互不干扰;**全部收完**才算这次传输完成 | 〔测〕 |
 | 重复传一个**已经收到**的文件 | 幂等:丢弃重复内容,不重复落盘,仍回成功 | 〔测〕 |
 | 单个文件传输耗时超过空闲阈值 | **不算空闲**:收到的每个字节都算有字节在动,包括上面那条被丢弃的重复内容 | 〔测〕 |
+| The receiver reads kept bytes again for a resend (transfer-chat::REQ-014/AC-04) | Each byte read counts as one moving | 〔测〕 |
 | The desktop puts a wholly written file in place | Not idle, however long it takes: the file is received | 〔测〕 |
-| 除上一行外,真的没有字节在动;发送方那侧长时间没有字节被传输层接受;对端收完了却迟不回应 | 按空闲处理,见「传输中途连接断开」 | 〔测〕 |
+| 除上两行外,真的没有字节在动;发送方那侧长时间没有字节被传输层接受;对端收完了却迟不回应 | 按空闲处理,见「传输中途连接断开」 | 〔测〕 |
 | 两端同时判定超时 | 接收方先放手,两端阈值的序关系见 ADR-0020 | 〔门〕 |
 | The sender cancels the whole transfer midway | The receiver stops receiving, deletes the temporary files, bytes it held for a resume included, and ends the session. On the desktop and on the iPhone alike, each file of it not yet received shows 已取消 / Cancelled | 〔测〕 |
 | 取消时某个文件**已经落盘完成** | 该文件留下;取消之后才落盘完成的文件不报告为已接收 | 〔测〕 |
@@ -255,7 +256,7 @@ On the desktop:
 | 边界 | 期望行为 | 覆盖 |
 |---|---|---|
 | 文件名含路径穿越(`../`、绝对路径) | 只取文件名本身,不允许写出接收目录 | 〔测〕 |
-| 接收目录已有同名文件 | 自动加后缀,**绝不覆盖**。判重必须是原子占位,不能"先查再写"——并发同名会在查与写之间互相覆盖 | 〔测〕 |
+| 接收目录已有同名文件 | 自动加后缀,**绝不覆盖**。判重必须是原子占位,不能"先查再写" | 〔测〕 |
 | 磁盘写满 | 该文件转失败并给出"磁盘空间不足",删除残留;**同批其他文件不受影响** | 〔测〕 |
 | 内容校验不通过,或接收途中临时文件被删、续传中被截短 | 该文件转失败并给出"校验失败",不留下"已接收"的假象 | 〔测〕 |
 | Storing fails in a waiting transfer | The file waits on, and resumes from zero | 〔测〕 |
@@ -315,7 +316,7 @@ On the desktop:
 
 | 边界 | 期望行为 | 覆盖 |
 |---|---|---|
-| 老用户升级 | 每次启动自检列是否齐全,缺的补上。**不能只把新列写进建表语句**——那对已存在的表是 no-op,老用户第一次写就抛异常,而这条路径只在"老库+新代码"下才走,日常开发碰不到 | 〔测〕 |
+| 老用户升级 | 每次启动自检列是否齐全,缺的补上。**不能只把新列写进建表语句** | 〔测〕 |
 | 迁移重复执行 | 幂等,已有的列跳过 | 〔测〕 |
 | 迁移不得丢数据 | 老行的既有字段一个不少 | 〔测〕 |
 | 用户降级回旧版 | 旧版的 INSERT 不带新列,必须仍能写入——**新增列必须可空** | 〔测〕 |
@@ -427,7 +428,7 @@ The table `kept_receipts` holds one row for each file that arrived whole from a 
 - **防主动冒充**:身份广播本身是明文,同网段的主动攻击者可以冒充任意对端(与官方 LocalSend 同级局限,见 ADR-0004)。**接收确认是唯一的人肉防线**,请在可信局域网使用。
 - **PIN 校验**:只识别对端要求 PIN 并提示,不实现。
 - **多播报文伪造 / 放大攻击**:属发现层,不在本模块处理。
-- **总时长上限**:选了空闲语义就意味着放弃它;涓流可以让传输无限期挂着(ADR-0020 的负面后果)。
+- **总时长上限**:涓流可以让传输无限期挂着(ADR-0020)。
 - **Marking a text the receiver cut**: a cut text shows no mark or note that it was cut. A sender that follows the limit in section E never sends a text message longer than the receiver keeps, so only a sender that ignores that limit causes a cut.
 - **A file reference on the clipboard for an image the chat shows**: 复制图片 / Copy Image gives pixels only (transfer-chat::US-001/AC-02), because a chat app that sees a file reference may attach a file instead of inserting the image.
 - **Showing a HEIC on Windows**: Electron cannot decode one, and Windows does only with extensions the user has to install.

@@ -9,9 +9,11 @@ import type { DeviceInfo, FileMeta, PrepareUploadRequest } from '@shared/types'
 import { readDeviceInfo } from '../discovery/device-info'
 import { SessionManager, type StoppedFiles, type SweepResult } from './session'
 import {
+  adoptPartial,
   appendToPartial,
   completePartial,
   discardPartial,
+  dropKept,
   heldBytes,
   larger,
   ReceiveError,
@@ -78,8 +80,11 @@ export interface HttpServerDeps {
    * (transfer-chat::REQ-013/AC-01): recorded then, a crash leaves no `.part` the next start cannot find
    */
   onPartialReserved?: (fileId: string, partPath: string) => void
-  /** Bytes kept for a failed file that a resend of it continues from (transfer-chat::REQ-014/AC-04), or null */
-  claimKept?: (fingerprint: string, meta: FileMeta) => Promise<PartialFile | null>
+  /**
+   * Where the bytes kept for a failed file are that a resend of it continues from (transfer-chat::REQ-014/AC-04), or null.
+   * They are the resend's from then on
+   */
+  claimKept?: (fingerprint: string, meta: FileMeta) => Promise<string | null>
   /** 接收进度回调(§12.3):fileId + 已接收/总字节 */
   onFileProgress?: (fileId: string, received: number, total: number) => void
   /** 收到自动接收文件请求时(供入库 recv accepted 消息);需在落盘前拿到 alias */
@@ -121,28 +126,33 @@ async function takeUpKept(
     // There may be thousands, and the app has other things to do meanwhile
     await nextTurn()
     const meta = Object.hasOwn(files, fileId) ? files[fileId] : undefined
-    let partial: PartialFile | null | undefined = null
+    let partial: PartialFile | null | undefined
     if (meta) {
       const taken = deps.sessions.takeOverWaiting(fingerprint, meta)
       if (taken) {
         partial = taken.partial
         deps.onFileTakenOver?.(taken.fileId, fileId)
       } else {
-        partial = await deps.claimKept?.(fingerprint, meta)
+        const partPath = await deps.claimKept?.(fingerprint, meta)
+        if (partPath) {
+          // Before they are read, so that an app closed meanwhile finds them at its next start (transfer-chat::REQ-013/AC-01)
+          deps.onPartialReserved?.(fileId, partPath)
+          // Reading them is no less activity than receiving them (ADR-0020)
+          partial = await adoptPartial(partPath, () => deps.sessions.touch(sessionId)).catch(() => null)
+          if (!partial) await dropKept(partPath)
+        }
       }
     }
     let bytes = 0
     if (partial && meta) {
       bytes = await heldBytes(partial)
-      if (bytes === 0 || bytes > meta.size) {
+      const isOfUse = bytes > 0 && bytes <= meta.size
+      if (isOfUse && deps.sessions.holdPartial(sessionId, fileId, partial)) {
+        deps.onPartialReserved?.(fileId, partial.partPath)
+      } else {
         await discardPartial(partial)
-        partial = null
         bytes = 0
       }
-    }
-    if (partial) {
-      deps.sessions.holdPartial(sessionId, fileId, partial)
-      deps.onPartialReserved?.(fileId, partial.partPath)
     }
     held.push([fileId, bytes])
   }
