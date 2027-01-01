@@ -26,6 +26,8 @@ interface Session {
   fingerprint: string
   /** 请求的全部文件(fileId -> meta) */
   requested: Map<string, FileMeta>
+  /** The receive folder in force when it was accepted: its files go there, whatever is chosen later (spec receive-dir, C9 and E1) */
+  receiveDir: string | null
   /** 接受集合:fileId -> token(仅 active 阶段有) */
   accepted: Map<string, string>
   /**
@@ -104,7 +106,7 @@ export type RespondResult =
 
 // ── upload 校验结果 ───────────────────────────────────────
 export type UploadDecision =
-  | { kind: 'accept'; alreadyReceived: false; fileMeta: FileMeta; peerFp: string }
+  | { kind: 'accept'; alreadyReceived: false; fileMeta: FileMeta; peerFp: string; receiveDir: string | null }
   | { kind: 'accept'; alreadyReceived: true } // the file arrived whole: the body is discarded
   | { kind: 'reject'; status: 403 | 409 }
 
@@ -212,6 +214,7 @@ export class SessionManager {
       remoteIp: req.remoteIp,
       fingerprint: req.fingerprint,
       requested: new Map(Object.entries(req.files)),
+      receiveDir: null,
       accepted: new Map(),
       pending: new Set(),
       lastActivity: this.now(),
@@ -268,6 +271,12 @@ export class SessionManager {
     return { kind: 'accepted', sessionId: s.sessionId, files, resume }
   }
 
+  /** The folder for the files of a transfer that has just been accepted */
+  receiveInto(sessionId: string, dir: string): void {
+    const s = this.activeSession(sessionId)
+    if (s) s.receiveDir = dir
+  }
+
   /**
    * upload 到达时的校验(DESIGN §5 不变量)。校验 sessionId+fileId+token+IP,
    * 且仅 active 阶段、fileId ∈ 接受集合。重复已收 fileId → 幂等(accept + alreadyReceived)。
@@ -304,7 +313,13 @@ export class SessionManager {
     s.lastActivity = this.now()
 
     if (!s.pending.has(fileId)) return { kind: 'accept', alreadyReceived: true }
-    return { kind: 'accept', alreadyReceived: false, fileMeta: s.requested.get(fileId)!, peerFp: s.fingerprint }
+    return {
+      kind: 'accept',
+      alreadyReceived: false,
+      fileMeta: s.requested.get(fileId)!,
+      peerFp: s.fingerprint,
+      receiveDir: s.receiveDir
+    }
   }
 
   /**

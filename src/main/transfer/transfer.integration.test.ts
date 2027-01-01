@@ -100,7 +100,7 @@ describe('文件收发(集成)', () => {
   // 控制接收方"弹框"决策
   let askImpl: (req: PrepareUploadRequest) => Promise<string[] | false>
   // The received files the receiver reported as failed, with the reason
-  let failures: Array<[string, string]>
+  let failures: Array<[string, string | null]>
 
   beforeEach(async () => {
     recvDir = mkdtempSync(join(tmpdir(), 'transfer-recv-'))
@@ -145,7 +145,7 @@ describe('文件收发(集成)', () => {
         registered.push(info.fingerprint)
         told.push(info)
       },
-      onFilesFailed: (fileIds, reason) => failures.push(...fileIds.map((id): [string, string] => [id, reason]))
+      onFilesFailed: (fileIds, reason) => failures.push(...fileIds.map((id): [string, string | null] => [id, reason]))
     })
     // 计数 upload 路由调用(验证文本不产生 upload)
     uploadCount = 0

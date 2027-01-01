@@ -463,13 +463,13 @@ export class ChatService {
   }
 
   /** 文件落盘失败(http-server 落盘错误,③-C):对应消息转 failed,不留"已接收"假象。 */
-  handleFilesFailed(fileIds: string[], reason: ErrorReason): void {
+  handleFilesFailed(fileIds: string[], reason: ErrorReason | null): void {
     const ids = this.messagesOf(fileIds)
     for (const fileId of fileIds) this.recvFileMsg.delete(fileId)
     this.changeAll(ids, (id) => {
       // every path that fails a received file has deleted its bytes first
       this.d.store.setPartialPath(id, null)
-      return this.d.store.updateStatus(id, 'failed', { errorReason: reason })
+      return this.d.store.updateStatus(id, 'failed', reason ? { errorReason: reason } : undefined)
     })
   }
 

@@ -175,6 +175,11 @@ export async function heldBytes(p: PartialFile): Promise<number> {
   return (await isOnDisk(p, w.bytes)) ? w.bytes : 0
 }
 
+/** Whether bytes of the file came, be they gone from the disk by now. Known, as `heldBytes` is, once the request writing to it has settled */
+export function hasHadBytes(p: PartialFile): boolean {
+  return (written.get(p)?.bytes ?? 0) > 0
+}
+
 /** Whether the `.part` file is there and has the length of the bytes written to it */
 async function isOnDisk(p: PartialFile, bytes: number): Promise<boolean> {
   const there = await stat(p.partPath).catch(() => null)
