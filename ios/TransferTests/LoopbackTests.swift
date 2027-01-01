@@ -532,8 +532,8 @@ final class LoopbackTests: PeerServerDelegate {
     }
 
     // transfer-chat::REQ-014/AC-04, ADR-0020: the time spent reading kept bytes a resend continues from does not count
-    // as idle: the transfer is still under way when two parts of them took longer than the idle timeout, each of them less,
-    // both before the second counts and after
+    // as idle, each part of them read by itself: two parts come 20 s and 40 s after the start, and the transfer is under way
+    // when it is judged just before the second, and 20 s after it
     @Test func readingKeptBytesKeepsAResendFromGoingIdle() async throws {
         try await withServer { address, _ in
             let data = Data((0..<3_000_000).map { UInt8(truncatingIfNeeded: $0 &* 13) })
@@ -553,8 +553,9 @@ final class LoopbackTests: PeerServerDelegate {
             }
             defer { routes?.now = Date.init }
             let answer = try await prepare(address, data)
-            routes?.sweepNow()
             #expect(isJudgedBetween)
+            routes?.now = { start + 60 }
+            routes?.sweepNow()
             #expect(answer.resume?["f"] == 2_000_000)
             #expect(waiting.isEmpty)
             let rest = try await sender(address).send(uploadRequest(address, answer, "POST", offset: 2_000_000), data.suffix(from: 2_000_000))
