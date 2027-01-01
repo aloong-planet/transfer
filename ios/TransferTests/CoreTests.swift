@@ -607,12 +607,54 @@ struct SessionTests {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try Data("abc".utf8).write(to: url)
         defer { try? FileManager.default.removeItem(at: url) }
-        let held = try #require(await SessionManager.Held.reading(url, upTo: 3) {})
+        let held = try #require(await SessionManager.Held.reading(url, upTo: 3) { true })
         let digest = held.digest.finalize().map { String(format: "%02x", $0) }.joined()
         #expect(held.count == 3)
         #expect(digest == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
-        #expect(await SessionManager.Held.reading(url, upTo: 2) {} == nil)
-        #expect(await SessionManager.Held.reading(url.appendingPathExtension("gone"), upTo: 3) {} == nil)
+        #expect(await SessionManager.Held.reading(url, upTo: 2) { true } == nil)
+        #expect(await SessionManager.Held.reading(url.appendingPathExtension("gone"), upTo: 3) { true } == nil)
+    }
+
+    /// An error partway is not the end of the kept bytes: they are not gone on from (spec transfer-chat, section B)
+    @Test func keptBytesTheDiskFailsToGiveAreNotHeld() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try Data(count: 1_500_000).write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let held = await SessionManager.Held.reading(url, upTo: 1_500_000) {
+            // The first megabyte is read. From here on the open file is a folder, which gives an error when read.
+            let folder = open("/", O_RDONLY)
+            defer { close(folder) }
+            for descriptor in 3..<getdtablesize() {
+                var path = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+                guard fcntl(descriptor, F_GETPATH, &path) != -1, String(cString: path).hasSuffix(url.lastPathComponent) else { continue }
+                dup2(folder, descriptor)
+            }
+            return true
+        }
+        #expect(held == nil)
+    }
+
+    enum Given { case nothing, up, over }
+
+    /// Bytes read again for a resend whose transfer went waiting meanwhile are held by it. Those of a file cancelled or
+    /// taken over by a later resend are not, while the other file of the transfer waits on (transfer-chat::REQ-013/AC-01,
+    /// AC-02, transfer-chat::REQ-014/AC-05).
+    @Test(arguments: [Given.nothing, .up, .over])
+    func bytesReadAgainAreHeldWhileTheirFileIsAwaited(_ given: Given) {
+        var manager = SessionManager()
+        let id = manager.open(remoteIP: "1", fingerprint: "f", files: summed, now: start) ?? ""
+        let tokens = manager.accept(id, now: start) ?? [:]
+        _ = manager.stop(now: start)
+        switch given {
+        case .nothing: break
+        case .up: _ = manager.cancelWaiting(sessionId: id, fileId: "a", now: start)
+        case .over: _ = manager.takeOverWaiting(fingerprint: "f", ["again": summed["a"]!], now: start)
+        }
+        let isHeld = manager.holdPartial(id, fileId: "a", SessionManager.Held(url: URL(fileURLWithPath: "/tmp/kept"), count: 7))
+        #expect(isHeld == (given == .nothing))
+        #expect(manager.waiting[id]?.missing == (given == .nothing ? ["a", "b"] : ["b"]))
+        _ = manager.resumeQuery(sessionId: id, fileId: "b", token: tokens["b"]!, remoteIP: "1", now: start)
+        #expect(manager.partial(id, fileId: "a")?.count == (given == .nothing ? 7 : nil))
     }
 
     enum Meanwhile { case nothing, wentWaiting, startedOver }

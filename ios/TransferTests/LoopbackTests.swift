@@ -13,9 +13,7 @@ import Testing
 /// gathered in memory (section C): that needs a body of gigabytes and the app's memory measured, checked on a device.
 /// Nor, likewise, that the kept bytes a resend continues from are read a megabyte at a time without gathering them: a
 /// gigabyte read by the same loop measured a peak footprint of 1 GB before each part was let go, and 4 MB after; measure
-/// it so again when that read changes. Nor that this read refreshes the transfer's idle time after each megabyte and not
-/// only once it is over: that shows only with a sweep between two parts of the read, which a test here cannot place;
-/// `readingKeptBytesKeepsAResendFromGoingIdle` sees the time the read took as a whole.
+/// it so again when that read changes.
 @MainActor
 @Suite(.serialized)
 final class LoopbackTests: PeerServerDelegate {
@@ -69,6 +67,7 @@ final class LoopbackTests: PeerServerDelegate {
         if losesFiles { return .noRoom }
         askedAnyway.append(asks)
         offered = files
+        self.session = session
         let isAccepted = answersLater ? await withCheckedContinuation { asking.append($0) } : accepts
         return isAccepted ? .accepted : .declined
     }
@@ -93,6 +92,12 @@ final class LoopbackTests: PeerServerDelegate {
     func receiptsChanged(_ kept: [KeptReceipt], gone: [KeptReceipt]) {}
     /// Kept bytes the next resend claims, and the time the server reads them until, as a long read of them takes
     var claim: (url: URL, readUntil: Date)?
+    /// What happens once the first part of them has been read
+    var whileReading: (() -> Void)?
+    /// The parts of them that have been read
+    var partsRead = 0
+    /// The session of the last request accepted
+    var session = ""
 
     func keptFiles(fingerprint: String, _ files: [String: FileMeta]) -> [String: Message.ID] {
         claim == nil ? [:] : files.mapValues { _ in UUID() }
@@ -101,8 +106,22 @@ final class LoopbackTests: PeerServerDelegate {
     func claimKept(_ file: Message.ID) -> URL? {
         guard let claim else { return nil }
         self.claim = nil
-        routes?.now = { claim.readUntil }
+        // The server asks for the time at each part it has read
+        routes?.now = { [self] in
+            partRead()
+            return claim.readUntil
+        }
         return claim.url
+    }
+
+    private func partRead() {
+        partsRead += 1
+        guard let happens = whileReading else { return }
+        whileReading = nil
+        // What happens may ask for the time as well
+        let parts = partsRead
+        happens()
+        partsRead = parts
     }
 
     private func withServer(_ body: (PeerAddress, String) async throws -> Void) async throws {
@@ -513,22 +532,87 @@ final class LoopbackTests: PeerServerDelegate {
     }
 
     // transfer-chat::REQ-014/AC-04, ADR-0020: the time spent reading kept bytes a resend continues from does not count
-    // as idle: after a read that took the whole idle timeout the transfer is still under way
+    // as idle, each part of them read by itself: two parts come 20 s and 40 s after the start, and the transfer is under way
+    // when it is judged just before the second, and 20 s after it
     @Test func readingKeptBytesKeepsAResendFromGoingIdle() async throws {
         try await withServer { address, _ in
             let data = Data((0..<3_000_000).map { UInt8(truncatingIfNeeded: $0 &* 13) })
             let kept = partialFolder.appendingPathComponent("kept")
             try data.prefix(2_000_000).write(to: kept)
-            // Set before the request is accepted, so a second more makes it the whole idle timeout after the accept
-            claim = (kept, Date() + LocalSend.sessionIdle + 1)
+            let start = Date()
+            routes?.now = { start }
+            claim = (kept, start + 20)
+            var isJudgedBetween = false
+            whileReading = { [self] in
+                routes?.now = { [self] in
+                    routes?.now = { start + 40 }
+                    routes?.sweepNow()
+                    isJudgedBetween = true
+                    return start + 40
+                }
+            }
             defer { routes?.now = Date.init }
             let answer = try await prepare(address, data)
+            #expect(isJudgedBetween)
+            routes?.now = { start + 60 }
             routes?.sweepNow()
             #expect(answer.resume?["f"] == 2_000_000)
             #expect(waiting.isEmpty)
             let rest = try await sender(address).send(uploadRequest(address, answer, "POST", offset: 2_000_000), data.suffix(from: 2_000_000))
             #expect(rest.statusCode == 200)
             #expect(try Data(contentsOf: #require(received["f"])) == data)
+        }
+    }
+
+    /// Asks the server to take `data`, of which it kept the first 2 000 000 bytes, two parts to read; `happens` once the
+    /// first has been read
+    private func resend(
+        _ address: PeerAddress, _ data: Data, whileReading happens: @escaping () -> Void
+    ) async throws -> (answer: PrepareUploadResponse, kept: URL) {
+        let kept = partialFolder.appendingPathComponent("kept")
+        try data.prefix(2_000_000).write(to: kept)
+        claim = (kept, Date())
+        whileReading = happens
+        defer { routes?.now = Date.init }
+        return (try await prepare(address, data), kept)
+    }
+
+    // ios-client::REQ-011/AC-02, transfer-chat::REQ-013/AC-01: the app leaves the network while it reads the bytes kept
+    // for a resend. The transfer waits with them, and goes on from them.
+    @Test func keptBytesBeingReadWhenTheAppLeavesTheNetworkAreKept() async throws {
+        try await withServer { address, _ in
+            let data = Data((0..<3_000_000).map { UInt8(truncatingIfNeeded: $0 &* 13) })
+            let (answer, kept) = try await resend(address, data) { [self] in routes?.stop() }
+            #expect(waiting == ["f"])
+            #expect(FileManager.default.fileExists(atPath: kept.path))
+            let held = try await send(uploadRequest(address, answer, "HEAD"))
+            #expect(held.value(forHTTPHeaderField: "Upload-Offset") == "2000000")
+            let rest = try await send(uploadRequest(address, answer, "POST", offset: 2_000_000), data.suffix(from: 2_000_000))
+            #expect(rest.statusCode == 200)
+            #expect(try Data(contentsOf: #require(received["f"])) == data)
+        }
+    }
+
+    // transfer-chat::REQ-013/AC-01: where the kept bytes are is told before they are read, so that an app closed meanwhile
+    // finds them at its next start
+    @Test func whereKeptBytesAreIsToldBeforeTheyAreRead() async throws {
+        try await withServer { address, _ in
+            var told: URL?
+            let (_, kept) = try await resend(address, Data(count: 3_000_000)) { [self] in told = partials["f"] }
+            #expect(told == kept)
+        }
+    }
+
+    // transfer-chat::REQ-013/AC-02: the file is cancelled while the bytes kept for it are read
+    @Test func keptBytesOfAFileCancelledMeanwhileAreReadNoFurtherAndGo() async throws {
+        try await withServer { address, _ in
+            let (answer, kept) = try await resend(address, Data(count: 3_000_000)) { [self] in
+                routes?.stop()
+                _ = routes?.cancelWaiting(session: session, fileId: "f")
+            }
+            #expect(partsRead == 1)
+            #expect(answer.resume?["f"] == 0)
+            #expect(!FileManager.default.fileExists(atPath: kept.path))
         }
     }
 

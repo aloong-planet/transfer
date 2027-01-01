@@ -442,6 +442,18 @@ extension WholeApp {
             }
         }
 
+        // transfer-chat::REQ-013/AC-01 on the phone as receiver: the transfer went waiting while the bytes kept for another
+        // file of it were read. Where this one's are is on its message all the same, for the app's next start to find.
+        @Test func aWaitingMessageNamesTheBytesTakenUpForIt() async throws {
+            try await withWaitingReceive { model, _, answer, _, received in
+                let earlier = try #require(received()?.partialPath)
+                defer { try? FileManager.default.removeItem(at: AppFolders.incoming.appendingPathComponent(earlier)) }
+                model.partialKept(session: answer.sessionId, fileId: "f", at: AppFolders.incoming.appendingPathComponent("taken-up"))
+                #expect(received()?.status == .waiting)
+                #expect(received()?.partialPath == "taken-up")
+            }
+        }
+
         enum Kept { case within, overdue, changed, pickedAgain }
 
         // transfer-chat::REQ-014/AC-04, REQ-012/AC-07 and REQ-013/AC-01 on the phone as receiver: the app was closed with

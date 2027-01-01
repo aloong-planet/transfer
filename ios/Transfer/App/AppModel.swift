@@ -1091,7 +1091,8 @@ final class AppModel: PeerServerDelegate {
     }
 
     func partialKept(session: String, fileId: String, at url: URL) {
-        guard let id = receiving["\(session)/\(fileId)"] else { return }
+        let key = "\(session)/\(fileId)"
+        guard let id = receiving[key] ?? waitingReceives[key] else { return }
         update(id) { $0.partialPath = url.lastPathComponent }
     }
 

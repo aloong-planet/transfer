@@ -239,7 +239,7 @@ On the desktop:
 | 重复传一个**已经收到**的文件 | 幂等:丢弃重复内容,不重复落盘,仍回成功 | 〔测〕 |
 | 单个文件传输耗时超过空闲阈值 | **不算空闲**:收到的每个字节都算有字节在动,包括上面那条被丢弃的重复内容 | 〔测〕 |
 | The receiver reads kept bytes again for a resend (transfer-chat::REQ-014/AC-04) | Each byte read counts as one moving | 〔测〕 |
-| Kept bytes the desktop cannot read for a resend, or whose file a later resend takes over while they are being read (transfer-chat::REQ-013/AC-01) | They are deleted, and the file starts from zero | 〔测〕 |
+| Kept bytes the receiver cannot read for a resend, or whose file a later resend takes over while they are being read (transfer-chat::REQ-013/AC-01) | They are deleted, and the file starts from zero | 〔测〕 |
 | The desktop puts a wholly written file in place | Not idle, however long it takes: the file is received | 〔测〕 |
 | 除上一行外,真的没有字节在动;发送方那侧长时间没有字节被传输层接受;对端收完了却迟不回应 | 按空闲处理,见「传输中途连接断开」 | 〔测〕 |
 | 两端同时判定超时 | 接收方先放手,两端阈值的序关系见 ADR-0020 | 〔门〕 |
