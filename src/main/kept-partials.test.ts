@@ -1,10 +1,8 @@
 // The bytes a receiver keeps for a file that stopped before it was complete, once no transfer holds them
-// (transfer-chat::REQ-013/AC-01, AC-03, REQ-014/AC-04): kept 24 hours from when the transfer stopped, also
-// across a restart, and taken up by a resend of the same file. A real store on a temporary database and a
-// real receive folder; the clock is injected.
-//
-// Gap: the memory used while the hash of kept bytes is computed again from the disk is not measured here;
-// it reads the file chunk by chunk as fileSha256 does, whose peak memory file-hash.test.ts measures.
+// (transfer-chat::REQ-013/AC-01, REQ-014/AC-04): kept 24 hours from when the transfer stopped, also across
+// a restart, and claimed by a resend of the same file. A real store on a temporary database and a real
+// receive folder; the clock is injected. What the receiver does with the claimed bytes is in
+// transfer/resume.integration.test.ts.
 import { afterEach, describe, expect, test } from 'vitest'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -12,7 +10,7 @@ import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { MessageStore } from './db/messages'
 import { KeptPartials } from './kept-partials'
-import { heldBytes, reservePartial } from './transfer/receive-file'
+import { reservePartial } from './transfer/receive-file'
 import type { FileMeta } from '@shared/types'
 
 const H = 3_600_000
@@ -42,11 +40,10 @@ function setup() {
 /** A received file of `size` bytes from FP-A whose first `held` bytes are kept in the receive folder, as a broken transfer leaves them */
 async function keptFile(
   s: ReturnType<typeof setup>,
-  opts: { held: number; stoppedAt: number | null; status?: 'failed' | 'waiting'; folder?: string }
+  opts: { held: number; stoppedAt: number | null; status?: 'failed' | 'waiting' }
 ): Promise<{ id: string; partPath: string; meta: FileMeta }> {
-  const folder = opts.folder ?? s.receive
-  mkdirSync(folder, { recursive: true })
-  const p = await reservePartial('doc.bin', folder)
+  mkdirSync(s.receive, { recursive: true })
+  const p = await reservePartial('doc.bin', s.receive)
   writeFileSync(p.partPath, Buffer.alloc(opts.held, 7))
   const meta: FileMeta = { id: 'f', fileName: 'doc.bin', size: 100, fileType: 'application/octet-stream', resumeKey: randomUUID(), sha256: 'a'.repeat(64) }
   const id = randomUUID()
@@ -125,15 +122,14 @@ describe('kept bytes across a restart (transfer-chat::REQ-013/AC-01)', () => {
   })
 })
 
-describe('a resend claims kept bytes (transfer-chat::REQ-014/AC-04, REQ-013/AC-03)', () => {
+describe('a resend claims kept bytes (transfer-chat::REQ-014/AC-04)', () => {
   test('the same sender, resumeKey, size and SHA-256 get the bytes held, once', async () => {
     const s = setup()
     const k = await keptFile(s, { held: 40, stoppedAt: T0 - H })
     const kept = s.kept()
-    const claimed = await kept.claim('FP-A', k.meta)
-    expect(claimed && (await heldBytes(claimed))).toBe(40)
-    expect(claimed?.dir).toBe(s.receive)
+    expect(await kept.claim('FP-A', k.meta)).toBe(k.partPath)
     expect(await kept.claim('FP-A', k.meta)).toBeNull()
+    expect(s.store.listKept()).toEqual([])
   })
 
   test('bytes past their 24 hours are not claimed and are deleted', async () => {
@@ -141,22 +137,5 @@ describe('a resend claims kept bytes (transfer-chat::REQ-014/AC-04, REQ-013/AC-0
     const k = await keptFile(s, { held: 40, stoppedAt: T0 - LIMIT })
     expect(await s.kept().claim('FP-A', k.meta)).toBeNull()
     expect(existsSync(k.partPath)).toBe(false)
-  })
-
-  test('more bytes than the file has are not claimed and are deleted, and a file that has its name by now stays', async () => {
-    const s = setup()
-    const k = await keptFile(s, { held: 140, stoppedAt: T0 - H })
-    writeFileSync(join(s.receive, 'doc.bin'), 'someone else')
-    expect(await s.kept().claim('FP-A', k.meta)).toBeNull()
-    expect(readdirSync(s.receive)).toEqual(['doc.bin'])
-  })
-
-  test('bytes whose folder is gone are not claimed: the file starts from zero', async () => {
-    const s = setup()
-    const folder = join(dir, 'old-inbox')
-    const k = await keptFile(s, { held: 40, stoppedAt: T0 - H, folder })
-    rmSync(folder, { recursive: true })
-    expect(await s.kept().claim('FP-A', k.meta)).toBeNull()
-    expect(s.store.listKept()).toEqual([])
   })
 })

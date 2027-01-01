@@ -18,9 +18,9 @@
 
 三个取舍决定了后面所有的边界:
 
-1. **接收要用户确认**,而确认是异步的(用户可能几分钟后才点)。于是协商请求要在服务端**挂起**等确认,两端超时必须满足序关系,否则发送方会在用户点之前就断开。
-2. **同一时刻只接受一个传输会话**。并发会话会让"谁的 token、谁的进度"变得难以推理,而局域网场景里并发传输的收益很低。
-3. **超时一律是空闲语义,不是总时长**(ADR-0020)。判据是"还有没有字节在动",不是"传了多久"——否则文件一大就必然超时。
+1. **接收要用户确认**,而确认是异步的(用户可能几分钟后才点)。于是协商请求要在服务端**挂起**等确认,两端超时必须满足序关系。
+2. **同一时刻只接受一个传输会话**。
+3. **超时一律是空闲语义,不是总时长**(ADR-0020)。判据是"还有没有字节在动",不是"传了多久"。
 
 ## User stories
 
@@ -223,7 +223,7 @@ On the desktop:
 | 用户**部分**接受 | 只为被接受的文件发 token;待收集合 = 拿到 token 的那批,**不是**请求列表全集 | 〔测〕 |
 | 用户拒绝 | 403,立即清理会话 | 〔测〕 |
 | 用户始终不点 | 确认窗口到期自动拒绝并清理 | 〔测〕 |
-| 用户点了接受,但发送方**此前已超时断开** | 推进会话之前先预检连接是否已断;已断则回滚会话、不占用单会话锁。**不能靠"往断开的连接写会失败"来发现**——那是个 no-op,不抛错 | 〔测〕 |
+| 用户点了接受,但发送方**此前已超时断开** | 推进会话之前先预检连接是否已断;已断则回滚会话、不占用单会话锁 | 〔测〕 |
 | A transfer rolled back because its sender had disconnected before the user accepted | Each file the user accepted fails at once with 传输中断 / Transfer interrupted; a file the user declined stays declined | 〔测〕 |
 | 收到的是文本消息 | 不占用单会话锁:直接入流显示,回 204,不进入传输态;会话占用期间同样如此(transfer-chat::REQ-016/AC-03) | 〔测〕 |
 | 对同一条请求重复回应 | 静默忽略,不二次改状态 | 〔测〕 |
@@ -238,6 +238,8 @@ On the desktop:
 | 多个文件同时传 | 各传各的,互不干扰;**全部收完**才算这次传输完成 | 〔测〕 |
 | 重复传一个**已经收到**的文件 | 幂等:丢弃重复内容,不重复落盘,仍回成功 | 〔测〕 |
 | 单个文件传输耗时超过空闲阈值 | **不算空闲**:收到的每个字节都算有字节在动,包括上面那条被丢弃的重复内容 | 〔测〕 |
+| The receiver reads kept bytes again for a resend (transfer-chat::REQ-014/AC-04) | Each byte read counts as one moving | 〔测〕 |
+| Kept bytes the desktop cannot read for a resend, or whose file a later resend takes over while they are being read (transfer-chat::REQ-013/AC-01) | They are deleted, and the file starts from zero | 〔测〕 |
 | The desktop puts a wholly written file in place | Not idle, however long it takes: the file is received | 〔测〕 |
 | 除上一行外,真的没有字节在动;发送方那侧长时间没有字节被传输层接受;对端收完了却迟不回应 | 按空闲处理,见「传输中途连接断开」 | 〔测〕 |
 | 两端同时判定超时 | 接收方先放手,两端阈值的序关系见 ADR-0020 | 〔门〕 |
@@ -255,7 +257,7 @@ On the desktop:
 | 边界 | 期望行为 | 覆盖 |
 |---|---|---|
 | 文件名含路径穿越(`../`、绝对路径) | 只取文件名本身,不允许写出接收目录 | 〔测〕 |
-| 接收目录已有同名文件 | 自动加后缀,**绝不覆盖**。判重必须是原子占位,不能"先查再写"——并发同名会在查与写之间互相覆盖 | 〔测〕 |
+| 接收目录已有同名文件 | 自动加后缀,**绝不覆盖**。判重必须是原子占位,不能"先查再写" | 〔测〕 |
 | 磁盘写满 | 该文件转失败并给出"磁盘空间不足",删除残留;**同批其他文件不受影响** | 〔测〕 |
 | 内容校验不通过,或接收途中临时文件被删、续传中被截短 | 该文件转失败并给出"校验失败",不留下"已接收"的假象 | 〔测〕 |
 | Storing fails in a waiting transfer | The file waits on, and resumes from zero | 〔测〕 |
@@ -297,15 +299,15 @@ On the desktop:
 
 | 边界 | 期望行为 | 覆盖 |
 |---|---|---|
-| 传输中显示速度 | 进度事件不带时间戳,速度按两帧之间的字节增量算并**平滑**——瞬时增量会在几十到几百 MB/s 之间乱跳 | 〔测〕 |
-| 第一帧还算不出速度 | 该位留空,**不得显示 0 MB/s** ——那会让人以为卡住了 | 〔测〕 |
+| 传输中显示速度 | 进度事件不带时间戳,速度按两帧之间的字节增量算并**平滑** | 〔测〕 |
+| 第一帧还算不出速度 | 该位留空,**不得显示 0 MB/s** | 〔测〕 |
 | 时间差为 0 / 时钟回拨 / 字节倒退 | 一律保持上次读数,不产生 Infinity 或负速度 | 〔测〕 |
 | 用时的计时起点 | 发送方是**点发送那一刻**(含发送前算摘要那段,即 transfer-chat::REQ-017 的 准备中…);接收方是**点接收那一刻**(此前是用户自己在犹豫,不算传输) | 〔测〕 |
-| 传输中的用时 | 随进度帧刷新,所以它在走;帧停了数字也停——那时传输本就卡住,停住是诚实的 | 〔缺〕 |
+| 传输中的用时 | 随进度帧刷新,所以它在走;帧停了数字也停 | 〔缺〕 |
 | 终态的用时 | 定格落库,**已有值不覆盖**(幂等重传、重复 respond 不得改写) | 〔测〕 |
-| 没发生过传输的终态 | 拒绝、过期不记耗时——一个字节都没传过,给它一个耗时是编造 | 〔测〕 |
+| 没发生过传输的终态 | 拒绝、过期不记耗时 | 〔测〕 |
 | 文本消息 / 图片消息 | 都不显示用时:文本气泡没有文件行,图片传完变缩略图也没有 | 〔测/人工〕 |
-| 失败 | 显示用时——花掉的时间是事实 | 〔测〕 |
+| 失败 | 显示用时 | 〔测〕 |
 | **升级前的老消息** | 该字段为空,右端**整个不出现**,不得退化成 `0s` 或空出一块 | 〔测〕 |
 | 重启后失去起点的消息 | 同上,宁可不显示也不拿消息创建时刻硬算 | 〔测〕 |
 | 用时与速度的位置 | 用时钉在文件大小行的右端,位置不随状态变化:传输中走着、完成后停在总时长,不因传完而挪窝、不新增行。进度条下面那行,百分比在左端、速度在右端;完成后进度条连同该行一起消失。用时与速度的数字前不加「用时」/ Elapsed 一类前缀 | 〔人工〕 |
@@ -315,12 +317,12 @@ On the desktop:
 
 | 边界 | 期望行为 | 覆盖 |
 |---|---|---|
-| 老用户升级 | 每次启动自检列是否齐全,缺的补上。**不能只把新列写进建表语句**——那对已存在的表是 no-op,老用户第一次写就抛异常,而这条路径只在"老库+新代码"下才走,日常开发碰不到 | 〔测〕 |
+| 老用户升级 | 每次启动自检列是否齐全,缺的补上。**不能只把新列写进建表语句** | 〔测〕 |
 | 迁移重复执行 | 幂等,已有的列跳过 | 〔测〕 |
 | 迁移不得丢数据 | 老行的既有字段一个不少 | 〔测〕 |
 | 用户降级回旧版 | 旧版的 INSERT 不带新列,必须仍能写入——**新增列必须可空** | 〔测〕 |
 | 加列却忘了让 migrate 补 | 在结构上不可能:建表与补列从同一份声明派生 | 〔门〕 |
-| 下次改表结构 | 把改动前的建表语句追加进历史快照,否则从那个版本升级的路径失去覆盖 | 〔缺〕靠人记得 |
+| 下次改表结构 | 把改动前的建表语句追加进历史快照 | 〔缺〕靠人记得 |
 
 ### H. 聊天流与持久化
 
@@ -331,7 +333,7 @@ On the desktop:
 | 并发多文件的进度 | 按文件标识精确对应,不张冠李戴 | 〔测〕 |
 | 历史分页 | 有上限,超出被钳制 | 〔测〕 |
 | 状态是无约束文本列 | 读到**联合类型之外**的值(用户装过新版本写了库、再降级回旧版)必须优雅降级:集合归属写成覆盖每个成员的查表并收敛成布尔,映射查表要带兜底 | 〔测〕 |
-| 应用退出 | 挂起中的确认全部拒绝 + 库里待定消息标记过期,否则发送方要等到协议默认超时(以天计) | 〔测〕 |
+| 应用退出 | 挂起中的确认全部拒绝 + 库里待定消息标记过期 | 〔测〕 |
 | Files dropped anywhere on the window but the message list, or a link or text dropped anywhere but a text field | Nothing happens: nothing is sent and the window stays where it is; the message list still receives a drop, and text or a link dropped into a text field is inserted (electron-security::CON-002) | 〔测〕 with drops made in the page; a real drop from the desktop is not measured (electron-security, Testing Decisions) |
 | 时间相同(同一毫秒)的几条消息 | 会话里按存入的先后排,重启前后一样 | 〔测〕 |
 
@@ -427,7 +429,7 @@ The table `kept_receipts` holds one row for each file that arrived whole from a 
 - **防主动冒充**:身份广播本身是明文,同网段的主动攻击者可以冒充任意对端(与官方 LocalSend 同级局限,见 ADR-0004)。**接收确认是唯一的人肉防线**,请在可信局域网使用。
 - **PIN 校验**:只识别对端要求 PIN 并提示,不实现。
 - **多播报文伪造 / 放大攻击**:属发现层,不在本模块处理。
-- **总时长上限**:选了空闲语义就意味着放弃它;涓流可以让传输无限期挂着(ADR-0020 的负面后果)。
+- **总时长上限**:涓流可以让传输无限期挂着(ADR-0020)。
 - **Marking a text the receiver cut**: a cut text shows no mark or note that it was cut. A sender that follows the limit in section E never sends a text message longer than the receiver keeps, so only a sender that ignores that limit causes a cut.
 - **A file reference on the clipboard for an image the chat shows**: 复制图片 / Copy Image gives pixels only (transfer-chat::US-001/AC-02), because a chat app that sees a file reference may attach a file instead of inserting the image.
 - **Showing a HEIC on Windows**: Electron cannot decode one, and Windows does only with extensions the user has to install.
@@ -439,7 +441,7 @@ The table `kept_receipts` holds one row for each file that arrived whole from a 
 
 - **落盘前无磁盘空间预检**。空间不足表现为传到一半失败,而不是一开始就拒绝。
 - **临时文件跨盘的约束靠约定而非检查**。目前临时文件与最终文件同目录,这个前提没有断言守着。
-- **两端用真实常量值的联动没测**。生产是发送方 45 秒、接收方 30 秒 + 5 秒扫描,自动化测试全用注入的小值;真断线时"谁先放弃"只在推理层面成立。**补测条件**:一条独立于默认 CI 的长跑用例。
+- **两端用真实常量值的联动没测**。生产是发送方 45 秒、接收方 30 秒 + 5 秒扫描,自动化测试全用注入的小值;真断线时"谁先放弃"只在推理层面成立。
 - **GB 级端到端没测**。
 - **组批前的可发性校验对"发送后才出现的错误"无能为力**(比如组批后文件才被删)。
 - **大文件计算校验值期间用时不走**。气泡显示 准备中… / Preparing…(transfer-chat::REQ-017),计时也从点发送算起;但传输中的用时靠进度帧驱动,而算摘要期间还没有帧,所以那段时间里数字不动。

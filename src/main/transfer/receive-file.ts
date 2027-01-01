@@ -130,9 +130,13 @@ function partOf(partPath: string): { reserved: string | undefined; id: string } 
  * completed in the folder the bytes are in (transfer-chat::REQ-013/AC-03), under the name reserved for it
  * when that name still holds only its empty placeholder; otherwise under a new name reserved in that folder,
  * so whatever took the name meanwhile is never overwritten (spec transfer-chat, section C).
- * Rejects when the `.part` file cannot be read.
+ * Rejects when the `.part` file cannot be read, or `onRead` throws.
  */
-export async function adoptPartial(partPath: string): Promise<PartialFile> {
+export async function adoptPartial(
+  partPath: string,
+  /** Called for each chunk read: of a large file on a slow disk that goes on for minutes. It throws to stop the reading */
+  onRead?: () => void
+): Promise<PartialFile> {
   const dir = dirname(partPath)
   const { reserved = sanitizeFileName(basename(partPath)), id } = partOf(partPath)
   const hash = createHash('sha256')
@@ -140,6 +144,7 @@ export async function adoptPartial(partPath: string): Promise<PartialFile> {
   for await (const chunk of createReadStream(partPath)) {
     hash.update(chunk as Buffer)
     bytes += (chunk as Buffer).length
+    onRead?.()
   }
   const p: PartialFile = { dir, ...(await keepName(dir, reserved, id)), partPath }
   written.set(p, { hash, bytes, busy: Promise.resolve() })

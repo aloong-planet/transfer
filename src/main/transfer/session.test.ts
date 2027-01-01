@@ -638,6 +638,19 @@ describe('SessionManager — waiting transfers', () => {
     expect(sm.keeps(plain.sessionId, 'p1')).toBe(false)
   })
 
+  test('bytes are held for a file of a transfer that is current or went waiting, not for one cancelled or of a transfer that is gone', () => {
+    const r = accept('1.1.1.1', 'A', resumableFiles('f1', 'f2'))
+    const partial = { dir: '/d', finalName: 'f1.bin', finalPath: '/d/f1.bin', partPath: '/d/f1.bin.x.part' }
+    sm.cancelFile(r.sessionId, 'f2', r.files.f2)
+    expect(sm.holdPartial(r.sessionId, 'f2', partial)).toBe(false)
+    clock += IDLE
+    sm.sweep()
+    expect(sm.holdPartial(r.sessionId, 'f1', partial)).toBe(true)
+    clock += LIMIT
+    expect(sm.sweep().waitExpired.map((w) => w.partials)).toEqual([[partial]])
+    expect(sm.holdPartial(r.sessionId, 'f1', partial)).toBe(false)
+  })
+
   test('the transfer ends when its last pending file fails', () => {
     const r = accept('1.1.1.1', 'A', filesOf('f1', 'f2', 'f3'))
     sm.markReceived(r.sessionId, 'f3')
