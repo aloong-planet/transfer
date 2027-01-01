@@ -533,12 +533,12 @@ export class SessionManager {
    * A resend of a file that a waiting transfer still holds takes that file over (transfer-chat::REQ-014/AC-04,
    * AC-05): same sender, same resumeKey, size and SHA-256. The file leaves its waiting transfer, which ends
    * once no file is left, and its bytes (if any) go to the caller for the resend. Null when no waiting file
-   * matches: the resend starts from zero. `by` is the resend's own transfer, which may itself wait by now.
+   * matches: the resend starts from zero.
    */
-  takeOverWaiting(fingerprint: string, meta: FileMeta, by?: string): { fileId: string; partial: PartialFile | undefined } | null {
+  takeOverWaiting(fingerprint: string, meta: FileMeta): { fileId: string; partial: PartialFile | undefined } | null {
     if (typeof meta.resumeKey !== 'string' || typeof meta.sha256 !== 'string') return null
     for (const w of this.waiting.values()) {
-      if (w.fingerprint !== fingerprint || w.sessionId === by) continue
+      if (w.fingerprint !== fingerprint) continue
       const fileId = filesByResendKey(w).get(resendKey(meta))?.find((id) => w.pending.has(id))
       if (fileId === undefined) continue
       const partial = w.partials.get(fileId)

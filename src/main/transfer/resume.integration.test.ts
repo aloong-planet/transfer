@@ -1335,6 +1335,30 @@ describe('bytes kept across a restart are read again for a resend (transfer-chat
     expect(readdirSync(r.dir).sort()).toEqual(['big.bin', 'other.bin'])
   })
 
+  test('a file of the same request that is sent again meanwhile stays with its resend', async () => {
+    const { r, bigPath } = await breakAndRestart()
+    const content = randomBytes(200_000)
+    const other = writeTemp('other.bin', content)
+    const meta = { id: 'other-2', fileName: 'other.bin', size: content.length, fileType: 'application/octet-stream', sha256: sha256(content), resumeKey: 'key-other' }
+    let path = ''
+    // The resend brings half of it and breaks off, all while the bytes of the first file are awaited from the disk
+    standStill(r, async () => {
+      const res = await httpsPostJson(`https://127.0.0.1:${r.port}${EP.prepareUpload}`, { info: SENDER, files: { 'other-2': meta } })
+      const body = (await res.json()) as { sessionId: string; files: Record<string, string> }
+      path = uploadPath(body.sessionId, 'other-2', body.files['other-2'])
+      const { req, result } = streamUpload(r.port, path, content.length)
+      req.write(content.subarray(0, 100_000))
+      await waitUntil(() => r.progress.get('other-2')?.at(-1) === 100_000)
+      req.destroy()
+      await result
+      await r.idle()
+    })
+    const files = [{ id: 'again', path: bigPath, resumeKey: 'key-big' }, { id: 'other', path: other, resumeKey: 'key-other' }]
+    await sendFiles(target('127.0.0.1', r.port, r.fingerprint), SENDER, files)
+    expect(r.takenOver).toEqual([['other', 'other-2']])
+    expect(await rawRequest(r.port, 'HEAD', path)).toMatchObject({ status: 204, headers: { 'upload-offset': '100000' } })
+  })
+
   test('they are read no further and nothing of them is left when the file is cancelled meanwhile', async () => {
     const { r, bigPath } = await breakAndRestart()
     const more = standStill(r, () => r.cancel('again'))
