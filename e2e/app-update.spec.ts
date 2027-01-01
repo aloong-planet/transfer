@@ -88,6 +88,8 @@ const smallestWindow = (): Promise<void> =>
 
 /** What Settings shows with this in `settings.json` is taller than the smallest window: a notice stands under the receive folder */
 const tallSettings = { language: 'en', receiveDirNotice: true }
+/** The notice arrives after Settings has opened, and until then Settings fits the window */
+const grownTall = (page: Page): Promise<void> => expect(page.getByTestId('receive-dir-notice')).toBeVisible()
 
 const DANGER = 'rgb(220, 38, 38)' // --danger in the light theme
 
@@ -206,6 +208,7 @@ test('Check for Updates… opens Settings at the Updates section, also without a
   // The launch's check is still running: it answers the user, too
   await choose()
   await expect(line(page)).toHaveText('Checking…')
+  await grownTall(page)
   await expect.poll(() => sectionInView(page)).toBe(true)
   expect(await page.getByTestId('settings-rows').evaluate((rows) => rows.scrollTop)).toBeGreaterThan(0)
   script({ check: 'upToDate' })
@@ -224,6 +227,7 @@ test('Check for Updates… opens Settings at the Updates section, also without a
   await choose()
   const next = await opened
   await expect(line(next)).toHaveText('You’re up to date')
+  await grownTall(next)
   await expect.poll(() => sectionInView(next)).toBe(true)
   expect(requests()).toEqual(['check', 'check'])
 })
@@ -287,6 +291,7 @@ test('a failed install opens Settings with the reason, and the next check offers
   await page.getByRole('button', { name: /^Version 1\.4\.0 is downloaded/ }).click()
   await expect(line(page)).toHaveText('Couldn’t install the update')
   await expect(line(page)).toHaveCSS('color', DANGER)
+  await grownTall(page)
   await expect.poll(() => sectionInView(page)).toBe(true)
   await expect(updateButton(page)).toHaveCount(0)
 
@@ -313,6 +318,7 @@ test('Settings taller than the window scrolls under its title and its close butt
   const page = await launch()
   await smallestWindow()
   await openSettings(page)
+  await grownTall(page)
   const settings = page.getByTestId('settings')
   const fixed = [settings.getByRole('heading', { name: 'Settings' }), settings.getByRole('button', { name: 'Close' })]
   const places = async (): Promise<unknown[]> => Promise.all(fixed.map((part) => part.boundingBox()))
