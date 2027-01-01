@@ -229,14 +229,14 @@ describe('ChatService', () => {
   })
 
   // ── ③-C:落盘失败转 failed ──
-  test('③-C:handleFilesFailed 把消息转 failed(不留已接收假象)', async () => {
+  test.each(['enospc', null] as const)('③-C:handleFilesFailed 把消息转 failed(不留已接收假象), its reason being %s', async (reason) => {
     const p = chat.askUser('T1', fileReq('P', { fA: {} }), '1.1.1.1')
     chat.respond('T1', true)
     await p
-    chat.handleFilesFailed(['fA'], 'enospc')
+    chat.handleFilesFailed(['fA'], reason)
     const m = store.list()[0]
     expect(m.status).toBe('failed')
-    expect(m.errorReason).toBe('enospc')
+    expect(m.errorReason).toBe(reason)
   })
 
   // ── ①-A:目录不可写不自动收 ──

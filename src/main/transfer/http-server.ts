@@ -14,6 +14,7 @@ import {
   completePartial,
   discardPartial,
   dropKept,
+  hasHadBytes,
   heldBytes,
   larger,
   ReceiveError,
@@ -45,7 +46,7 @@ export interface HttpServerDeps {
   tls: { key: string; cert: string }
   /** 本机设备信息(GET /info 用) */
   selfInfo: () => DeviceInfo
-  /** 接收目录 */
+  /** The receive folder in force. Asking is what notices that the chosen one has failed (spec receive-dir, section C) */
   receiveDir: () => string
   /**
    * 询问用户是否接收(挂起模型,DESIGN §5.1/§11.2)。
@@ -64,8 +65,8 @@ export interface HttpServerDeps {
     path: string
     peerFp: string
   }) => void
-  /** 文件落盘失败回调(③-C):对应消息转 failed */
-  onFilesFailed?: (fileIds: string[], reason: ReceiveFailure) => void
+  /** 文件落盘失败回调(③-C):对应消息转 failed. Without a reason when none of them fits */
+  onFilesFailed?: (fileIds: string[], reason: ReceiveFailure | null) => void
   /** A resumable transfer stopped: its files not yet received wait (transfer-chat::REQ-012/AC-01) */
   onFilesWaiting?: (fileIds: string[], stoppedAt: number) => void
   /** A waiting transfer continues: its files are being received again (transfer-chat::REQ-012/AC-02) */
@@ -101,6 +102,15 @@ export interface HttpServerDeps {
 /** Why a file being received failed */
 export type ReceiveFailure = 'enospc' | 'sha256' | 'interrupted' | 'cancelled'
 
+/** Why a file that ended with `err` failed. Of the disk's errors only a full disk has wording of its own (spec transfer-chat, section C) */
+function failureOf(err: unknown): ReceiveFailure | null {
+  const kind = err instanceof ReceiveError ? err.kind : 'disk'
+  if (kind === 'sha256' || kind === 'size') return 'sha256'
+  if (kind === 'connection') return 'interrupted'
+  const code = (err as NodeJS.ErrnoException).code
+  return code === 'ENOSPC' || code === 'EDQUOT' ? 'enospc' : null
+}
+
 /** Query of upload, HEAD upload and DELETE upload */
 function uploadQuery(q: Record<string, string | undefined>): { sessionId: string; fileId: string; token: string } | null {
   const { sessionId, fileId, token } = q
@@ -111,7 +121,7 @@ function uploadQuery(q: Record<string, string | undefined>): { sessionId: string
  * The bytes the receiver holds for each accepted file of a request that resumes (ADR-0028 `resume`): a resend
  * takes over a waiting file of the same sender (transfer-chat::REQ-014/AC-05), or else the kept bytes of a
  * failed one (transfer-chat::REQ-014/AC-04). Without bytes to go on from, the file starts from zero in the
- * receive folder in force (transfer-chat::REQ-013/AC-03).
+ * folder of the resend (transfer-chat::REQ-013/AC-03).
  */
 async function takeUpKept(
   deps: HttpServerDeps,
@@ -334,6 +344,7 @@ export function createHttpServer(deps: HttpServerDeps): FastifyInstance {
       if (r.cancelled) await failStopped(deps, r.stopped, 'interrupted')
       return reply
     }
+    deps.sessions.receiveInto(result.sessionId, deps.receiveDir())
     // The resume extension (ADR-0028): only for a sender that resumes
     const answer =
       result.resume === undefined
@@ -386,6 +397,8 @@ export function createHttpServer(deps: HttpServerDeps): FastifyInstance {
       return reply.code(409).header('connection', 'close').send({ message: 'Upload in progress' })
     }
 
+    const inForce = deps.receiveDir()
+    let dir = decision.receiveDir ?? inForce
     let partial = deps.sessions.partialOf(sessionId, fileId)
     try {
       const held = partial ? await heldBytes(partial) : 0
@@ -397,7 +410,9 @@ export function createHttpServer(deps: HttpServerDeps): FastifyInstance {
           .send({ message: 'Upload-Offset differs from the bytes held' })
       }
       if (partial && held === 0) {
-        // Nothing to go on from: it starts in the receive folder in force (transfer-chat::REQ-013/AC-03)
+        // Nothing to go on from: it starts from zero, and when it is its bytes that are gone, in the receive folder in
+        // force (transfer-chat::REQ-013/AC-03)
+        dir = hasHadBytes(partial) ? inForce : partial.dir
         deps.sessions.dropPartial(sessionId, fileId)
         const gone = partial
         partial = undefined
@@ -407,7 +422,7 @@ export function createHttpServer(deps: HttpServerDeps): FastifyInstance {
       const size = decision.fileMeta.size
       if (wanted + Number(req.headers['content-length']) > size) throw larger(size)
       if (!partial) {
-        partial = await reservePartial(decision.fileMeta.fileName, deps.receiveDir())
+        partial = await reservePartial(decision.fileMeta.fileName, dir)
         deps.sessions.holdPartial(sessionId, fileId, partial)
         if (deps.sessions.keeps(sessionId, fileId)) deps.onPartialReserved?.(fileId, partial.partPath)
       }
@@ -449,8 +464,7 @@ export function createHttpServer(deps: HttpServerDeps): FastifyInstance {
       // cancel, a timeout), which reports its files.
       if (deps.sessions.onUploadFailed(sessionId, fileId).failed) {
         // ③-C:通知对应消息转 failed,不留"已接收"假象
-        const reason: ReceiveFailure = kind === 'sha256' || kind === 'size' ? 'sha256' : kind === 'disk' ? 'enospc' : 'interrupted'
-        deps.onFilesFailed?.([fileId], reason)
+        deps.onFilesFailed?.([fileId], failureOf(err))
       }
       if (kind === 'size') dropRest(req.raw)
       return reply.code(500).send({ message: 'Failed to receive file' })

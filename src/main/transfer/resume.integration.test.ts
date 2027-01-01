@@ -8,10 +8,6 @@
 //
 // Not driven here: the sender's own waiting and retrying (ChatService, chat-service.resume.test.ts) and
 // its 24 hours (the same file, with an injected clock).
-//
-// Gap: a disk that fails after a file's bytes have started landing (a full disk mid-file), whose bytes the
-// receiver must delete, is not driven through the upload route here; a folder that refuses the file is. The
-// deletion itself is driven in receive-file.test.ts. Closable with a test filesystem that fills up on demand.
 import { test, expect, describe, afterEach, vi } from 'vitest'
 import net from 'node:net'
 import https from 'node:https'
@@ -80,7 +76,7 @@ interface Receiver {
   fingerprint: string
   dir: string
   done: Map<string, string>
-  failed: Map<string, ReceiveFailure>
+  failed: Map<string, ReceiveFailure | null>
   waiting: string[]
   resumed: string[]
   /** fingerprints whose file requests were taken, in order */
@@ -171,7 +167,7 @@ async function startReceiver(
     dir,
     fingerprint,
     done: new Map<string, string>(),
-    failed: new Map<string, ReceiveFailure>(),
+    failed: new Map<string, ReceiveFailure | null>(),
     waiting: [] as string[],
     resumed: [] as string[],
     requests: [] as string[],
@@ -686,7 +682,7 @@ describe('one file failing ends alone (spec transfer-chat, section B "多个文�
     expect(readdirSync(r.dir)).toEqual(['good.bin'])
   })
 
-  test('a file the disk refuses fails as enospc alone; the file being received meanwhile arrives', async () => {
+  test('a file the folder refuses fails alone, and not as if the disk were full; the file being received meanwhile arrives', async () => {
     const r = await startReceiver()
     const a = randomBytes(1_000_000)
     const b = Buffer.from('0123456789')
@@ -699,11 +695,29 @@ describe('one file failing ends alone (spec transfer-chat, section B "多个文�
     chmodSync(r.dir, 0o500)
     cleanups.push(() => chmodSync(r.dir, 0o700))
     expect((await rawRequest(r.port, 'POST', uploadPath(sessionId, 'b', tokens.b), {}, b)).status).toBe(500)
-    expect(Object.fromEntries(r.failed)).toEqual({ b: 'enospc' })
+    expect(Object.fromEntries(r.failed)).toEqual({ b: null })
     chmodSync(r.dir, 0o700)
     upload.req.end(a.subarray(200_000))
     expect(await upload.result).toBe('status 200')
     expect(sha256(readFileSync(r.done.get('a')!))).toBe(sha256(a))
+    expect(readdirSync(r.dir)).toEqual(['a.bin'])
+  })
+
+  test.each([
+    { at: 'reserve', code: 'ENOSPC' },
+    { at: 'write', code: 'ENOSPC' },
+    { at: 'write', code: 'EDQUOT' }
+  ])('a file that finds the disk full ($code at $at) fails as such, and nothing of it is left; the next file arrives', async ({ at, code }) => {
+    const r = await startReceiver()
+    const [a, b] = [randomBytes(100_000), randomBytes(100_000)]
+    const { sessionId, tokens } = await askResumable(r, { a: { content: a }, b: { content: b } })
+    disk.at = at
+    disk.meanwhile = async () => {
+      throw Object.assign(new Error('full'), { code })
+    }
+    expect((await rawRequest(r.port, 'POST', uploadPath(sessionId, 'b', tokens.b), {}, b)).status).toBe(500)
+    expect(Object.fromEntries(r.failed)).toEqual({ b: 'enospc' })
+    expect((await rawRequest(r.port, 'POST', uploadPath(sessionId, 'a', tokens.a), {}, a)).status).toBe(200)
     expect(readdirSync(r.dir)).toEqual(['a.bin'])
   })
 
@@ -718,6 +732,59 @@ describe('one file failing ends alone (spec transfer-chat, section B "多个文�
     expect((await rawRequest(r.port, 'POST', uploadPath(sessionId, 'a', tokens.a), {}, a)).status).toBe(200)
     await r.idle()
     expect(readdirSync(r.dir)).toEqual(['a.bin'])
+  })
+})
+
+describe('the files of a transfer go to the receive folder it began with (spec receive-dir, C9 and E1)', () => {
+  const [a, b, c] = ['the first', 'the second', 'the third'].map((text) => Buffer.from(text))
+
+  async function begun(): Promise<{ r: Receiver; elsewhere: string; put: (id: string, content: Buffer) => Promise<number>; sessionId: string; tokens: Record<string, string> }> {
+    const r = await startReceiver()
+    const elsewhere = mkdtempSync(join(tmpdir(), 'transfer-resume-new-'))
+    cleanups.push(() => rmSync(elsewhere, { recursive: true, force: true }))
+    const { sessionId, tokens } = await askResumable(r, { a: { content: a }, b: { content: b }, c: { content: c } })
+    const put = async (id: string, content: Buffer): Promise<number> =>
+      (await rawRequest(r.port, 'POST', uploadPath(sessionId, id, tokens[id]), {}, content)).status
+    return { r, elsewhere, put, sessionId, tokens }
+  }
+
+  test('when the folder is changed meanwhile; a later transfer goes to the new one', async () => {
+    const { r, elsewhere, put } = await begun()
+    expect(await put('a', a)).toBe(200)
+    r.setReceiveDir(elsewhere)
+    expect([await put('b', b), await put('c', c)]).toEqual([200, 200])
+    expect(readdirSync(r.dir).sort()).toEqual(['a.bin', 'b.bin', 'c.bin'])
+    expect(readdirSync(elsewhere)).toEqual([])
+
+    const later = await askResumable(r, { d: { content: a } })
+    expect((await rawRequest(r.port, 'POST', uploadPath(later.sessionId, 'd', later.tokens.d), {}, a)).status).toBe(200)
+    expect(readdirSync(elsewhere)).toEqual(['d.bin'])
+  })
+
+  test('when it is changed while the transfer waits: a file no byte of which has come, and one that had not begun', async () => {
+    const { r, elsewhere, put, sessionId, tokens } = await begun()
+    expect(await put('a', a)).toBe(200)
+    const broken = streamUpload(r.port, uploadPath(sessionId, 'b', tokens.b), b.length)
+    broken.req.flushHeaders()
+    await waitUntil(() => r.reserved.has('b'))
+    broken.req.destroy()
+    await r.idle()
+    expect(r.waiting).toEqual(['b', 'c'])
+    r.setReceiveDir(elsewhere)
+    expect(await queryOffset(target('127.0.0.1', r.port, r.fingerprint), sessionId, 'b', tokens.b)).toEqual({ kind: 'held', offset: 0 })
+    expect([await put('b', b), await put('c', c)]).toEqual([200, 200])
+    expect(readdirSync(r.dir).sort()).toEqual(['a.bin', 'b.bin', 'c.bin'])
+    expect(readdirSync(elsewhere)).toEqual([])
+  })
+
+  test('when it is gone meanwhile: the files still to come fail, and none goes elsewhere', async () => {
+    const { r, elsewhere, put } = await begun()
+    expect(await put('a', a)).toBe(200)
+    r.setReceiveDir(elsewhere)
+    rmSync(r.dir, { recursive: true })
+    expect([await put('b', b), await put('c', c)]).toEqual([500, 500])
+    expect(Object.fromEntries(r.failed)).toEqual({ b: null, c: null })
+    expect(readdirSync(elsewhere)).toEqual([])
   })
 })
 

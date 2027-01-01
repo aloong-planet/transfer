@@ -322,7 +322,7 @@ export const T_RESUME_RETRY_MS = 5_000             // 发送方隔多久再看�
 | 重复 upload 同一已收 fileId | 幂等忽略,不重复落盘 |
 | 发送方中途 `POST cancel` | 停止接收、删除该会话 .part、清 session、通知本地 UI(H2)。**已 `rename` 落盘的文件删不掉**(S3 已知限制,留后续) |
 | upload 中途连接断开 | 会话空闲超时 `T_idle` 清理;部分文件写 `.part` 临时名,完成才 rename |
-| **磁盘写满 / 写入 ENOSPC**(H2) | 落盘失败 → `cleanup` 删 .part+占位、upload 返回 500、`onUploadFailed` 结束该文件(没有别的待收文件时才清会话);**聊天层(③-C)`onFilesFailed(fileIds, reason)` 把对应 recv 消息按 fileId 精确转 `failed`**(sha256 不符、收到的比声明的多、落名前 `.part` 已被删或长度不对归 sha256,写盘失败归 enospc,连接断开归 interrupted),不留"已接收"假象。其他文件不受影响。**已实现** |
+| **磁盘写满 / 写入 ENOSPC**(H2) | 落盘失败 → `cleanup` 删 .part+占位、upload 返回 500、`onUploadFailed` 结束该文件(没有别的待收文件时才清会话);**聊天层(③-C)`onFilesFailed(fileIds, reason)` 把对应 recv 消息按 fileId 精确转 `failed`**(sha256 不符、收到的比声明的多、落名前 `.part` 已被删或长度不对归 sha256,磁盘写满归 enospc,写盘的其他失败不带原因,连接断开归 interrupted),不留"已接收"假象。其他文件不受影响。**已实现** |
 | **接收目录不存在/无写权限**(H2) | 设计意图:prepare-upload 阶段预检目录可写。**⚠️ MVP 未实现**——接收目录固定为 Downloads(几乎总可写),且落盘失败有 500+cleanup 兜底。预检留待后续(接收目录可配后再做) |
 | 大文件内存 | pipe `request.raw` 流式落盘(不用 multipart、不整块读入内存) |
 | 文件名注入(../、绝对路径) | 接收时 sanitize fileName,只取 basename,落到指定接收目录内 |

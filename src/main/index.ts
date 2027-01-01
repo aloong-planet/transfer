@@ -149,27 +149,30 @@ function send(channel: string, payload: unknown): void {
 }
 
 /**
- * 当前持有的沙盒授权释放函数(仅 MAS 版非空)。
+ * 本次运行取得过的各个接收文件夹的沙盒授权释放函数(仅 MAS 版非空)。
  *
  * Electron 文档的硬约束:取得访问权后**必须**在用完时释放,否则泄漏内核资源,
- * 且 app 会**彻底失去访问沙盒外的能力**直到重启。所以这个引用必须是单例——
- * 每次取新的之前先释放旧的,退出时也释放。
+ * 且 app 会**彻底失去访问沙盒外的能力**直到重启。
+ * 换了文件夹不算用完:已经开始的传输(等待续传的最长一天)其余文件仍落原文件夹
+ * (spec receive-dir E1、C9),所以都留到退出时才释放。份数只随用户换文件夹的次数增加。
  */
-let releaseReceiveDirAccess: (() => void) | null = null
+const receiveDirAccesses: Array<() => void> = []
+
+function releaseReceiveDirAccesses(): void {
+  for (const release of receiveDirAccesses.splice(0)) release()
+}
 
 /**
  * 取得对用户选定目录的沙盒访问权(spec receive-dir A8)。
  *
  * 非 MAS 构建下整个是空操作:Developer ID 版不受沙盒约束,存路径就够了。
- * 传 null 表示"回到默认目录",只释放不取得。
+ * 传 null 表示"回到默认目录",什么都不取得。
  */
 function acquireReceiveDirAccess(bookmark: string | null): void {
-  releaseReceiveDirAccess?.()
-  releaseReceiveDirAccess = null
   if (!bookmark || !process.mas) return
   try {
     const stop = app.startAccessingSecurityScopedResource(bookmark)
-    releaseReceiveDirAccess = stop as () => void
+    receiveDirAccesses.push(stop as () => void)
   } catch {
     // 书签解析失败(目录被删/改名/换机器)。不特殊处理——目录判定那一步会发现
     // 写不进去,照 C 组退回默认并告知,与"目录没了"走同一条路。
@@ -221,7 +224,6 @@ function scheduleReceiveDirRecheck(): void {
     const r = resolveReceiveDir(state, app.getPath('downloads'), isDirWritable)
     if (!r.next) return
     settings.setReceiveDir(r.next) // 不传书签 = 一并清掉,那个目录已经用不了了
-    acquireReceiveDirAccess(null) // 连同沙盒授权一起释放
   }, RECHECK_DELAY_MS)
   recheckTimer.unref?.() // 别因为这个定时器拖住退出
 }
@@ -511,7 +513,6 @@ function registerIpc(): void {
 
   handle(CMD.resetReceiveDir, (): ReceiveDirInfo => {
     settings!.setReceiveDir({ chosen: null, notice: false })
-    acquireReceiveDirAccess(null)
     cancelReceiveDirRecheck()
     return receiveDirInfo()
   })
@@ -728,8 +729,7 @@ const beforeQuit = quitAfterCleanUp({
   cleanUp: async () => {
     // 释放沙盒授权。同步、放在最前:它不依赖任何异步清理,而下面那条 3s 超时的强杀路径
     // 会跳过第一个 await 之后的一切——放到后面就等于在卡住时漏释放。
-    releaseReceiveDirAccess?.()
-    releaseReceiveDirAccess = null
+    releaseReceiveDirAccesses()
     stopConversions()
     // 先摘引用再清理:退出期间渲染层仍可能发 IPC(sendText/listReceivedFiles 等),
     // 先置 null 让 handler 的 `?.` 直接跳过,避免访问已 close 的 store → "database is not open"。
