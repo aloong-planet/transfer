@@ -37,16 +37,18 @@ struct SessionManager {
         var count: Int64 = 0
 
         /// The bytes kept at `url` from before, read through once for their checksum, asking `goesOn` after each
-        /// megabyte. Nil when it does not, and when they are gone or are more than `size`, the size of the file they
-        /// begin: a resend of it then starts from zero. Each part is let go before the next is read, so the memory used
-        /// does not grow with the bytes (transfer-chat section C).
+        /// megabyte. Nil when it does not, and when they are gone, cannot be read to their end, or are more than `size`,
+        /// the size of the file they begin: a resend of it then starts from zero. Each part is let go before the next is
+        /// read, so the memory used does not grow with the bytes (transfer-chat section C).
         nonisolated static func reading(_ url: URL, upTo size: Int64, goesOn: @Sendable () async -> Bool) async -> Held? {
             guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
             defer { try? handle.close() }
             var held = Held(url: url)
             while true {
                 let more: Bool? = autoreleasepool {
-                    guard let data = try? handle.read(upToCount: 1 << 20), !data.isEmpty else { return false }
+                    let data: Data
+                    do { data = try handle.read(upToCount: 1 << 20) ?? Data() } catch { return nil }
+                    guard !data.isEmpty else { return false }
                     held.digest.update(data: data)
                     held.count += Int64(data.count)
                     return held.count > size ? nil : true

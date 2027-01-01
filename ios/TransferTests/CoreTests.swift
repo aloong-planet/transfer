@@ -615,6 +615,25 @@ struct SessionTests {
         #expect(await SessionManager.Held.reading(url.appendingPathExtension("gone"), upTo: 3) { true } == nil)
     }
 
+    /// An error partway is not the end of the kept bytes: they are not gone on from (spec transfer-chat, section B)
+    @Test func keptBytesTheDiskFailsToGiveAreNotHeld() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try Data(count: 1_500_000).write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let held = await SessionManager.Held.reading(url, upTo: 1_500_000) {
+            // The first megabyte is read. From here on the open file is a folder, which gives an error when read.
+            let folder = open("/", O_RDONLY)
+            defer { close(folder) }
+            for descriptor in 3..<getdtablesize() {
+                var path = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+                guard fcntl(descriptor, F_GETPATH, &path) != -1, String(cString: path).hasSuffix(url.lastPathComponent) else { continue }
+                dup2(folder, descriptor)
+            }
+            return true
+        }
+        #expect(held == nil)
+    }
+
     enum Given { case nothing, up, over }
 
     /// Bytes read again for a resend whose transfer went waiting meanwhile are held by it. Those of a file cancelled or

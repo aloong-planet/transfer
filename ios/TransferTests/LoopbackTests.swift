@@ -13,9 +13,7 @@ import Testing
 /// gathered in memory (section C): that needs a body of gigabytes and the app's memory measured, checked on a device.
 /// Nor, likewise, that the kept bytes a resend continues from are read a megabyte at a time without gathering them: a
 /// gigabyte read by the same loop measured a peak footprint of 1 GB before each part was let go, and 4 MB after; measure
-/// it so again when that read changes. Nor that this read refreshes the transfer's idle time after each megabyte and not
-/// only once it is over: that shows only with a sweep between two parts of the read, which a test here cannot place;
-/// `readingKeptBytesKeepsAResendFromGoingIdle` sees the time the read took as a whole.
+/// it so again when that read changes.
 @MainActor
 @Suite(.serialized)
 final class LoopbackTests: PeerServerDelegate {
@@ -534,17 +532,29 @@ final class LoopbackTests: PeerServerDelegate {
     }
 
     // transfer-chat::REQ-014/AC-04, ADR-0020: the time spent reading kept bytes a resend continues from does not count
-    // as idle: after a read that took the whole idle timeout the transfer is still under way
+    // as idle: the transfer is still under way when two parts of them took longer than the idle timeout, each of them less,
+    // both before the second counts and after
     @Test func readingKeptBytesKeepsAResendFromGoingIdle() async throws {
         try await withServer { address, _ in
             let data = Data((0..<3_000_000).map { UInt8(truncatingIfNeeded: $0 &* 13) })
             let kept = partialFolder.appendingPathComponent("kept")
             try data.prefix(2_000_000).write(to: kept)
-            // Set before the request is accepted, so a second more makes it the whole idle timeout after the accept
-            claim = (kept, Date() + LocalSend.sessionIdle + 1)
+            let start = Date()
+            routes?.now = { start }
+            claim = (kept, start + 20)
+            var isJudgedBetween = false
+            whileReading = { [self] in
+                routes?.now = { [self] in
+                    routes?.now = { start + 40 }
+                    routes?.sweepNow()
+                    isJudgedBetween = true
+                    return start + 40
+                }
+            }
             defer { routes?.now = Date.init }
             let answer = try await prepare(address, data)
             routes?.sweepNow()
+            #expect(isJudgedBetween)
             #expect(answer.resume?["f"] == 2_000_000)
             #expect(waiting.isEmpty)
             let rest = try await sender(address).send(uploadRequest(address, answer, "POST", offset: 2_000_000), data.suffix(from: 2_000_000))
