@@ -128,7 +128,7 @@ async function takeUpKept(
     const meta = Object.hasOwn(files, fileId) ? files[fileId] : undefined
     let partial: PartialFile | null | undefined
     if (meta) {
-      const taken = deps.sessions.takeOverWaiting(fingerprint, meta)
+      const taken = deps.sessions.takeOverWaiting(fingerprint, meta, sessionId)
       if (taken) {
         partial = taken.partial
         deps.onFileTakenOver?.(taken.fileId, fileId)
@@ -137,8 +137,12 @@ async function takeUpKept(
         if (partPath) {
           // Before they are read, so that an app closed meanwhile finds them at its next start (transfer-chat::REQ-013/AC-01)
           deps.onPartialReserved?.(fileId, partPath)
-          // Reading them is no less activity than receiving them (ADR-0020)
-          partial = await adoptPartial(partPath, () => deps.sessions.touch(sessionId)).catch(() => null)
+          partial = await adoptPartial(partPath, () => {
+            // Cancelled or taken over while the transfer waited for a slow disk: they go now, not once all of them are read
+            if (!deps.sessions.awaits(sessionId, fileId)) throw new Error('The file was given up')
+            // Reading them is no less activity than receiving them (ADR-0020)
+            deps.sessions.touch(sessionId)
+          }).catch(() => null)
           if (!partial) await dropKept(partPath)
         }
       }

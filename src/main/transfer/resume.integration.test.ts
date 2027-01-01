@@ -1292,13 +1292,15 @@ describe('bytes kept across a restart are read again for a resend (transfer-chat
     expect(readdirSync(r.dir)).toEqual(['big.bin'])
   })
 
-  /** The disk stands still at the first chunk until the transfer waits and `then` is over */
-  function standStill(r: Receiver, then = async (): Promise<unknown> => undefined): void {
+  /** The disk stands still at the first chunk until the transfer waits and `then` is over; gives how many chunks it reads after that */
+  function standStill(r: Receiver, then = async (): Promise<unknown> => undefined): () => number {
+    let more = 0
     disk.reading = async () => {
-      disk.reading = async () => undefined
+      disk.reading = async () => more++
       await r.pass(T_IDLE_MS)
       await then()
     }
+    return () => more
   }
 
   test('a disk that stands still meanwhile lets the transfer wait, and it goes on from them', async () => {
@@ -1314,18 +1316,39 @@ describe('bytes kept across a restart are read again for a resend (transfer-chat
     expect(readdirSync(r.dir)).toEqual(['big.bin'])
   })
 
-  test('nothing of them is left when the file is cancelled meanwhile', async () => {
+  test('a request of several files that waits meanwhile keeps them all', async () => {
+    const { r, big, bigPath, held } = await breakAndRestart()
+    const other = writeTemp('other.bin', randomBytes(1000))
+    standStill(r)
+    const files = [{ id: 'again', path: bigPath, resumeKey: 'key-big' }, { id: 'other', path: other, resumeKey: 'key-other' }]
+    const res = await sendFiles(target('127.0.0.1', r.port, r.fingerprint), SENDER, files)
+    if (res.kind !== 'stopped') throw new Error(`expected stopped, got ${res.kind}`)
+    expect(r.waiting).toEqual(['big', 'again', 'other'])
+    expect(r.takenOver).toEqual([])
+    const to = target('127.0.0.1', r.port, r.fingerprint)
+    for (const [id, path, offset] of [['other', other, 0], ['again', bigPath, held]] as const) {
+      const token = res.files.find((f) => f.fileId === id)!.token
+      expect(await queryOffset(to, res.sessionId, id, token)).toEqual({ kind: 'held', offset })
+      expect(await uploadFrom(to, res.sessionId, id, token, path, offset)).toEqual({ kind: 'done' })
+    }
+    expect(readFileSync(r.done.get('again')!).equals(big)).toBe(true)
+    expect(readdirSync(r.dir).sort()).toEqual(['big.bin', 'other.bin'])
+  })
+
+  test('they are read no further and nothing of them is left when the file is cancelled meanwhile', async () => {
     const { r, bigPath } = await breakAndRestart()
-    standStill(r, () => r.cancel('again'))
+    const more = standStill(r, () => r.cancel('again'))
     await resend(r, bigPath)
     expect(r.waiting).toEqual(['big', 'again'])
+    expect(more()).toBe(0)
     expect(readdirSync(r.dir)).toEqual([])
   })
 
-  test('nothing of them is left when the file is sent again meanwhile, which starts from zero', async () => {
+  test('they are read no further and nothing of them is left when the file is sent again meanwhile, which starts from zero', async () => {
     const { r, big, bigPath } = await breakAndRestart()
-    standStill(r, () => resend(r, bigPath, 'once-more'))
+    const more = standStill(r, () => resend(r, bigPath, 'once-more'))
     await resend(r, bigPath)
+    expect(more()).toBe(0)
     expect(r.takenOver).toEqual([['again', 'once-more']])
     expect(readFileSync(r.done.get('once-more')!).equals(big)).toBe(true)
     expect(readdirSync(r.dir).map((n) => join(r.dir, n))).toEqual([r.done.get('once-more')])
