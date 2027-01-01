@@ -27,9 +27,9 @@ We choose **option 1**.
 
 ## Consequences
 
-- Positive: A file is never lost to a stale setting, and the model has only two states, the default and one chosen folder.
+- Positive: A stale setting keeps no file from arriving, except those still to come of a transfer during which the folder fails: they fail, and both sides see it (`docs/specs/receive-dir.md`, C9). The model has only two states, the default and one chosen folder.
 - Negative: The notice cannot name the folder that failed, and a replugged drive is not switched back to automatically, so the folder must be chosen again.
-- Negative: The one-way fallback makes the re-check necessary, and a file that arrives during the re-check lands in the default folder and is not moved when the chosen folder recovers.
+- Negative: The one-way fallback makes the re-check necessary, and a transfer that begins during the re-check lands in the default folder and is not moved when the chosen folder recovers.
 - Neutral: Both release lines share one behaviour, so the specs and the tests do not fork by version.
 
 ## Sources
