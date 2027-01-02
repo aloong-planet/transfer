@@ -329,7 +329,7 @@ export const T_RESUME_RETRY_MS = 5_000             // 发送方隔多久再看�
 | 重名文件 | **`O_EXCL(wx)` 原子占位**去重(name (1).png…);**不可用 existsSync 判重**——并发同名会 TOCTOU 覆盖丢数据(S2)。占位可能被外部删掉或换成别的文件,所以在用的名字另记在内存里,不分给第二个文件;落名前占位已不在或已有内容的,重新取一个空名 |
 | 发送方对端拒绝(403) | 客户端向用户报告"对方拒绝" |
 | macOS 首次多播 | 可能触发 Local Network 权限弹窗(需真机验证) |
-| 应用退出 | 关闭 dgram socket、HTTP server,清理所有会话与临时 .part 文件;**遍历挂起 resolver Map 全部 reject(→403)+ 清 timer,DB 里 pending 消息标 expired**(否则发送方等 30 天超时,§11.2.2);关闭 SQLite。**④-C:Electron 不 await `before-quit` 的 async 回调,故 `preventDefault()`+ 完成清理后手动 `app.quit()`,保证清理真执行** |
+| 应用退出 | 关闭 dgram socket、HTTP server;会话随进程结束,没收完的 `.part` 不删,能续传的文件要靠它接着收(transfer-chat::REQ-013/AC-01);**遍历挂起 resolver Map 全部 reject(→403)+ 清 timer,DB 里 pending 消息标 expired**(否则发送方等 30 天超时,§11.2.2);关闭 SQLite。**④-C:Electron 不 await `before-quit` 的 async 回调,故 `preventDefault()`+ 完成清理后手动 `app.quit()`,保证清理真执行** |
 
 **MVP 明确不做(但表态,不沉默):**
 - **token 重放**:同 token 二次 upload 已收 fileId → 幂等忽略(见上);跨会话 token 因 sessionId+IP 绑定而失效。不额外做一次性 token。
@@ -377,7 +377,7 @@ export const T_RESUME_RETRY_MS = 5_000             // 发送方隔多久再看�
 7. **并发会话**:A 传输中,C 再发 prepare-upload → C 收到 **409**;A 的传输不受影响(单会话不变量)。
 8. **IP 绑定**:伪造/换 IP 的 upload(带正确 token 但来源 IP 不符)→ 403(B3)。
 9. 文件名含 `../` 等被 sanitize,不逃逸接收目录。
-10. 退出 App 后无残留 socket / .part 临时文件。
+10. 退出 App 后无残留 socket(没收完的 `.part` 会留下,见 §7「应用退出」)。
 
 **测试方式:** 单元测(协议编解码、fileName sanitize、会话状态机含并行/IP/PENDING门控、fingerprint 防自发现、sha256 校验)+ 集成测(起两个实例走完整收发,断言落盘字节一致;覆盖多文件并发、cancel、409、超时契约)。
 
